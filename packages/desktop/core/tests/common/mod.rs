@@ -126,7 +126,7 @@ pub fn start_with(cfg: Config, log_file: Option<PathBuf>) -> Rig {
     let dir = temp_dir("engine");
     let port = free_port();
     let mut cmd = EngineCommand::new(cfg.program, dir);
-    cmd.args = vec!["serve".into(), "--http".into(), "--port".into(), port.to_string()];
+    cmd.args = vec!["serve".into(), "--http".into(), "--ready-line".into(), "--port".into(), port.to_string()];
     cmd.env = cfg
         .extra_env
         .into_iter()

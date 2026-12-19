@@ -39,7 +39,9 @@ fn the_real_program_starts_answers_with_the_key_and_refuses_without_it() {
     assert_eq!(none.status, 401);
     let wrong = get(port, "/api/info", Some("not-the-right-key-at-all"), Duration::from_secs(3)).unwrap();
     assert_eq!(wrong.status, 401);
-    let page = get(port, "/", None, Duration::from_secs(3)).unwrap();
+    let locked = get(port, "/", None, Duration::from_secs(3)).unwrap();
+    assert_eq!(locked.status, 401);
+    let page = get(port, "/", Some(rig.token.expose()), Duration::from_secs(3)).unwrap();
     assert_eq!(page.status, 200);
     assert!(page.header("content-security-policy").is_some_and(|c| c.contains("default-src 'self'")));
     assert!(!page.body.contains(rig.token.expose()), "the page must not carry the key");

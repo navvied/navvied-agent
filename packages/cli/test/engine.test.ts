@@ -178,7 +178,7 @@ describe("the engine is asked to stop", () => {
     expect(refused.code).toBe(74);
     mock.release();
     expect((await finishing).code).toBe(0);
-    expect(window.heard.some((line) => line.includes('"ev":"done"'))).toBe(true);
+    await until(() => window.heard.some((line) => line.includes('"ev":"done"')));
     expect(free(env)).toBe(true);
     window.close();
   }, 90_000);

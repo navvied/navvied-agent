@@ -22,8 +22,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.4.4
       - run: bun install --frozen-lockfile
       - name: A virtual screen and the accessibility bus (Linux only)
         if: runner.os == 'Linux'

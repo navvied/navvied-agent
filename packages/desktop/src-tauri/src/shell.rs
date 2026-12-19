@@ -1001,9 +1001,6 @@ fn check_update(app: AppHandle) {
             Ok(Some(update)) => {
                 let (current, new) = (update.current_version.clone(), update.version.clone());
                 *lock(&sh.update) = Some(update);
-                // The native card below is today's only UI for this; a web card can listen for this event
-                // instead (same information, same moment, so trading one for the other needs no change here).
-                let _ = app.emit("update-available", serde_json::json!({ "current": current, "version": new }));
                 ask(&app, Pending::UpdateReady, cards::update_ready(&current, &new));
             }
             Ok(None) => {}
