@@ -40,10 +40,11 @@ describe("who is told where a refused save is", () => {
     try {
       window.command(JSON.stringify({ cmd: "tool.toggle", name: "Bash", enabled: false }));
       hub.command(JSON.stringify({ cmd: "tool.toggle", name: "Bash", enabled: false }), (line) => { toProgram.push(line); });
-      const refused = toWindow.filter((line) => line.includes("could not be read")).join("");
+      const said = (lines: string[]): string => lines.map((line) => (JSON.parse(line) as { msg?: string }).msg ?? "").join("\n");
+      const refused = said(toWindow.filter((line) => line.includes("could not be read")));
       expect(refused).toContain("plugins.json could not be read");
       expect(refused).not.toContain(p.state);
-      expect(toProgram.join("")).toContain(dirname(pluginStatePath(p.env)));
+      expect(said(toProgram)).toContain(dirname(pluginStatePath(p.env)));
     } finally { await hub.stop(); }
   });
 });

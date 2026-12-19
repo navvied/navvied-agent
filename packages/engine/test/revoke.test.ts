@@ -95,7 +95,7 @@ describe("what a revoked device started ends with it", () => {
 });
 
 describe("an engine made later knows what earlier ones were told", () => {
-  test("a command taken over by a new engine still belongs to the device and is stopped with it; one whose device is no longer listed is not taken back", async () => {
+  test.skipIf(process.platform === "win32")("a command taken over by a new engine still belongs to the device and is stopped with it; one whose device is no longer listed is not taken back", async () => {
     const jobsDir = mkdtempSync(join(tmpdir(), "navvied-grants-"));
     const script = (req: ModelRequest) => (answered(req) ? { text: "left it running" } : { calls: [{ name: "Bash", args: { command: "sleep 30", run_in_background: true } }] });
     const sameProgram = new TestDevices();

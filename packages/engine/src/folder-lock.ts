@@ -143,12 +143,17 @@ function windowsKernel(): WindowsKernel {
 
 export function createWindowsLocks(load: () => WindowsKernel): (name: string, waitMs: number) => FolderLock | undefined {
   let opened: WindowsKernel | undefined;
+  const held = new Set<string>();
   return (name, waitMs) => {
+    if (held.has(name)) return undefined;
     const kernel = (opened ??= load());
     const mutex = kernel.create(wideText(`Global\\navvied-save-${createHash("sha256").update(name).digest("hex")}`));
     if (!mutex) throw new Error(`Windows error ${kernel.lastError()}`);
     const got = kernel.wait(mutex, waitMs);
-    if (WINDOWS_GOT_IT.has(got)) return { release: () => { kernel.release(mutex); kernel.close(mutex); } };
+    if (WINDOWS_GOT_IT.has(got)) {
+      held.add(name);
+      return { release: () => { held.delete(name); kernel.release(mutex); kernel.close(mutex); } };
+    }
     const refused = kernel.lastError();
     kernel.close(mutex);
     if (got === WINDOWS_TIMED_OUT) return undefined;

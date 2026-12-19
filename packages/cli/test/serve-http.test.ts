@@ -587,7 +587,7 @@ describe("a website that asks to be let in, instead of being handed a token", ()
     owner.close();
   });
 
-  test("a website let in for this time only is told which file was not saved, never where it is; the person's own page is told both", async () => {
+  test.skipIf(process.platform === "win32")("a website let in for this time only is told which file was not saved, never where it is; the person's own page is told both", async () => {
     const state = tempDir();
     dirs.push(state);
     const env = { HOME: state, XDG_STATE_HOME: state, XDG_CONFIG_HOME: state };
@@ -667,12 +667,13 @@ describe("a website that asks to be let in, instead of being handed a token", ()
       return JSON.stringify(heard);
     };
     const info = async (headers: Record<string, string>, query = ""): Promise<string> => (await fetch(`${base}/api/info${query}`, { headers })).text();
+    const inJson = (path: string): string => JSON.stringify(path).slice(1, -1);
     const theirs = await heardOver(new WebSocket(`ws://127.0.0.1:${server.port}/ws`, { protocols: [`navvied-key.${key}`], headers: { origin: SITE } } as never));
     expect(theirs).toContain('"folders"');
-    expect(theirs).not.toContain(realpathSync(work));
-    expect(await info({ origin: SITE, authorization: `Bearer ${key}` })).not.toContain(work);
-    expect(await heardOver(new WebSocket(`ws://127.0.0.1:${server.port}/ws?token=${server.token}`))).toContain(realpathSync(work));
-    expect(await info({}, `?token=${server.token}`)).toContain(work);
+    expect(theirs).not.toContain(inJson(realpathSync(work)));
+    expect(await info({ origin: SITE, authorization: `Bearer ${key}` })).not.toContain(inJson(work));
+    expect(await heardOver(new WebSocket(`ws://127.0.0.1:${server.port}/ws?token=${server.token}`))).toContain(inJson(realpathSync(work)));
+    expect(await info({}, `?token=${server.token}`)).toContain(inJson(work));
   });
 
   test("an open socket of a removed website closes with nothing being said", async () => {

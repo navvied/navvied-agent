@@ -71,4 +71,18 @@ describe("the system library of Windows", () => {
     for (let i = 0; i < 3; i++) lock("C:\\folder", 0)!.release();
     expect(opened).toBe(1);
   });
+
+  test("refuses a second hold of a name this program already holds, as every other system does", () => {
+    const ownedByThisThread: WindowsKernel = { create: () => 7n, wait: () => 0, release: () => undefined, close: () => undefined, lastError: () => 0 };
+    const lock = createWindowsLocks(() => ownedByThisThread);
+    const first = lock("C:\\folder", 0)!;
+    expect(lock("C:\\folder", 0)).toBeUndefined();
+    const other = lock("C:\\other", 0);
+    expect(other).toBeDefined();
+    other!.release();
+    first.release();
+    const again = lock("C:\\folder", 0);
+    expect(again).toBeDefined();
+    again!.release();
+  });
 });
