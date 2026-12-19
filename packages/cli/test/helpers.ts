@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync } from "node:fs";
+import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Env } from "../src/config.ts";
@@ -168,4 +168,13 @@ export const wait = (ms: number): Promise<void> => new Promise((r) => setTimeout
 export async function until(pred: () => boolean, ms = 20_000): Promise<void> {
   const end = Date.now() + ms;
   while (!pred()) { if (Date.now() > end) throw new Error("condition not met in time"); await wait(10); }
+}
+
+export async function savingInTheFolderOf(file: string): Promise<{ done(): Promise<void> }> {
+  const folder = tempDir();
+  const script = join(folder, "holder.ts");
+  writeFileSync(script, `import { withFileLock } from ${JSON.stringify(join(import.meta.dir, "..", "..", "engine", "src", "file-lock.ts"))};\nimport { readSync, writeSync } from "node:fs";\nwithFileLock(${JSON.stringify(file)}, () => { writeSync(1, "held"); readSync(0, new Uint8Array(1)); });\n`);
+  const holder = Bun.spawn([process.execPath, script], { stdin: "pipe", stdout: "pipe", stderr: "inherit" });
+  await holder.stdout.getReader().read();
+  return { done: async () => { holder.kill("SIGKILL"); await holder.exited; remove(folder); } };
 }

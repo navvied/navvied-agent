@@ -1,9 +1,5 @@
-/**
- * How the agent makes and changes skills, and how every change is kept. Each change is one line in an append-only ledger with the
- * text of the skill before and after, so any change can be undone (`rollback`) and a change that waits for the person (`ask`)
- * is applied only when accepted. Nothing is kept outside the skill's own folder, and what the agent writes is scanned first.
- */
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { modeOf, writeAtomically } from "./state-file.ts";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { dirname, join, normalize, sep } from "node:path";
 import { NAME, parseFrontmatter, skillHash, type SkillInfo } from "./skills.ts";
 import { clean, scanText } from "./text-scan.ts";
@@ -12,7 +8,6 @@ export const SKILL_LIMIT = 100_000;
 const FILES_MOST = 40;
 const SKIP = new Set([".git", "node_modules", "__pycache__"]);
 
-/** The text files of a skill folder, by path inside it. */
 type Manifest = Record<string, string>;
 
 export interface Change {
@@ -24,16 +19,12 @@ export interface Change {
   dir: string;
   before: Manifest;
   after: Manifest;
-  /** False while it waits for the person. */
   applied: boolean;
-  /** What became of it: accepted or rejected (when it waited), or rolled back. */
   outcome?: "accepted" | "rejected" | "rolled-back";
 }
 
 export interface SkillRoots {
-  /** Where the person's own skills are kept (for every project), when there is such a place. */
   user?: string;
-  /** Where this project's skills are kept. */
   project?: string;
   ledger: string;
 }
@@ -58,26 +49,19 @@ function readManifest(dir: string): Manifest {
 }
 
 function writeManifest(dir: string, files: Manifest): void {
+  const modes = new Map(Object.keys(files).map((path) => [path, modeOf(join(dir, path))]));
   rmSync(dir, { recursive: true, force: true });
-  if (!Object.keys(files).length) return;
-  for (const [path, text] of Object.entries(files)) {
-    const target = join(dir, path), tmp = `${target}.${process.pid}.tmp`;
-    mkdirSync(dirname(target), { recursive: true });
-    writeFileSync(tmp, text);
-    renameSync(tmp, target);
-  }
+  for (const [path, text] of Object.entries(files)) writeAtomically(join(dir, path), text, { mode: modes.get(path) ?? "kept" });
 }
 
 const same = (a: Manifest, b: Manifest): boolean => JSON.stringify(Object.entries(a).sort()) === JSON.stringify(Object.entries(b).sort());
 
-/** A path inside a skill folder: relative, no way out of it. */
 const inside = (file: string): string | undefined => {
   const p = normalize(file).split(sep).join("/");
   return !p || p.startsWith("..") || p.startsWith("/") || /^[A-Za-z]:/.test(p) || p.split("/").includes("..") ? undefined : p;
 };
 
 export class SkillBook {
-  /** `accept` hears of every skill text this book writes: what the person let it write (their approval setting, or their yes to a staged change) is theirs, so it needs no second trust step. */
   constructor(private readonly roots: SkillRoots, private readonly now: () => number = Date.now, private readonly accept?: (s: { name: string; hash: string }) => void) {}
 
   #accepted(dir: string, files: Manifest): void {
@@ -85,7 +69,6 @@ export class SkillBook {
     if (text !== undefined) this.accept?.({ name: String(parseFrontmatter(text).meta.name || dir.split(/[\\/]/).pop()), hash: skillHash(text) });
   }
 
-  /** Every change in order, with what became of each. */
   changes(): Change[] {
     const byId = new Map<string, Change>();
     let lines: string[] = [];
@@ -100,10 +83,8 @@ export class SkillBook {
     return [...byId.values()];
   }
 
-  /** The changes waiting for the person. */
   staged(): Change[] { return this.changes().filter((c) => !c.applied && !c.outcome); }
 
-  /** Makes or changes a skill. `stage` keeps the change for the person instead of applying it. Returns what to tell the model. */
   edit(e: Edit, actor: Change["actor"], stage: boolean, known: readonly SkillInfo[]): string {
     if (!NAME.test(e.name)) return `Error: a skill name is lowercase letters, digits and hyphens, for example "release-notes".`;
     const existing = known.find((s) => s.name === e.name);
@@ -138,7 +119,6 @@ export class SkillBook {
     return stage ? `Staged: ${e.action} skill "${e.name}" waits for the person to accept it (change ${change.id}). It is not in effect yet.` : `${verb} the skill "${e.name}" (change ${change.id}; the person can undo it).`;
   }
 
-  /** Accepts or rejects a change that waits. */
   resolve(id: string, accept: boolean): string {
     const c = this.staged().find((x) => x.id === id);
     if (!c) return `Error: no change "${id}" is waiting.`;
@@ -151,7 +131,6 @@ export class SkillBook {
     return accept ? `Applied change ${id} to "${c.name}".` : `Rejected change ${id}.`;
   }
 
-  /** Undoes an applied change, unless the skill was changed again since (then it says so and leaves it). */
   rollback(id?: string): string {
     const done = this.changes().filter((c) => c.applied && c.outcome !== "rolled-back" && c.outcome !== "rejected");
     const c = id ? done.find((x) => x.id === id) : done.at(-1);
@@ -162,7 +141,6 @@ export class SkillBook {
     return `Undid change ${c.id}: the skill "${c.name}" is as it was.`;
   }
 
-  /** The files of one skill, for the model to read. */
   view(skill: SkillInfo, file?: string): string {
     const files = readManifest(skill.dir);
     if (!file) return `# ${skill.name} (${skill.source}, ${skill.dir})\nFiles: ${Object.keys(files).join(", ")}\n\n${clean(files["SKILL.md"] ?? "")}`;
@@ -180,7 +158,6 @@ export class SkillBook {
   }
 }
 
-/** A skill's text must have a front matter block that says what it is for, or it will never be chosen. */
 function checkSkillText(text: string): string | undefined {
   const { meta } = parseFrontmatter(text);
   if (typeof meta.description !== "string" || !meta.description.trim()) return 'Error: SKILL.md must begin with a front matter block: "---", "name: …", "description: when to use it", "---", then the steps.';

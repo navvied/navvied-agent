@@ -1,9 +1,9 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { lockedChange, writeAtomically } from "@navvied/engine";
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { INSTRUCTION_FILE, MEMORY_FILE, PROJECT_MEMORY, type MemoryPaths } from "@navvied/engine";
 import type { Choice } from "./io.ts";
 
-/** Where notes are kept: for every project next to the configuration file, for this project in its `.navvied` folder. */
 export const memoryPathsFor = (cwd: string, configFile: string): MemoryPaths => ({ user: join(dirname(configFile), MEMORY_FILE), project: join(cwd, PROJECT_MEMORY) });
 
 export type MemoryAction = { kind: "open"; file: string; header: string } | { kind: "add" };
@@ -11,7 +11,6 @@ export interface MemoryRow extends Choice { action: MemoryAction }
 
 const lines = (file: string): number => { try { return existsSync(file) ? readFileSync(file, "utf8").split("\n").filter((l) => l.startsWith("- ")).length : 0; } catch { return 0; } };
 
-/** What a person can do with what navvied remembers, in the order of the approved screen. */
 export function memoryRows(paths: MemoryPaths, cwd: string): MemoryRow[] {
   const project = lines(paths.project), mine = paths.user ? lines(paths.user) : 0;
   const instructions = join(cwd, INSTRUCTION_FILE);
@@ -23,9 +22,6 @@ export function memoryRows(paths: MemoryPaths, cwd: string): MemoryRow[] {
   ];
 }
 
-/** Makes sure a file exists before it is opened, so the editor does not meet a missing one. */
 export function ensureFile(file: string, header: string): void {
-  if (existsSync(file)) return;
-  mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(file, header);
+  lockedChange(file, () => { if (!existsSync(file)) writeAtomically(file, header, { mode: "kept" }); }, { mode: "kept" });
 }

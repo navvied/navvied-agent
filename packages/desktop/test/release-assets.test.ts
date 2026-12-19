@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { CLI_TARGETS, compareAssets, releaseAssets } from "../scripts/release-assets.ts";
+import { CLI_TARGETS, compareAssets, releaseAssets, updateFiles } from "../scripts/release-assets.ts";
 
 const scripts = resolve(import.meta.dir, "..", "scripts");
 const all = releaseAssets("1.2.3");
@@ -55,5 +55,35 @@ describe("latest.json", () => {
       expect(r.manifest).toBeUndefined();
     }
     expect(assemble(built.filter((n) => !n.endsWith(".sig"))).code).not.toBe(0);
+  });
+});
+
+describe("the manifest the updater reads", () => {
+  const assemble = (drop: (file: string) => boolean, dir = mkdtempSync(join(tmpdir(), "t28-manifest-"))) => {
+    for (const [system, f] of Object.entries(updateFiles("1.2.3"))) {
+      if (!drop(f)) writeFileSync(join(dir, f), "artifact");
+      if (!drop(`${f}.sig`)) writeFileSync(join(dir, `${f}.sig`), `dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmb3Ig${system}`);
+    }
+    const run = Bun.spawnSync(["bun", join(scripts, "assemble-update-manifest.ts"), "v1.2.3"], { cwd: dir, stdout: "pipe", stderr: "pipe" });
+    return { code: run.exitCode, manifest: existsSync(join(dir, "latest.json")) ? JSON.parse(readFileSync(join(dir, "latest.json"), "utf8")) : undefined };
+  };
+  test("names the version without its v, one signature and one URL per system, and every URL points at the tag", () => {
+    const r = assemble(() => false);
+    expect(r.code).toBe(0);
+    expect(r.manifest.version).toBe("1.2.3");
+    expect(Object.keys(r.manifest.platforms).sort()).toEqual(Object.keys(updateFiles("1.2.3")).sort());
+    for (const p of Object.values<any>(r.manifest.platforms)) {
+      expect(p.signature).toMatch(/^dW50cnVzdGVk/);
+      expect(p.url).toMatch(/^https:\/\/github\.com\/navvied\/navvied-agent\/releases\/download\/v1\.2\.3\//);
+    }
+    expect(new Date(r.manifest.pub_date).toISOString()).toBe(r.manifest.pub_date);
+  });
+  test("is not written when any system's artifact, signature or both are missing", () => {
+    const f = "navvied-desktop-1.2.3-macos-x64.app.tar.gz";
+    for (const lost of [f, `${f}.sig`, `${Object.values(updateFiles("1.2.3"))[0]}.sig`]) {
+      const r = assemble((file) => file === lost);
+      expect(r.code).not.toBe(0);
+      expect(r.manifest).toBeUndefined();
+    }
   });
 });

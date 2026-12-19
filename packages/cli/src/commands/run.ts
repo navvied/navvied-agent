@@ -6,6 +6,7 @@ import { createEngine, type EngineExtras } from "../create.ts";
 import { ensureHostedModels } from "../hosted-refresh.ts";
 import type { IO } from "../io.ts";
 import { Renderer } from "../render.ts";
+import { FinalAnswer, answerWithNobodyThere } from "../unattended.ts";
 
 export const EXIT = { ok: 0, failed: 1, usage: 2, cancelled: 130 } as const;
 
@@ -26,28 +27,20 @@ export async function runCommand(prompt: string | undefined, options: Options, i
   }
   const quiet = schema !== undefined || options.last === true;
   const renderer = new Renderer(io, { thinking: options.thinking });
-  /** What the model said after its last tool: the final answer. */
-  let answer = "";
+  const answer = new FinalAnswer();
   const encoder = new EventEncoder();
-  let turnOver = false, failed = false, stop = "end_turn", note = false;
+  let failed = false, stop = "end_turn", note = false;
   let created: ReturnType<typeof createEngine> | undefined;
 
   const scripted = [...(options.answers ?? [])];
   const emit = (e: EngineEvent): void => {
-    // A turn that a finished helper starts has no message of its own: the answer is what the last turn said.
-    if (e.ev === "text") { if (turnOver) answer = ""; turnOver = false; answer += e.text; }
-    if (e.ev === "done") turnOver = true;
-    if (e.ev === "tool" && e.status === "running") answer = "";
+    answer.take(e);
     if (options.json) io.stdout.write(encoder.encode(e)); else if (!quiet) renderer.handle(e);
     else if (e.ev === "error" || e.ev === "notice") io.stderr.write(`${e.ev === "error" ? "error: " : ""}${e.msg}\n`);
     if (e.ev === "error") failed = true;
     if (e.ev === "done") stop = e.stop;
-    if (e.ev === "question" && created?.ok) created.value.engine.handle({ cmd: "answer", id: e.id, answers: e.questions.map(() => scripted.shift() ?? []) });
-    if (e.ev === "approval" && created?.ok) {
-      // No person to ask: approve only when told to; otherwise refuse and say how to allow it.
-      created.value.engine.handle({ cmd: "approve", id: e.id, ...(options.yes ? { optionId: "allow" } : { optionId: "deny", unasked: true }) });
-      if (!options.yes && !note && !options.json) { note = true; io.stderr.write("denied: no one to ask. Use --yes to allow tool calls, or --mode bypass.\n"); }
-    }
+    if (!created?.ok) return;
+    if (answerWithNobodyThere(created.value.engine, e, { yes: options.yes, answers: scripted }) && !note && !options.json) { note = true; io.stderr.write("denied: no one to ask. Use --yes to allow tool calls, or --mode bypass.\n"); }
   };
 
   await ensureHostedModels(io, options);
@@ -72,13 +65,13 @@ export async function runCommand(prompt: string | undefined, options: Options, i
   if (schema !== undefined && !failed && interrupts === 0) {
     // One chance to put it right: say exactly what was wrong.
     for (let attempt = 0; attempt < 2; attempt++) {
-      const found = jsonIn(answer);
+      const found = jsonIn(answer.text);
       const problems = found.ok ? validateJson(found.value, schema) : [found.error];
       if (problems.length === 0 && found.ok) { io.stdout.write(`${JSON.stringify(found.value)}\n`); break; }
       if (attempt === 1) { schemaFailed = true; io.stderr.write(`error: the answer does not match the schema:\n${problems.slice(0, 8).map((p) => `  ${p}`).join("\n")}\n`); break; }
       await ask(`That answer does not match the schema: ${problems.slice(0, 8).join("; ")}. Answer again with only the corrected JSON.`);
     }
-  } else if (options.last && !options.json) io.stdout.write(`${answer.trim()}\n`);
+  } else if (options.last && !options.json) io.stdout.write(`${answer.text.trim()}\n`);
   off();
   created.value.dispose();
 

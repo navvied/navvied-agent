@@ -1,4 +1,4 @@
-//! Starting the program as a child process. Behind two small traits so the supervisor can be tested without one.
+//! Starting the program as a child process. Behind two small traits so the engine path can be tested without one.
 
 use crate::logs::Logger;
 use crate::tree::Tree;
@@ -74,7 +74,7 @@ fn without_folders_in(list: &str, dir: &str) -> Option<String> {
 /// person's own system has: built on another system's libraries, the bundle's can shadow the ones a program needs and stop it with
 /// a version error. Only the folders inside the app's own bundle are taken out; whatever the person had set stays.
 #[cfg(target_os = "linux")]
-fn leave_the_bundle(cmd: &mut Command) {
+pub(crate) fn leave_the_bundle(cmd: &mut Command) {
     let Ok(bundle) = std::env::var("APPDIR") else { return };
     for name in ["LD_LIBRARY_PATH", "LD_PRELOAD", "PATH"] {
         let Ok(list) = std::env::var(name) else { continue };

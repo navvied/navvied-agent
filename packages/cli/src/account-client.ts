@@ -1,6 +1,6 @@
+import { signComputerRegistration, type Identity } from "@navvied/protocol";
 import type { Account, HostedModels } from "./account.ts";
 
-/** Something the person can act on, in plain words. */
 export class AccountError extends Error {}
 
 const hostOf = (server: string): string => { try { return new URL(server).host; } catch { return server; } };
@@ -23,7 +23,12 @@ async function problem(res: Response): Promise<AccountError> {
 
 const json = { "content-type": "application/json" };
 
-/** Signs in with an email and password and gives back the token for this computer. The password is not kept. */
+const ALREADY_GONE: ReadonlySet<number> = new Set([401, 404]);
+
+const ended = async (res: Response): Promise<void> => {
+  if (!res.ok && !ALREADY_GONE.has(res.status)) throw await problem(res);
+};
+
 export async function signIn(send: typeof fetch, server: string, email: string, password: string, label: string): Promise<Account> {
   const res = await ask(send, server, "/api/account/token", { method: "POST", headers: json, body: JSON.stringify({ email, password, name: label }) });
   if (!res.ok) throw await problem(res);
@@ -32,15 +37,13 @@ export async function signIn(send: typeof fetch, server: string, email: string, 
   return { server: base(server), token: body.token, email: body.user?.email ?? email };
 }
 
-/** Makes a new account. It does not sign in: the caller does that next with the same details. */
 export async function createAccount(send: typeof fetch, server: string, email: string, password: string): Promise<void> {
   const res = await ask(send, server, "/api/account/register", { method: "POST", headers: json, body: JSON.stringify({ email, password }) });
   if (!res.ok) throw await problem(res);
 }
 
-/** Cancels the token on the server. Best effort: a computer that cannot reach it still signs out locally. */
 export async function signOut(send: typeof fetch, account: Account): Promise<void> {
-  await ask(send, account.server, "/api/account/token", { method: "DELETE", headers: { authorization: `Bearer ${account.token}` } }).catch(() => undefined);
+  await ended(await ask(send, account.server, "/api/account/token", { method: "DELETE", headers: { authorization: `Bearer ${account.token}` } }));
 }
 
 export async function fetchModels(send: typeof fetch, account: Account, signal?: AbortSignal): Promise<HostedModels> {
@@ -52,7 +55,6 @@ export async function fetchModels(send: typeof fetch, account: Account, signal?:
   return { ...(typeof body.default === "string" ? { default: body.default } : {}), models };
 }
 
-/** The free models a computer without an account may use, as the server lists them (`GET /v1/models` with no sign-in). */
 export async function fetchGuestModels(send: typeof fetch, server: string, signal?: AbortSignal): Promise<HostedModels & { tokensPerDay?: number }> {
   const res = await ask(send, server, "/v1/models", { ...(signal ? { signal } : {}) });
   if (!res.ok) throw await problem(res);
@@ -98,23 +100,24 @@ export async function awaitDevice(send: typeof fetch, server: string, deviceCode
   return { state: "lost" };
 }
 
-/** Tells the account this computer is one of its computers, with the secret a signed-in page needs to reach it through the relay. */
-export async function connectComputer(send: typeof fetch, account: Account, name: string, secret: string, id?: string): Promise<string> {
-  const res = await ask(send, account.server, "/api/account/computers", { method: "POST", headers: { ...json, authorization: `Bearer ${account.token}` }, body: JSON.stringify({ name, secret, ...(id ? { id } : {}) }) });
+export class SignedOut extends AccountError {}
+
+export async function connectComputer(send: typeof fetch, account: Account, name: string, identity: Identity): Promise<string> {
+  const proof = await signComputerRegistration(identity, account.token);
+  const res = await ask(send, account.server, "/api/account/computers", { method: "POST", headers: { ...json, authorization: `Bearer ${account.token}` }, body: JSON.stringify({ name, key: identity.publicKey, proof }) });
+  if (res.status === 401) throw new SignedOut("This computer was signed out of your navvied account. Type /login to sign in again.");
   if (!res.ok) throw await problem(res);
   const body = await res.json() as { id?: unknown };
   if (typeof body.id !== "string") throw new AccountError("The server did not answer as expected. Try again in a moment.");
   return body.id;
 }
 
-/** Takes this computer off the account. Best effort, like signing out. */
 export async function disconnectComputer(send: typeof fetch, account: Account, id: string): Promise<void> {
-  await ask(send, account.server, `/api/account/computers/${id}`, { method: "DELETE", headers: { authorization: `Bearer ${account.token}` } }).catch(() => undefined);
+  await ended(await ask(send, account.server, `/api/account/computers/${id}`, { method: "DELETE", headers: { authorization: `Bearer ${account.token}` } }));
 }
 
-export interface RemoteConversation { id: string; title: string; updated: number; source: string; messages: number; project?: string; /** Absent: an agent conversation. */ kind?: "chat" }
+export interface RemoteConversation { id: string; title: string; updated: number; source: string; messages: number; project?: string; kind?: "chat" }
 
-/** The conversations the account holds, newest first. */
 export async function listConversations(send: typeof fetch, account: Account): Promise<RemoteConversation[]> {
   const res = await ask(send, account.server, "/api/account/conversations", { headers: { authorization: `Bearer ${account.token}` }, signal: AbortSignal.timeout(8000) });
   if (!res.ok) throw await problem(res);
@@ -130,22 +133,16 @@ export async function getConversation(send: typeof fetch, account: Account, id: 
   return Array.isArray(body.items) ? { items: body.items as { k: "user" | "assistant" | "tool"; text: string }[] } : undefined;
 }
 
-export interface AccountComputer { id: string; name: string; secret: string }
+export interface AccountComputer { id: string; name: string }
 
-/** The computers of the account, with the secret a signed-in program needs to reach each through the relay. */
 export async function listComputers(send: typeof fetch, account: Account): Promise<AccountComputer[]> {
   const res = await ask(send, account.server, "/api/account/computers", { headers: { authorization: `Bearer ${account.token}` }, signal: AbortSignal.timeout(8000) });
   if (!res.ok) throw await problem(res);
   const body = await res.json() as { computers?: unknown };
-  return Array.isArray(body.computers) ? (body.computers as Record<string, unknown>[]).filter((c) => typeof c.id === "string" && typeof c.name === "string" && typeof c.secret === "string").map((c) => ({ id: c.id as string, name: c.name as string, secret: c.secret as string })) : [];
+  return Array.isArray(body.computers) ? (body.computers as Record<string, unknown>[]).filter((c) => typeof c.id === "string" && typeof c.name === "string").map((c) => ({ id: c.id as string, name: c.name as string })) : [];
 }
 
-/** Deletes a conversation from the account. Best effort. */
 export async function deleteConversation(send: typeof fetch, account: Account, id: string): Promise<void> {
-  await ask(send, account.server, `/api/account/conversations/${encodeURIComponent(id)}`, { method: "DELETE", headers: { authorization: `Bearer ${account.token}` } }).catch(() => undefined);
+  await ended(await ask(send, account.server, `/api/account/conversations/${encodeURIComponent(id)}`, { method: "DELETE", headers: { authorization: `Bearer ${account.token}` } }));
 }
 
-/** Gives the computer a new name on the account. Best effort. */
-export async function renameComputer(send: typeof fetch, account: Account, id: string, name: string): Promise<void> {
-  await ask(send, account.server, `/api/account/computers/${id}`, { method: "PATCH", headers: { ...json, authorization: `Bearer ${account.token}` }, body: JSON.stringify({ name }) }).catch(() => undefined);
-}

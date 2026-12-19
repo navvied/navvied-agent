@@ -81,10 +81,11 @@ export function computer(fetchFn: typeof fetch, cloud = false) {
   mkdirSync(dirname(file), { recursive: true });
   writeFileSync(file, JSON.stringify({ models: { m: { baseUrl: "http://127.0.0.1:1/v1", model: "x", apiKey: "k", window: 1000 } } }), { mode: 0o600 });
   const hub = createHub({ json: false, yes: false, thinking: false, cwd: work, ...(cloud ? { sandboxed: true } : {}) } as never, fakeIO({ env, fetch: fetchFn }).io, { watch: false, import: false });
-  const link: HubLink = new HubLink((cmd) => hub.command(JSON.stringify(cmd), () => undefined));
   const events: EngineEvent[] = [];
-  hub.attach({ send: (line) => { const e = JSON.parse(String(line)) as EngineEvent; events.push(e); link.onEvent(e); } }, 0);
-  return { link, file, events, saved: () => JSON.parse(readFileSync(file, "utf8")) as { providers?: Record<string, { key?: string }>; endpoints?: Record<string, unknown>; models: Record<string, unknown> } };
+  const heard = (take: (e: EngineEvent) => void) => (line: string): void => { const e = JSON.parse(line) as EngineEvent; events.push(e); take(e); };
+  const link: HubLink = new HubLink((cmd, reply) => hub.command(JSON.stringify(cmd), heard(reply)), (e) => { if (e.ev !== "error") link.onEvent(e); });
+  hub.attach({ send: (line) => { heard((e) => link.onEvent(e))(String(line)); } }, 0);
+  return { hub, link, file, events, saved: () => JSON.parse(readFileSync(file, "utf8")) as { providers?: Record<string, { key?: string }>; endpoints?: Record<string, unknown>; models: Record<string, unknown> } };
 }
 
 export const lists = (ids: string[], status = 200): typeof fetch => (async () => (status === 200 ? Response.json({ data: ids.map((id) => ({ id })) }) : new Response("no", { status }))) as unknown as typeof fetch;

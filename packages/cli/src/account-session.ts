@@ -1,13 +1,13 @@
 import { AccountError, awaitDevice, fetchModels, signOut, type DeviceRequest } from "./account-client.ts";
+import { whyOf } from "./why.ts";
 import { clearAccount, forgetHostedModels, writeAccount, writeHostedModels, type Account, type HostedModels } from "./account.ts";
 
-/** Where an account is kept on this computer, and what joining and leaving it does besides (the computer joins the account's computers, or leaves them). */
 export interface AccountPaths {
   account: string;
   models: string;
-  /** Called once an account is saved on this computer, and just before it is signed out. A failure never stops either. */
   onSignedIn?(account: Account): Promise<void>;
   onSignOut?(account: Account): Promise<void>;
+  log?(line: string): void;
 }
 
 export const pause = (ms: number, signal: AbortSignal): Promise<void> => new Promise((done) => { const t = setTimeout(done, ms); signal.addEventListener("abort", () => { clearTimeout(t); done(); }, { once: true }); });
@@ -33,7 +33,7 @@ export async function awaitApproval(send: typeof fetch, server: string, request:
       const listing = await fetchModels(send, told.account);
       writeAccount(paths.account, told.account);
       writeHostedModels(paths.models, listing);
-      await paths.onSignedIn?.(told.account).catch(() => undefined);
+      await paths.onSignedIn?.(told.account);
       return { state: "approved", account: told.account, listing };
     }
     return over();
@@ -43,10 +43,9 @@ export async function awaitApproval(send: typeof fetch, server: string, request:
   }
 }
 
-/** Signs this computer out: it leaves the account's computers, the token is cancelled on the server, and everything of the account is forgotten here. */
 export async function leaveAccount(send: typeof fetch, account: Account, paths: AccountPaths): Promise<void> {
-  await paths.onSignOut?.(account).catch(() => undefined);
-  await signOut(send, account);
+  await paths.onSignOut?.(account);
+  await signOut(send, account).catch((error: unknown) => (paths.log ?? ((line) => { process.stderr.write(`${line}\n`); }))(`navvied: the server was not told of the sign-out: ${whyOf(error)}`));
   clearAccount(paths.account);
   forgetHostedModels(paths.models);
 }

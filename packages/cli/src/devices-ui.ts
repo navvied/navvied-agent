@@ -1,19 +1,21 @@
-import type { Choice } from "./io.ts";
-import type { Device } from "./devices.ts";
+import { ACCOUNT_REMOVAL_NOTE, DEVICES_HEADING, NO_DEVICES, REMOVAL_NOTE, couldNotRemove, deviceName, deviceSaid, removalQuestion } from "@navvied/protocol";
+import type { DeviceDirectory, KnownDevice } from "./device-list.ts";
+import type { IO } from "./io.ts";
+import { paint } from "./render.ts";
 
-/** "today", "yesterday", "5 days ago": when something last happened, in words. */
-export function when(at: number | undefined, now: number): string {
-  if (at === undefined) return "never";
-  const days = Math.floor((now - at) / 86_400_000);
-  return days <= 0 ? "today" : days === 1 ? "yesterday" : `${days} days ago`;
-}
+const newestFirst = (a: KnownDevice, b: KnownDevice): number => (b.used ?? b.added ?? 0) - (a.used ?? a.added ?? 0);
 
-export interface DeviceRow extends Choice { id: string }
-
-/** The list of websites and devices that may use this computer, newest use first. */
-export function deviceRows(devices: readonly Device[], now: number): DeviceRow[] {
-  return [...devices]
-    .filter((d) => !d.pending)
-    .sort((a, b) => (b.lastUsed ?? b.createdAt) - (a.lastUsed ?? a.createdAt))
-    .map((d) => ({ id: d.id, label: d.label, hint: `${d.kind === "site" ? "A website on this computer's address" : "A phone or another computer"}. Allowed ${when(d.createdAt, now)}, last used ${when(d.lastUsed, now)}.` }));
+export async function showDevices(io: IO, directory: DeviceDirectory, say: (text: string) => void): Promise<void> {
+  const devices = directory.list().sort(newestFirst);
+  if (!devices.length) { say(NO_DEVICES); return; }
+  const note = devices.some((d) => d.via === "account") ? [ACCOUNT_REMOVAL_NOTE] : [];
+  const rows = devices.map((d) => ({ label: deviceName(d), hint: deviceSaid(d) }));
+  if (!io.choose) { say([...rows.map((r) => `${r.label}  ${r.hint}`), ...note].join("\n")); return; }
+  const heading = [paint(io.color, "cyan", paint(io.color, "bold", DEVICES_HEADING)), ...note.map((line) => paint(io.color, "dim", line))];
+  const picked = await io.choose(DEVICES_HEADING, rows, 0, { heading });
+  const device = typeof picked === "number" ? devices[picked] : undefined;
+  if (!device) return;
+  if (device.via === "account") { say(ACCOUNT_REMOVAL_NOTE); return; }
+  const sure = await io.choose(removalQuestion(deviceName(device)), [{ label: "Remove", hint: REMOVAL_NOTE }, { label: "No" }], 1, { heading });
+  if (sure === 0 && !directory.remove(device.id)) say(couldNotRemove(deviceName(device)));
 }

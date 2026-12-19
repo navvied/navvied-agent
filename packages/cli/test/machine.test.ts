@@ -130,7 +130,7 @@ describe("asked through the hub", () => {
     writeFileSync(file, JSON.stringify({ models: { m: { baseUrl: "http://127.0.0.1:1/v1", model: "x", window: 1000 } }, ...(cloud === "config" ? { webProxy: { url: "http://127.0.0.1:1/v1/web", token: "t" } } : {}) }));
     const hub = createHub({ json: false, yes: false, thinking: false, cwd: work, ...(cloud === "flag" ? { sandboxed: true } : {}) } as never, fakeIO({ env }).io, { watch: false, import: false });
     const got: { ev: string; msg?: string; ramMb?: number; disk?: { path: string; freeMb: number } }[] = [];
-    hub.attach({ send: (line) => { got.push(JSON.parse(String(line))); } }, 0);
+    hub.attach({ owner: true, send: (line) => { got.push(JSON.parse(String(line))); } }, 0);
     return { got, send: (cmd: object) => hub.command(JSON.stringify(cmd), () => undefined), cleanup: () => { remove(state); remove(work); } };
   };
 

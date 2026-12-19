@@ -3,19 +3,23 @@
  * agent the user has already signed in to with their subscription. The login belongs to that program; this adapter never
  * sees or stores a token. It speaks the navvied protocol to the front-end and the agent's JSON-line stream to the process.
  */
-import { ChildEnv, bunSpawn } from "@navvied/engine";
+import { ChildEnv, bunSpawn, OriginBook, OriginWatch, ConversationGate, joinedOrigins, originsOf } from "@navvied/engine";
 import { StepClock } from "./step-clock.ts";
 import { LineSplitter, RecentIds, type Command, type Effort, type EngineEvent, type ModelInfo, type PermMode, type PromptCommand } from "@navvied/protocol";
-import { ALLOW, ALLOW_ALWAYS, ApprovalBroker, DENY, EDIT, approvalChange, approvalOptions, Outside, fromOutsideName, hardBlock, judge, launch, secretsNow, withOrigin, type AgentEngine, type Rules } from "@navvied/engine";
+import { ALLOW, ALLOW_ALWAYS, DENY, EDIT, approvalChange, approvalOptions, fromOutsideName, hardBlock, judge, launch, secretsNow, withOrigin, type AgentEngine, type Rules } from "@navvied/engine";
 import { AskServer, type AskReply, type AskedCall } from "./ask-channel.ts";
 import { buildArgv } from "./argv.ts";
 import { Translator } from "./translate.ts";
+import { Lending, type Lend } from "./lending.ts";
+import { writeMcpConfig, type McpConfigFile } from "./mcp-config-file.ts";
 
 /** The id of the choice that leaves the model to the program itself: no model flag is given. */
 export const DEFAULT_MODEL = "default";
 
 export interface StreamEngineOptions {
   command: string;
+  originBook?: OriginBook;
+  bornOf?: readonly string[];
   args?: string[];
   model?: string;
   /** The models a person can switch to; `id` is what the program is given after its model flag. */
@@ -38,6 +42,8 @@ export interface StreamEngineOptions {
   /** How long to wait for the agent to stop after a cancel before killing it (ms, default 5000). */
   cancelGraceMs?: number;
   heartbeatMs?: number;
+  gate?: ConversationGate;
+  lend?: Lend;
 }
 
 type Child = Bun.Subprocess<"pipe", "pipe", "pipe">;
@@ -68,9 +74,16 @@ export class StreamEngine implements AgentEngine {
   #starting = false;
   #running: { mode: PermMode; effort: Effort | undefined; model: string | undefined } | undefined;
   #model: string | undefined;
-  #mode: PermMode = "auto";
   #effort: Effort | undefined;
   #busy = false;
+  readonly #originsOfProgram = new Set<string>();
+  readonly #originsThisTurn = new Set<string>();
+  readonly #book: OriginBook;
+  readonly #watch: OriginWatch;
+  readonly #gate: ConversationGate;
+  readonly #lending: Lending;
+  #mcpConfig: McpConfigFile | undefined;
+  #endsAfterTurn = false;
   readonly #qids = new RecentIds();
   /** uuids of messages written to the agent whose echo (`taken`) has not come back yet */
   #pending = new Set<string>();
@@ -81,17 +94,16 @@ export class StreamEngine implements AgentEngine {
   #heartbeat: ReturnType<typeof setInterval> | undefined;
   #closed = false;
   readonly #clock = new StepClock();
-  readonly #approvals = new ApprovalBroker();
-  /** What the person said "do not ask again" to. */
-  readonly #allowed = new Set<string>();
-  /** What this turn of the program has read from outside. */
-  readonly #outside = new Outside();
   readonly #ask = new AskServer((call, gone) => this.#decide(call, gone));
   /** The guard has been seen to start and answer: until then the program is not started. */
   #guardOk = false;
 
   constructor(opts: StreamEngineOptions) {
     this.#o = opts;
+    this.#book = opts.originBook ?? new OriginBook();
+    this.#watch = new OriginWatch(this.#book, () => this.#refuseRemoved());
+    this.#gate = opts.gate ?? new ConversationGate(this.#book);
+    this.#lending = new Lending(opts.lend, () => this.#refusal());
     this.#sessionId = opts.sessionId ?? "";
     this.#model = opts.model;
     this.#tr = new Translator({ window: opts.window, onTaken: (uuid) => {
@@ -110,26 +122,71 @@ export class StreamEngine implements AgentEngine {
   #announce(): void {
     const { models, efforts } = this.#o;
     this.#emit({
-      ev: "caps", steer: true, modes: ["ask", "edits", "plan", "auto", "bypass"], defaultMode: "auto", compact: false,
+      ev: "caps", steer: true, ...(this.#o.lend ? { questions: true as const } : {}), modes: ["ask", "edits", "plan", "auto", "bypass"], defaultMode: "auto", compact: false,
       ...(models?.length ? { models: models.map((m) => ({ ...m, current: m.id === (this.#model ?? DEFAULT_MODEL) })) } : this.#o.entry ? { models: [{ ...this.#o.entry, current: true }] } : {}),
       ...(efforts?.length ? { efforts } : {}),
       ...(this.#effort ? { effort: this.#effort } : {}),
     });
   }
 
+  get #mode(): PermMode { return this.#gate.mode.current; }
+
   get sessionId(): string { return this.#sessionId; }
 
-  handle(cmd: Command): void {
+  handle(cmd: Command, grant?: string): void {
     switch (cmd.cmd) {
-      case "prompt": return this.#prompt(cmd);
+      case "prompt": return this.#promptFrom(cmd, grant);
       case "cancel": return this.#cancel();
-      case "approve": this.#approvals.answer(cmd.id, cmd.optionId, cmd.input); return;
+      case "approve": return this.#answerFrom(cmd, grant);
+      case "answer": case "job.stop": this.#lending.tools?.handle(cmd, grant); return;
       case "compact": this.#emit({ ev: "error", msg: "This engine cannot compact on demand." }); return;
       case "model": return this.#useModel(cmd.id);
       case "effort": return this.#setEffort(cmd.level);
       case "load": this.#emit({ ev: "error", msg: "Start the program with --session <id> to continue a session." }); return;
     }
   }
+
+  #worksFor(origins: readonly string[]): void {
+    for (const origin of origins) {
+      this.#originsOfProgram.add(origin);
+      this.#originsThisTurn.add(origin);
+    }
+    this.#watch.hold(origins);
+    if (this.#busy) this.#lending.tools?.programWorksFor(origins);
+  }
+
+  #allows(origins: Iterable<string>): boolean { return this.#book.allows([...origins]); }
+
+  #answerFrom(cmd: Extract<Command, { cmd: "approve" }>, grant: string | undefined): void {
+    if (!this.#allows(originsOf(grant))) return;
+    if (this.#busy) this.#worksFor(originsOf(grant));
+    this.#gate.approvals.answer(cmd.id, cmd.optionId, cmd.input, undefined, grant);
+  }
+
+  #promptFrom(cmd: PromptCommand, grant: string | undefined): void {
+    const origins = joinedOrigins(this.#o.bornOf, originsOf(grant));
+    if (!this.#allows(origins)) {
+      if (this.#o.bornOf?.length) this.#emit({ ev: "done", stop: "cancelled" });
+      return;
+    }
+    this.#prompt(cmd, origins);
+    this.#worksFor(origins);
+  }
+
+  #refusal(): string | undefined {
+    if (!this.#busy) return "No message is being answered, so nothing was run.";
+    if (!this.#allows(this.#originsThisTurn)) return "The device that asked for this was removed.";
+    return undefined;
+  }
+
+  #refuseRemoved(): void {
+    if (this.#allows(this.#originsOfProgram)) return;
+    if (!this.#busy) { this.#stopChild(); return; }
+    this.#endsAfterTurn = true;
+    if (!this.#allows(this.#originsThisTurn)) this.#cancel();
+  }
+
+  get busy(): boolean { return this.#busy; }
 
   async idle(): Promise<void> {
     if (!this.#busy) return;
@@ -138,7 +195,10 @@ export class StreamEngine implements AgentEngine {
 
   close(): void {
     this.#closed = true;
-    this.#approvals.denyAll();
+    this.#watch.release();
+    this.#gate.approvals.denyAll();
+    this.#endLending();
+    this.#lending.tools?.close();
     this.#ask.close();
     if (this.#heartbeat) clearInterval(this.#heartbeat);
     if (this.#killTimer) clearTimeout(this.#killTimer);
@@ -153,13 +213,13 @@ export class StreamEngine implements AgentEngine {
     if (qids.length) this.#emit({ ev: "dropped", qids });
   }
 
-  #prompt(cmd: PromptCommand): void {
+  #prompt(cmd: PromptCommand, origins: readonly string[]): void {
     if (cmd.qid && !this.#qids.isNew(cmd.qid)) return;
     const mode: PermMode = cmd.mode ?? this.#mode;
     const effort = cmd.effort ?? this.#effort;
     // The mode and effort are process flags: change them only between turns, by restarting the agent on the same session.
     if (!this.#busy && this.#child && (mode !== this.#running?.mode || effort !== this.#running?.effort || this.#model !== this.#running?.model)) this.#stopChild();
-    this.#mode = mode;
+    if (cmd.mode) this.#gate.mode.choose(mode, origins);
     this.#effort = effort;
 
     // A program is not started until its guard has been seen to work on this computer: a guard that cannot start is, to the program, an error
@@ -178,19 +238,21 @@ export class StreamEngine implements AgentEngine {
           }
           this.#guardOk = true;
         }
-        this.#sendPrompt(cmd);
+        if (!this.#allows(origins)) { this.#emit({ ev: "done", stop: "cancelled" }); this.#busy = false; this.#settle(); return; }
+        this.#sendPrompt(cmd, origins);
       });
       return;
     }
-    this.#sendPrompt(cmd);
+    this.#sendPrompt(cmd, origins);
   }
 
   #checked: Promise<void> = Promise.resolve();
 
-  #sendPrompt(cmd: PromptCommand): void {
+  #sendPrompt(cmd: PromptCommand, origins: readonly string[]): void {
     if (!this.#child && !this.#start()) { this.#busy = false; this.#settle(); return; }
     const uuid = crypto.randomUUID();
-    this.#outside.say(cmd.text);
+    if (this.#lending.tools) this.#lending.tools.programHeard(cmd.text, origins);
+    else this.#gate.outside.say(cmd.text);
     this.#tr.expect(uuid, cmd.qid);
     if (cmd.qid) { this.#prompts.set(uuid, { qid: cmd.qid, text: cmd.text, images: cmd.images?.length ?? 0 }); this.#emit({ ev: "queued", qid: cmd.qid, text: cmd.text, ...(cmd.images?.length ? { images: cmd.images.length } : {}) }); }
     this.#pending.add(uuid);
@@ -214,7 +276,8 @@ export class StreamEngine implements AgentEngine {
   }
 
   #cancel(): void {
-    this.#approvals.denyAll();
+    this.#gate.approvals.denyAll();
+    this.#lending.tools?.handle({ cmd: "cancel" });
     if (!this.#busy || !this.#child) return;
     this.#tr.interrupting = true;
     this.#write({ type: "control_request", request_id: crypto.randomUUID(), request: { subtype: "interrupt" } });
@@ -223,11 +286,22 @@ export class StreamEngine implements AgentEngine {
 
   #handed(): ChildEnv { return ChildEnv.scrubbed(process.env, this.#o.signIn ? { keep: this.#o.signIn } : {}).with(this.#o.env); }
 
+  #endLending(): void {
+    this.#lending.close();
+    this.#mcpConfig?.remove();
+    this.#mcpConfig = undefined;
+  }
+
   #start(): boolean {
+    this.#endLending();
+    const lent = this.#lending.open();
+    this.#mcpConfig = lent && writeMcpConfig(lent);
+    const persona = this.#lending.persona(this.#o.persona);
     const argv = buildArgv({
+      ...(this.#mcpConfig ? { mcpConfig: this.#mcpConfig.path } : {}),
       command: this.#o.command, ...(this.#o.args ? { args: this.#o.args } : {}), ...(this.#model ? { model: this.#model } : {}),
       mode: this.#mode, ...(this.#effort ? { effort: this.#effort } : {}), ...(this.#sessionId ? { resume: this.#sessionId } : {}),
-      ...(this.#o.persona ? { persona: this.#o.persona } : {}),
+      ...(persona ? { persona } : {}),
       ...(this.#o.guard ? { guard: this.#o.guard } : {}),
     });
     let child: Child;
@@ -275,26 +349,28 @@ export class StreamEngine implements AgentEngine {
   async #decide(call: AskedCall, gone: AbortSignal): Promise<AskReply> {
     const asked = typeof call.tool_name === "string" ? call.tool_name : "";
     if (asked === GUARD_PROBE) return { decision: "pass" };
+    if (!this.#allows(this.#originsThisTurn)) return { decision: "deny", message: "The device that asked for this was removed." };
+    if (this.#lending.isLent(asked)) return { decision: "allow" };
     const name = asked === "MultiEdit" || asked === "NotebookEdit" ? "Edit" : asked;
     const args = typeof call.tool_input === "object" && call.tool_input !== null && !Array.isArray(call.tool_input) ? call.tool_input as Record<string, unknown> : {};
     const cwd = typeof call.cwd === "string" && call.cwd ? call.cwd : this.#o.cwd;
     const mode = this.#mode;
     const settled: AskReply = mode === "plan" || mode === "bypass" ? { decision: "pass" } : { decision: "allow" };
-    this.#outside.record(name, args, cwd);
-    const judged = judge({ mode, tool: { name, readOnly: READ_ONLY.has(asked) }, args, cwd, rules: this.#o.rules, allowed: this.#allowed, knownUrl: () => true, outside: this.#outside, secrets: secretsNow });
+    this.#gate.outside.record(name, args, cwd);
+    const judged = judge({ mode, tool: { name, readOnly: READ_ONLY.has(asked) }, args, cwd, rules: this.#o.rules, allowed: this.#gate.allowed, knownUrl: () => true, outside: this.#gate.outside, secrets: secretsNow });
     if (judged.kind === "stop") return { decision: "deny", message: judged.message };
     if (judged.kind === "go") return settled;
 
     const { scope, risk } = judged;
-    const { id, answer } = this.#approvals.open();
+    const { id, answer } = this.#gate.approvals.open();
     const editable = name === "Bash" && typeof args.command === "string" ? args.command : undefined;
     const change = approvalChange(name, args);
-    const stopped = (): void => { this.#approvals.answer(id, DENY); };
+    const stopped = (): void => { this.#gate.approvals.answer(id, DENY); };
     gone.addEventListener("abort", stopped, { once: true });
     this.#emit({ ev: "approval", id, title: withOrigin(titleOf(name, args), judged.copied), options: approvalOptions(scope.phrase, editable), ...(typeof call.tool_use_id === "string" ? { tool: call.tool_use_id } : {}), ...(change ? { change } : {}), ...(risk ? { risk: risk.reason } : {}) });
     const given = await answer;
     gone.removeEventListener("abort", stopped);
-    if (given.optionId === ALLOW_ALWAYS) { for (const k of scope.keys ?? [scope.key]) this.#allowed.add(k); return settled; }
+    if (given.optionId === ALLOW_ALWAYS) { for (const k of scope.keys ?? [scope.key]) this.#gate.allowed.allow(k, given.by); return settled; }
     if (given.optionId === EDIT && editable !== undefined && given.input?.trim()) {
       const edited = { ...args, command: given.input.trim() };
       const again = hardBlock(name, edited, cwd);
@@ -313,7 +389,10 @@ export class StreamEngine implements AgentEngine {
     const child = this.#child;
     this.#child = undefined;
     this.#running = undefined;
-    try { child?.kill("SIGTERM"); } catch { /* gone */ }
+    this.#endLending();
+    this.#originsOfProgram.clear();
+    this.#endsAfterTurn = false;
+    try { child?.kill("SIGTERM"); } catch (e) { process.emitWarning(`the program could not be stopped: ${e instanceof Error ? e.message : String(e)}`); }
   }
 
   async #read(child: Child): Promise<void> {
@@ -338,16 +417,17 @@ export class StreamEngine implements AgentEngine {
 
   #deliver(e: EngineEvent): void {
     if (this.#starting) { this.#starting = false; this.#emit({ ev: "phase", name: "" }); }
+    if (e.ev === "tool" && this.#lending.shownByNavvied(e.name)) return;
     if (e.ev === "session") this.#sessionId = e.id;
     if (e.ev === "tool" && e.status !== "running" && typeof e.output === "string") {
-      if (fromOutsideName(e.name)) this.#outside.note(e.output);
-      else if (e.name === "Read" || e.name === "Grep") this.#outside.read(e.output);
+      if (fromOutsideName(e.name)) this.#gate.outside.note(e.output);
+      else if (e.name === "Read" || e.name === "Grep") this.#gate.outside.read(e.output);
     }
     if (e.ev === "done") {
       if (this.#killTimer) { clearTimeout(this.#killTimer); this.#killTimer = undefined; }
       if (this.#pending.size > 0 && e.stop === "end_turn") return; // more messages are queued: the agent runs them next, so the turn goes on
       this.#dropPending();
-      this.#outside.reset();
+      this.#gate.outside.reset();
       this.#emit(e);
       this.#busy = false;
       this.#settle();
@@ -360,6 +440,7 @@ export class StreamEngine implements AgentEngine {
     if (this.#child !== child) return; // replaced on purpose
     this.#child = undefined;
     this.#running = undefined;
+    this.#endLending();
     if (this.#killTimer) { clearTimeout(this.#killTimer); this.#killTimer = undefined; }
     if (this.#closed) return;
     if (this.#busy) {
@@ -384,6 +465,11 @@ export class StreamEngine implements AgentEngine {
     } catch { /* the process is gone; its exit is handled in #exited */ }
   }
 
-  #settle(): void { for (const w of this.#waiters.splice(0)) w(); }
+  #settle(): void {
+    this.#lending.tools?.programTurnEnded();
+    this.#originsThisTurn.clear();
+    if (this.#endsAfterTurn) this.#stopChild();
+    for (const w of this.#waiters.splice(0)) w();
+  }
   #emit(event: EngineEvent): void { this.#o.emit(this.#clock.stamp(event)); }
 }

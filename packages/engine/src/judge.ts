@@ -21,8 +21,7 @@ export interface JudgeInput {
   /** What `~` is and how paths are read (default: this computer, with the home of this process's environment). */
   paths?: Paths | undefined;
   rules?: Rules | undefined;
-  /** What the person said "do not ask again" to in this conversation. */
-  allowed: ReadonlySet<string>;
+  allowed: { has(kind: string): boolean };
   /** Whether an address came from the person, a search or a page that was read. */
   knownUrl: (url: unknown) => boolean;
   /** Folders outside the project that the program itself keeps things in (attachments, notes, long output): reading is free there. When this is not given, a look outside the project is not asked about. */

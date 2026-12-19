@@ -5,7 +5,6 @@ export const DENY = "deny";
 export const ALLOW_ALWAYS = "allow_always";
 export const EDIT = "edit";
 
-/** The choices on a question: yes once, yes and stop asking about this kind of thing, or no. */
 export const approvalOptions = (phrase: string, editable?: string): ApprovalOption[] => [
   { optionId: ALLOW, name: "Allow", kind: "allow_once" },
   { optionId: ALLOW_ALWAYS, name: `Allow, and do not ask again for ${phrase}`, kind: "allow_always" },
@@ -13,8 +12,7 @@ export const approvalOptions = (phrase: string, editable?: string): ApprovalOpti
   { optionId: DENY, name: "Deny", kind: "reject_once" },
 ];
 
-/** What came back for a question: the choice, what the person typed, and whether nobody was asked at all. */
-export interface ApprovalAnswer { optionId: string; input?: string; unasked?: boolean }
+export interface ApprovalAnswer { optionId: string; input?: string; unasked?: boolean; by?: string }
 
 export class ApprovalBroker {
   #waiting = new Map<string, (answer: ApprovalAnswer) => void>();
@@ -26,12 +24,11 @@ export class ApprovalBroker {
     return { id, answer };
   }
 
-  /** The user's choice. Unknown ids are ignored (a late or duplicate answer). */
-  answer(id: string, optionId: string, input?: string, unasked?: boolean): boolean {
+  answer(id: string, optionId: string, input?: string, unasked?: boolean, by?: string): boolean {
     const resolve = this.#waiting.get(id);
     if (!resolve) return false;
     this.#waiting.delete(id);
-    resolve({ optionId, ...(input !== undefined ? { input } : {}), ...(unasked ? { unasked } : {}) });
+    resolve({ optionId, ...(input !== undefined ? { input } : {}), ...(unasked ? { unasked } : {}), ...(by ? { by } : {}) });
     return true;
   }
 

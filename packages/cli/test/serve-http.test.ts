@@ -1,11 +1,13 @@
+import { openWeb } from "../src/commands/web.ts";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { chmodSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { parseEvent, type Stamped } from "@navvied/protocol";
 import { parseOrigin, startHttpServer, type HttpDeps, type HttpServer } from "../src/commands/serve-http.ts";
 import type { Options } from "../src/args.ts";
 import { SIGN_IN_PROGRAMS } from "../src/presets.ts";
-import { fakeIO, remove, startMockModel, tempDir, until } from "./helpers.ts";
+import { pluginStatePath } from "../src/config.ts";
+import { fakeIO, fakeSystem, remove, startMockModel, tempDir, until } from "./helpers.ts";
 
 let mock: ReturnType<typeof startMockModel>;
 const dirs: string[] = [];
@@ -100,8 +102,8 @@ describe("serve --http without a model", () => {
     await opened(socket);
     socket.send(JSON.stringify({ cmd: "prompt", text: "hello", qid: "q-1" }));
     await until(() => got.some((e) => e.ev === "done"));
-    expect(got.map((e) => e.ev)).toEqual(["error", "done"]);
-    expect((got[0] as { msg: string }).msg).toBe("No model is connected. Run `navvied init`.");
+    expect(got.map((e) => e.ev)).toEqual(["engine", "error", "done"]);
+    expect((got[1] as { msg: string }).msg).toBe("No model is connected. Run `navvied init`.");
     socket.close();
   });
 
@@ -114,7 +116,7 @@ describe("serve --http without a model", () => {
     Object.assign(env, { NAVVIED_BASE_URL: mock.url, NAVVIED_MODEL: "mock-model", NAVVIED_WINDOW: "100000" });
     await until(() => got.some((e) => e.ev === "caps"), 4000);
     expect(server.connected()).toBe(true);
-    expect(got.slice(0, 2).map((e) => e.ev)).toEqual(["session", "caps"]);
+    expect(got.slice(0, 3).map((e) => e.ev)).toEqual(["engine", "session", "caps"]);
     socket.close();
   });
 
@@ -127,7 +129,7 @@ describe("serve --http without a model", () => {
     expect((await info()).model).toBe("mock-model");
     expect(server.connected()).toBe(true);
     await until(() => got.some((e) => e.ev === "caps"));
-    expect(got.slice(0, 2).map((e) => e.ev)).toEqual(["session", "caps"]);
+    expect(got.slice(0, 3).map((e) => e.ev)).toEqual(["engine", "session", "caps"]);
     socket.send(JSON.stringify({ cmd: "prompt", text: "hello", qid: "q-2", mode: "auto" }));
     await until(() => got.some((e) => e.ev === "done"));
     expect(got.filter((e) => e.ev === "text").map((e) => (e as { text: string }).text).join("")).toBe("all done here");
@@ -144,7 +146,7 @@ describe("serve --http without a model", () => {
     await opened(socket);
     socket.send(JSON.stringify({ cmd: "prompt", text: "hello" }));
     await until(() => got.some((e) => e.ev === "done"));
-    expect((got[0] as { msg: string }).msg).toMatch(/^No model is connected: .*bad\.json/);
+    expect((got[1] as { msg: string }).msg).toMatch(/^No model is connected: .*bad\.json/);
     socket.close();
   });
 });
@@ -166,9 +168,9 @@ describe("serve --http", () => {
     await opened(socket);
     socket.send(JSON.stringify({ cmd: "prompt", text: "hello", qid: "q-1", mode: "auto" }));
     await until(() => got.some((e) => e.ev === "done"));
-    expect(got.slice(0, 2).map((e) => e.ev)).toEqual(["session", "caps"]);
+    expect(got.slice(0, 3).map((e) => e.ev)).toEqual(["engine", "session", "caps"]);
     expect(got.filter((e) => e.ev === "text").map((e) => (e as { text: string }).text).join("")).toBe("all done here");
-    expect(got.map((e) => e.seq)).toEqual(got.map((_, i) => i + 1));
+    expect(got.filter((e) => e.ev !== "engine").map((e) => e.seq)).toEqual(got.filter((e) => e.ev !== "engine").map((_, i) => i + 1));
     socket.close();
   });
 
@@ -179,19 +181,21 @@ describe("serve --http", () => {
     await opened(first);
     first.send(JSON.stringify({ cmd: "prompt", text: "hello", qid: "q-2", mode: "auto" }));
     await until(() => got.some((e) => e.ev === "done"));
-    const lastSeen = got[3]!.seq;
+    const lastSeen = (got[4] as { seq: number }).seq;
+    const last = (got.at(-1) as { seq: number }).seq;
     first.close();
 
     const resumed = ws(`&since=${lastSeen}`);
     const missed = collect(resumed);
     await opened(resumed);
-    await until(() => missed.length === got.length - 4);
-    expect(missed.map((e) => e.seq)).toEqual(got.slice(4).map((e) => e.seq));
+    await until(() => missed.some((e) => e.seq === last));
+    expect(missed.filter((e) => e.seq !== undefined).map((e) => e.seq)).toEqual(got.slice(5).filter((e) => e.seq !== undefined).map((e) => e.seq));
 
     const fresh = ws();
     const all = collect(fresh);
     await opened(fresh);
     await until(() => all.length === got.length);
+    expect(all.map((e) => e.ev)).toEqual(got.map((e) => e.ev));
     resumed.close(); fresh.close();
   });
 
@@ -281,21 +285,22 @@ describe("serve --http", () => {
   });
 
   test("it serves the front-end folder, falls back to index.html for app routes, and cannot be walked out of", async () => {
-    const { base, web } = await start();
+    const { base, web, server } = await start();
+    const own = (path: string): Promise<Response> => fetch(`${base}${path}`, { headers: { authorization: `Bearer ${server.token}` } });
     writeFileSync(join(web, "index.html"), "<h1>app</h1>");
     mkdirSync(join(web, "assets"));
     writeFileSync(join(web, "assets", "app.js"), "console.log(1)");
     writeFileSync(join(tempDirOutside(web), "secret.txt"), "top secret");
-    const home = await fetch(`${base}/`);
+    const home = await own(`/`);
     expect(await home.text()).toBe("<h1>app</h1>");
     expect(home.headers.get("content-type")).toContain("text/html");
     expect(home.headers.get("content-security-policy")).toContain("default-src 'self'");
     expect(home.headers.get("x-content-type-options")).toBe("nosniff");
-    expect((await fetch(`${base}/assets/app.js`)).headers.get("content-type")).toContain("javascript");
-    expect(await (await fetch(`${base}/chat/some-route`)).text()).toBe("<h1>app</h1>");
-    expect((await fetch(`${base}/missing.js`)).status).toBe(404);
+    expect((await own(`/assets/app.js`)).headers.get("content-type")).toContain("javascript");
+    expect(await (await own(`/chat/some-route`)).text()).toBe("<h1>app</h1>");
+    expect((await own(`/missing.js`)).status).toBe(404);
     for (const path of ["/..%2f..%2fetc%2fpasswd", "/%2e%2e/%2e%2e/etc/passwd", "/assets/..%2f..%2fsecret.txt", "/outside-link/secret.txt"]) {
-      const res = await fetch(`${base}${path}`);
+      const res = await own(path);
       const body = await res.text();
       expect(body).not.toContain("root:");
       expect(body).not.toContain("top secret");
@@ -316,22 +321,166 @@ describe("serve --http", () => {
 function tempDirOutside(web: string): string {
   const outside = tempDir();
   dirs.push(outside);
-  symlinkSync(outside, join(web, "outside-link"), "junction"); // a folder link Windows lets anyone make; other systems ignore the type
+  symlinkSync(outside, join(web, "outside-link"), "junction");
   return outside;
 }
 
 describe("a website that asks to be let in, instead of being handed a token", () => {
   const SITE = "https://beta.example";
   const post = (base: string, origin?: string) => fetch(`${base}/api/pair`, { method: "POST", headers: origin ? { origin } : {} });
+  const stream = (base: string, id: string, origin?: string, signal?: AbortSignal) => fetch(`${base}/api/pair/${id}/stream`, { headers: origin ? { origin } : {}, ...(signal ? { signal } : {}) });
+  const reading = (response: Response) => {
+    const reader = response.body!.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    return async (): Promise<{ state: string; key?: string; expiresIn?: number } | undefined> => {
+      for (;;) {
+        const at = buffer.indexOf("\n");
+        if (at >= 0) {
+          const line = buffer.slice(0, at);
+          buffer = buffer.slice(at + 1);
+          return JSON.parse(line) as { state: string; key?: string };
+        }
+        const { value, done } = await reader.read();
+        if (done) return undefined;
+        buffer += decoder.decode(value, { stream: true });
+      }
+    };
+  };
   const answered = async (base: string, id: string, origin: string) => {
-    for (let i = 0; i < 100; i++) {
-      const r = await fetch(`${base}/api/pair/${id}`, { headers: { origin } });
-      const body = (await r.json()) as { state: string; key?: string };
-      if (body.state !== "waiting") return body;
-      await new Promise((done) => setTimeout(done, 10));
-    }
+    const next = reading(await stream(base, id, origin));
+    for (let line = await next(); line; line = await next()) if (line.state !== "waiting") return line;
     throw new Error("no answer");
   };
+  const firstUse = async (base: string, origin: string, key: string) => (await fetch(`${base}/api/info`, { headers: { origin, authorization: `Bearer ${key}` } })).status;
+  interface DeviceItem { id: string; name: string; added: number; used: number; via: string; removable: boolean }
+  const ownerDevices = async (server: { port: number; token: string }) => {
+    const events: { ev?: string; items?: DeviceItem[]; failed?: string; msg?: string }[] = [];
+    const ws = new WebSocket(`ws://127.0.0.1:${server.port}/ws?token=${server.token}`);
+    ws.onmessage = (m) => events.push(JSON.parse(String(m.data)) as (typeof events)[number]);
+    await opened(ws);
+    const of = (ev: string) => events.filter((e) => e.ev === ev);
+    const self = {
+      events, ws, of,
+      send: (cmd: object) => ws.send(JSON.stringify(cmd)),
+      async list(): Promise<DeviceItem[]> {
+        const n = of("devices").length;
+        self.send({ cmd: "devices" });
+        await until(() => of("devices").length > n);
+        return of("devices").at(-1)!.items ?? [];
+      },
+      async removed(id: string): Promise<{ ev?: string; items?: DeviceItem[]; failed?: string; msg?: string }> {
+        const n = events.length;
+        self.send({ cmd: "devices.remove", id });
+        await until(() => events.slice(n).some((e) => e.ev === "devices" || e.ev === "error"));
+        return events.slice(n).find((e) => e.ev === "devices" || e.ev === "error")!;
+      },
+      errors: () => of("error").map((e) => e.msg!),
+      close: () => ws.close(),
+    };
+    return self;
+  };
+  const asking = () => {
+    let say: (d: "once" | "no") => void = () => {};
+    return { ask: () => new Promise<"once" | "no">((r) => { say = r; }), say: (d: "once" | "no") => say(d) };
+  };
+  test("a website withdraws its own pending request: only it can, the terminal's question is closed, and it can ask again at once", async () => {
+    const OTHER = "https://other.example";
+    const closed: boolean[] = [];
+    const { base } = await start({ allowOrigins: [SITE, OTHER] }, {}, { ask: (_q, withdrawn) => new Promise((done) => { const at = closed.push(false) - 1; withdrawn.addEventListener("abort", () => { closed[at] = true; done("no"); }); }) });
+    const id = ((await (await post(base, SITE)).json()) as { id: string }).id;
+    const next = reading(await stream(base, id, SITE));
+    expect((await next())!.state).toBe("waiting");
+    const withdraw = (origin?: string) => fetch(`${base}/api/pair/${id}`, { method: "DELETE", headers: origin ? { origin } : {} });
+    const preflight = (origin: string) => fetch(`${base}/api/pair/${id}`, { method: "OPTIONS", headers: { origin, "access-control-request-method": "DELETE", "access-control-request-private-network": "true" } });
+    const asked = await preflight(SITE);
+    expect([asked.status, asked.headers.get("access-control-allow-origin"), asked.headers.get("access-control-allow-private-network")]).toEqual([204, SITE, "true"]);
+    expect(asked.headers.get("access-control-allow-methods")!.split(", ")).toContain("DELETE");
+    const stranger = await preflight("https://foreign.example");
+    expect([stranger.ok, stranger.headers.get("access-control-allow-origin")]).toEqual([false, null]);
+    const foreign = await withdraw("https://foreign.example");
+    expect([foreign.status, foreign.headers.get("access-control-allow-origin")]).toEqual([404, null]);
+    expect(closed).toEqual([false]);
+    expect((await withdraw(OTHER)).status).toBe(404);
+    expect((await withdraw()).status).toBe(404);
+    expect((await post(base, SITE)).status).toBe(429);
+    expect(closed).toEqual([false]);
+    const gone = await withdraw(SITE);
+    expect([gone.status, gone.headers.get("access-control-allow-origin")]).toEqual([204, SITE]);
+    expect((await next())!.state).toBe("expired");
+    expect(closed).toEqual([true]);
+    expect((await post(base, SITE)).status).toBe(200);
+  });
+
+  test("through navvied web, a withdrawn request closes the very menu the terminal is showing", async () => {
+    const state = tempDir();
+    dirs.push(state);
+    const menus: AbortSignal[] = [];
+    const base_ = fakeIO({ env: { HOME: state, XDG_STATE_HOME: state, XDG_CONFIG_HOME: state, NAVVIED_BASE_URL: mock.url, NAVVIED_MODEL: "mock-model", NAVVIED_WINDOW: "100000" }, interactive: true, system: fakeSystem() });
+    const io = { ...base_.io, choose: (_title: string, _items: unknown, _at?: number, _frame?: unknown, _watch?: unknown, closed?: AbortSignal) => new Promise<undefined>((done) => { menus.push(closed!); closed!.addEventListener("abort", () => done(undefined)); }) };
+    const opened = await openWeb({ json: false, yes: false, thinking: false, port: 0, cwd: state, site: SITE }, io);
+    if (!opened.ok) throw new Error(opened.error);
+    const base = `http://127.0.0.1:${opened.opened.server.port}`;
+    const { id } = (await (await post(base, SITE)).json()) as { id: string };
+    expect(menus.map((m) => m.aborted)).toEqual([false]);
+    expect((await fetch(`${base}/api/pair/${id}`, { method: "DELETE", headers: { origin: SITE } })).status).toBe(204);
+    expect(menus.map((m) => m.aborted)).toEqual([true]);
+    await opened.opened.server.stop();
+  });
+
+  const requested = async (base: string) => ((await (await post(base, SITE)).json()) as { id: string }).id;
+
+  test("the answer is pushed on one held response: waiting at once, then one line, then the end", async () => {
+    const person = asking();
+    const { base } = await start({ allowOrigins: [SITE] }, {}, { ask: person.ask });
+    const response = await stream(base, await requested(base), SITE);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toBe("application/x-ndjson");
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(response.headers.get("access-control-allow-origin")).toBe(SITE);
+    const next = reading(response);
+    const first = await next();
+    expect(first?.state).toBe("waiting");
+    expect(first?.expiresIn).toBeGreaterThan(100);
+    person.say("once");
+    const second = await next();
+    expect(second?.state).toBe("allowed");
+    expect(second?.key).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(await next()).toBeUndefined();
+  });
+  test("only the website that asked gets the stream, the preflight is answered, and the old poll route is gone", async () => {
+    const { base } = await start({ allowOrigins: [SITE, "https://other.example"] }, {}, { ask: asking().ask });
+    const id = await requested(base);
+    for (const response of [await stream(base, id, "https://other.example"), await stream(base, id), await stream(base, "unknownunknown", SITE)]) {
+      expect(response.status).toBe(404);
+      expect(await response.text()).toBe("not found\n");
+    }
+    const preflight = await fetch(`${base}/api/pair/${id}/stream`, { method: "OPTIONS", headers: { origin: SITE, "access-control-request-method": "GET", "access-control-request-private-network": "true" } });
+    expect(preflight.status).toBe(204);
+    expect(preflight.headers.get("access-control-allow-private-network")).toBe("true");
+    expect((await fetch(`${base}/api/pair/${id}`, { headers: { origin: SITE } })).status).toBe(401);
+  });
+  test("a page that dropped the stream before the answer gets the key on a new one", async () => {
+    const person = asking();
+    const { base } = await start({ allowOrigins: [SITE] }, {}, { ask: person.ask });
+    const id = await requested(base);
+    const dropped = new AbortController();
+    expect((await reading(await stream(base, id, SITE, dropped.signal))())?.state).toBe("waiting");
+    dropped.abort();
+    const next = reading(await stream(base, id, SITE));
+    expect((await next())?.state).toBe("waiting");
+    person.say("once");
+    expect((await next())?.key).toBeDefined();
+  });
+  test("a stream that waits longer than the server's usual idle limit stays open", async () => {
+    const person = asking();
+    const { base } = await start({ allowOrigins: [SITE] }, {}, { ask: person.ask });
+    const next = reading(await stream(base, await requested(base), SITE));
+    expect((await next())?.state).toBe("waiting");
+    const pastIdleLimit = setTimeout(() => person.say("no"), 14_000);
+    expect(await next()).toEqual({ state: "denied" });
+    clearTimeout(pastIdleLimit);
+  }, 40_000);
 
   test("the person is asked with the code the page is shown; a yes gives the page a key that opens the socket and the info route", async () => {
     const asked: { origin: string; code: string }[] = [];
@@ -376,20 +525,185 @@ describe("a website that asks to be let in, instead of being handed a token", ()
     const { id } = (await (await post(base, SITE)).json()) as { id: string };
     expect(await answered(base, id, SITE)).toEqual({ state: "denied" });
   });
+  test("a website that is removed while its socket is open is cut off: the next thing it sends is not carried out and the socket closes", async () => {
+    const { base, server } = await start({ allowOrigins: [SITE] }, {}, { ask: async () => "always" });
+    const { id } = (await (await post(base, SITE)).json()) as { id: string };
+    const key = (await answered(base, id, SITE)).key!;
+    const ws = new WebSocket(`ws://127.0.0.1:${server.port}/ws`, { protocols: [`navvied-key.${key}`], headers: { origin: SITE } } as never);
+    const got: string[] = [];
+    ws.onmessage = (m) => { got.push(String(m.data)); };
+    const closed = new Promise<number>((resolve) => { ws.onclose = (e) => { resolve((e as { code: number }).code); }; });
+    await opened(ws);
+    await until(() => got.length > 0);
+    const dev = await ownerDevices(server);
+    const list = await dev.list();
+    expect((await dev.removed(list[0]!.id)).ev).toBe("devices");
+    ws.send(JSON.stringify({ cmd: "sessions" }));
+    expect(await closed).toBe(4003);
+    dev.close();
+  });
+
+  test("a request already on its way when its website is removed is refused, and saves nothing", async () => {
+    const state = tempDir();
+    dirs.push(state);
+    const { base, server } = await start({ allowOrigins: [SITE] }, { HOME: state, XDG_CONFIG_HOME: state }, { ask: async () => "always" });
+    const { id } = (await (await post(base, SITE)).json()) as { id: string };
+    const key = (await answered(base, id, SITE)).key!;
+    const body = JSON.stringify({ baseUrl: "http://127.0.0.1:1/v1", model: "planted" });
+    let reply = "";
+    let ended: () => void = () => undefined;
+    const done = new Promise<void>((resolve) => { ended = resolve; });
+    const socket = await Bun.connect({ hostname: "127.0.0.1", port: server.port, socket: { data: (_, chunk) => { reply += chunk.toString(); if (reply.includes("\r\n\r\n")) ended(); }, close: () => ended() } });
+    socket.write(`POST /api/setup/save HTTP/1.1\r\nHost: 127.0.0.1:${server.port}\r\nOrigin: ${SITE}\r\nAuthorization: Bearer ${key}\r\nContent-Type: application/json\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n${body.slice(0, 10)}`);
+    await fetch(`${base}/api/info?token=${server.token}`);
+    const dev = await ownerDevices(server);
+    const list = await dev.list();
+    expect((await dev.removed(list[0]!.id)).ev).toBe("devices");
+    dev.close();
+    socket.write(body.slice(10));
+    await done;
+    socket.end();
+    expect(reply.split("\r\n")[0]).toContain("401");
+    expect((await (await fetch(`${base}/api/setup?token=${server.token}`)).text())).not.toContain("planted");
+  });
+
+  test("a website allowed on this computer may remove another and itself, as the person may", async () => {
+    const OTHER = "https://other.example";
+    const { base, server } = await start({ allowOrigins: [SITE, OTHER] }, {}, { ask: async () => "always" });
+    const keyOf = async (origin: string): Promise<string> => { const { id } = (await (await post(base, origin)).json()) as { id: string }; const key = (await answered(base, id, origin)).key!; expect(await firstUse(base, origin, key)).toBe(200); return key; };
+    const mine = await keyOf(SITE);
+    await keyOf(OTHER);
+    const owner = await ownerDevices(server);
+    const idOf = async (name: string): Promise<string> => (await owner.list()).find((d) => d.name === name)!.id;
+    const siteWs = new WebSocket(`ws://127.0.0.1:${server.port}/ws`, { protocols: [`navvied-key.${mine}`], headers: { origin: SITE } } as never);
+    const siteHeard = collect(siteWs);
+    await opened(siteWs);
+    const asSite = async (id: string): Promise<void> => { const n = siteHeard.length; siteWs.send(JSON.stringify({ cmd: "devices.remove", id })); await until(() => siteHeard.slice(n).some((e) => e.ev === "devices" || e.ev === "error")); };
+    await asSite(await idOf(OTHER));
+    expect((await owner.list()).map((d) => d.name)).toEqual([SITE]);
+    await asSite(await idOf(SITE));
+    expect(await owner.list()).toEqual([]);
+    siteWs.close();
+    owner.close();
+  });
+
+  test("a website let in for this time only is told which file was not saved, never where it is; the person's own page is told both", async () => {
+    const state = tempDir();
+    dirs.push(state);
+    const env = { HOME: state, XDG_STATE_HOME: state, XDG_CONFIG_HOME: state };
+    const { base, server } = await start({ allowOrigins: [SITE] }, env, { ask: async () => "once" });
+    const { id } = (await (await post(base, SITE)).json()) as { id: string };
+    const key = (await answered(base, id, SITE)).key!;
+    const refusalOver = async (socket: WebSocket): Promise<string> => {
+      const heard = collect(socket);
+      await opened(socket);
+      socket.send(JSON.stringify({ cmd: "tool.toggle", name: "Bash", enabled: false }));
+      await until(() => heard.some((e) => e.ev === "error"));
+      socket.close();
+      return JSON.stringify(heard.filter((e) => e.ev === "error"));
+    };
+    const visiting = new WebSocket(`ws://127.0.0.1:${server.port}/ws`, { protocols: [`navvied-key.${key}`], headers: { origin: SITE } } as never);
+    await opened(visiting);
+    chmodSync(dirname(pluginStatePath(env)), 0o500);
+    try {
+      const website = await refusalOver(new WebSocket(`ws://127.0.0.1:${server.port}/ws`, { protocols: [`navvied-key.${key}`], headers: { origin: SITE } } as never));
+      expect(website).toContain("plugins.json was not saved");
+      expect(website).not.toContain(state);
+      expect(await refusalOver(new WebSocket(`ws://127.0.0.1:${server.port}/ws?token=${server.token}`))).toContain(pluginStatePath(env));
+    } finally { visiting.close(); chmodSync(dirname(pluginStatePath(env)), 0o700); }
+  });
+
+  test("a website allowed for this time is listed, and removing it closes it and ends its key", async () => {
+    const { base, server } = await start({ allowOrigins: [SITE] }, {}, { ask: async () => "once" });
+    const { id } = (await (await post(base, SITE)).json()) as { id: string };
+    const key = (await answered(base, id, SITE)).key!;
+    const ws = new WebSocket(`ws://127.0.0.1:${server.port}/ws`, { protocols: [`navvied-key.${key}`], headers: { origin: SITE } } as never);
+    const closed = new Promise<number>((resolve) => { ws.onclose = (e) => { resolve((e as { code: number }).code); }; });
+    await opened(ws);
+    const dev = await ownerDevices(server);
+    const list = await dev.list();
+    expect(list.map((d) => d.name)).toEqual([SITE]);
+    expect((await dev.removed(list[0]!.id)).ev).toBe("devices");
+    expect(await closed).toBe(4003);
+    expect((await fetch(`${base}/api/info`, { headers: { origin: SITE, authorization: `Bearer ${key}` } })).status).toBe(401);
+    dev.close();
+  });
+
+  test("a website allowed for this time is allowed for one visit: it ends at its last disconnect, and what it scheduled is switched off", async () => {
+    const { base, server } = await start({ allowOrigins: [SITE] }, {}, { ask: async () => "once" });
+    const { id } = (await (await post(base, SITE)).json()) as { id: string };
+    const key = (await answered(base, id, SITE)).key!;
+    const socket = (): WebSocket => new WebSocket(`ws://127.0.0.1:${server.port}/ws`, { protocols: [`navvied-key.${key}`], headers: { origin: SITE } } as never);
+    const first = socket(), second = socket();
+    const heard = collect(second);
+    await Promise.all([opened(first), opened(second)]);
+    second.send(JSON.stringify({ cmd: "schedule.add", cron: "0 9 * * *", prompt: "left behind" }));
+    await until(() => heard.some((e) => e.ev === "schedules"));
+    const owner = await ownerDevices(server);
+    const listed = async (): Promise<number> => (await owner.list()).length;
+    const gone = (ws: WebSocket): Promise<void> => new Promise((resolve) => { ws.onclose = () => { resolve(); }; ws.close(); });
+    await gone(first);
+    expect(await listed()).toBe(1);
+    const own = new WebSocket(`ws://127.0.0.1:${server.port}/ws?token=${server.token}`);
+    const mine = collect(own);
+    await opened(own);
+    await gone(second);
+    await until(() => mine.some((e) => e.ev === "schedules" && (e as unknown as { items: { off?: string; enabled: boolean }[] }).items.some((item) => item.off === "device-removed" && !item.enabled)));
+    expect(await listed()).toBe(0);
+    expect((await fetch(`${base}/api/info`, { headers: { origin: SITE, authorization: `Bearer ${key}` } })).status).toBe(401);
+    own.close();
+    owner.close();
+  });
+
+  test("no local path is sent to a website: not in what the engine says it can do, and not in what it says of itself", async () => {
+    const { base, server, work } = await start({ allowOrigins: [SITE] }, {}, { ask: async () => "always" });
+    const { id } = (await (await post(base, SITE)).json()) as { id: string };
+    const key = (await answered(base, id, SITE)).key!;
+    const heardOver = async (socket: WebSocket): Promise<string> => {
+      const heard = collect(socket);
+      await opened(socket);
+      await until(() => heard.some((e) => e.ev === "caps"));
+      socket.close();
+      return JSON.stringify(heard);
+    };
+    const info = async (headers: Record<string, string>, query = ""): Promise<string> => (await fetch(`${base}/api/info${query}`, { headers })).text();
+    const theirs = await heardOver(new WebSocket(`ws://127.0.0.1:${server.port}/ws`, { protocols: [`navvied-key.${key}`], headers: { origin: SITE } } as never));
+    expect(theirs).toContain('"folders"');
+    expect(theirs).not.toContain(realpathSync(work));
+    expect(await info({ origin: SITE, authorization: `Bearer ${key}` })).not.toContain(work);
+    expect(await heardOver(new WebSocket(`ws://127.0.0.1:${server.port}/ws?token=${server.token}`))).toContain(realpathSync(work));
+    expect(await info({}, `?token=${server.token}`)).toContain(work);
+  });
+
+  test("an open socket of a removed website closes with nothing being said", async () => {
+    const { base, server } = await start({ allowOrigins: [SITE] }, {}, { ask: async () => "always" });
+    const { id } = (await (await post(base, SITE)).json()) as { id: string };
+    const key = (await answered(base, id, SITE)).key!;
+    const ws = new WebSocket(`ws://127.0.0.1:${server.port}/ws`, { protocols: [`navvied-key.${key}`], headers: { origin: SITE } } as never);
+    const closed = new Promise<number>((resolve) => { ws.onclose = (e) => { resolve((e as { code: number }).code); }; });
+    await opened(ws);
+    const dev = await ownerDevices(server);
+    const list = await dev.list();
+    await dev.removed(list[0]!.id);
+    expect(await closed).toBe(4003);
+    dev.close();
+  });
+
   test("a remembered site is listed without any secret, and can be removed; its key then stops working", async () => {
     const { base, server } = await start({ allowOrigins: [SITE] }, {}, { ask: async () => "always" });
     const { id } = (await (await post(base, SITE)).json()) as { id: string };
     const key = (await answered(base, id, SITE)).key!;
-    const list = await fetch(`${base}/api/devices?token=${server.token}`);
-    const body = (await list.json()) as { devices: Record<string, unknown>[] };
-    expect(body.devices).toHaveLength(1);
-    expect(Object.keys(body.devices[0]!).sort()).toEqual(["createdAt", "id", "kind", "label", "lastUsed", "origin"].filter((k) => k in body.devices[0]!).sort());
-    expect(JSON.stringify(body)).not.toContain(key);
-    expect((await fetch(`${base}/api/devices`)).status).toBe(401);
-    const gone = await fetch(`${base}/api/devices/${body.devices[0]!.id}?token=${server.token}`, { method: "DELETE" });
-    expect(gone.status).toBe(204);
+    const dev = await ownerDevices(server);
+    expect(await dev.list()).toEqual([]);
+    expect(await firstUse(base, SITE, key)).toBe(200);
+    const list = await dev.list();
+    expect(list).toHaveLength(1);
+    expect(list[0]!.id.length > 0 && list[0]!.name.length > 0).toBe(true);
+    expect(JSON.stringify(dev.events)).not.toContain(key);
+    expect((await dev.removed(list[0]!.id)).ev).toBe("devices");
     expect((await fetch(`${base}/api/info`, { headers: { authorization: `Bearer ${key}` } })).status).toBe(401);
-    expect((await fetch(`${base}/api/devices/${body.devices[0]!.id}?token=${server.token}`, { method: "DELETE" })).status).toBe(404);
+    expect((await dev.removed(list[0]!.id)).failed).toBe(list[0]!.id);
+    dev.close();
   });
 });
 
@@ -427,17 +741,7 @@ describe("serve --http for a program that starts it", () => {
     } finally { p.child.kill(); }
   });
 
-  test("ends within two seconds when the program that started it closes its end", async () => {
-    const p = await launch(["--ready-line", "--exit-when-stdin-closes"]);
-    await until(() => p.err().includes("navvied-ready"));
-    const at = Date.now();
-    (p.child.stdin as { end(): void }).end();
-    const code = await Promise.race([p.child.exited, new Promise<number>((r) => setTimeout(() => r(-1), 4000))]);
-    expect(code).toBe(0);
-    expect(Date.now() - at).toBeLessThan(2000);
-  });
-
-  test("without the flag it keeps running when standard input closes, and says where it listens", async () => {
+  test("it keeps running when standard input closes, and says where it listens", async () => {
     const p = await launch([]);
     try {
       await until(() => p.err().includes("navvied is listening."));

@@ -6,6 +6,8 @@ import type { ComputerState, EngineEvent } from "@navvied/protocol";
 import { PeerTokens } from "../src/a2a-tokens.ts";
 import { tokenOf } from "../src/a2a-peers.ts";
 import { createHub, type ComputerPort } from "../src/commands/hub.ts";
+import { lookRefusal } from "../src/look.ts";
+import { currentTheme } from "../src/theme.ts";
 import { a2aTokensPath, configPath, loadConfig } from "../src/config.ts";
 import { pageCommand } from "../src/page-commands.ts";
 import { memoryPathsFor } from "../src/memory-ui.ts";
@@ -29,8 +31,7 @@ function open(o: { cloud?: boolean; computer?: (changed: () => void) => Computer
   writeFileSync(configPath(env), JSON.stringify({ models: {} }), { mode: 0o600 });
   const hub = createHub({ json: false, yes: false, thinking: false, cwd: work, ...(o.cloud ? { sandboxed: true } : {}) } as never, fakeIO({ env }).io, { watch: false, ...(o.computer ? { computer: o.computer } : {}) });
   const got: Ev[] = [];
-  hub.attach({ send: (line) => { got.push(JSON.parse(String(line))); } }, 0);
-  /** What the asker alone was told, and what everyone was told, since the last call. */
+  hub.attach({ owner: true, send: (line) => { got.push(JSON.parse(String(line))); } }, 0);
   const ask = async (cmd: object, ev: string, from: "reply" | "all" = "all"): Promise<Ev> => {
     const replies: Ev[] = [];
     const before = got.length;
@@ -60,7 +61,6 @@ describe("agent-to-agent settings from a page", () => {
     const late: string[] = [];
     c.hub.attach({ send: (line) => { late.push(String(line)); } }, 0);
     expect(late.join("\n")).not.toContain(made.token);
-    // The same file `navvied a2a add` writes: only the hash is kept, in a private file, and the relay reads it again within `syncSeconds`.
     const file = a2aTokensPath(c.env);
     expect(readFileSync(file, "utf8")).not.toContain(made.token);
     if (!win) expect(statSync(file).mode & 0o077).toBe(0);
@@ -90,7 +90,7 @@ describe("agent-to-agent settings from a page", () => {
     expect(peer?.url).toBe("https://agent.example.com");
     expect(peer?.tokenFile).toBeDefined();
     expect(readFileSync(c.config, "utf8")).not.toContain("navvied-a2a-secret-token");
-    expect(tokenOf(peer!, c.env)).toBe("navvied-a2a-secret-token");
+    expect(tokenOf(peer!, c.env, "reviewer", c.config)).toBe("navvied-a2a-secret-token");
     if (!win) { expect(statSync(peer!.tokenFile!).mode & 0o077).toBe(0); expect(statSync(c.config).mode & 0o077).toBe(0); }
     const removed = await c.ask({ cmd: "a2a.peer.remove", name: "reviewer" }, "a2a");
     expect(removed.peers).toEqual([]);
@@ -147,6 +147,53 @@ describe("notes the agent kept, from a page", () => {
     expect(c.got.some((e) => e.ev === "notice" && String(e.msg).startsWith("Replaced for this project"))).toBe(true);
     const forgot = await c.ask({ cmd: "memory.forget", id: tabs.id, scope: "project" }, "memory.notes");
     expect(forgot.items.map((n: { text: string }) => n.text)).toEqual(["Answer in Indonesian"]);
+    await c.hub.stop();
+  });
+
+  test("a note is added through the hub and every window sees the new list; a window that is not at this computer gets no path", async () => {
+    const c = open();
+    const added = await c.ask({ cmd: "memory.add", scope: "project", text: "Deploy with pnpm" }, "memory.notes");
+    expect(added.items[added.items.length - 1]).toMatchObject({ scope: "project", text: "Deploy with pnpm", origin: "user" });
+    expect(added.files).toEqual([{ scope: "user", path: join(c.state, "navvied", "memory.md") }, { scope: "project", path: join(c.work, ".navvied", "memory.md") }]);
+    expect(readFileSync(join(c.work, ".navvied", "memory.md"), "utf8")).toContain("Deploy with pnpm");
+    const bad = await c.ask({ cmd: "memory.add", scope: "elsewhere", text: "Nope" }, "error", "reply");
+    expect(String(bad.msg)).toContain("scope");
+    const remote: string[] = [];
+    c.hub.attach({ leaves: true, send: (line) => { remote.push(String(line)); } }, 0);
+    await c.ask({ cmd: "memory.add", scope: "user", text: "Answer in English here" }, "memory.notes");
+    await until(() => remote.some((l) => l.includes("Answer in English here")));
+    for (const line of remote) {
+      const e = JSON.parse(line) as { ev?: string; files?: unknown };
+      if (e.ev === "memory.notes") expect(e.files).toBeUndefined();
+    }
+    await c.hub.stop();
+  });
+
+  test("look.set saves the look and tells every window at this computer; not the one that is not, and a wrong name changes nothing", async () => {
+    const c = open();
+    const remote: string[] = [];
+    c.hub.attach({ leaves: true, send: (line) => { remote.push(String(line)); } }, 0);
+    const made = await c.ask({ cmd: "look.set", theme: "dark" }, "look", "reply");
+    expect(made).toMatchObject({ ev: "look", theme: "dark" });
+    expect(made.accent).toBeTruthy();
+    expect(JSON.parse(readFileSync(c.config, "utf8"))).toMatchObject({ theme: "dark" });
+    expect(c.got.some((e) => e.ev === "look" && e.theme === "dark")).toBe(true);
+    await until(() => remote.some((l) => { try { const e = JSON.parse(l); return e.ev === "look" && e.theme === "dark"; } catch { return false; } }));
+    const accented = await c.ask({ cmd: "look.set", accent: "#00ff00" }, "look", "reply");
+    expect(accented).toMatchObject({ ev: "look", accent: "#00ff00" });
+    expect(JSON.parse(readFileSync(c.config, "utf8"))).toMatchObject({ theme: "dark", accent: "#00ff00" });
+    // The leaves window is still at this computer, so it is told both changes.
+    expect(remote.filter((l) => { try { return JSON.parse(l).ev === "look"; } catch { return false; } })).toHaveLength(2);
+    const bad = await c.ask({ cmd: "look.set", theme: "neon" }, "error", "reply");
+    expect(String(bad.msg)).toContain("Themes");
+    expect(JSON.parse(readFileSync(c.config, "utf8"))).toMatchObject({ theme: "dark", accent: "#00ff00" });
+    // The same refusal the chat says today, from the same function.
+    const both = lookRefusal({ theme: "neon" }, currentTheme());
+    expect(both).toContain("Themes:");
+    const bothAccent = lookRefusal({ accent: "chartreuse-nope" }, currentTheme());
+    expect(bothAccent).toContain("Accents:");
+    expect(lookRefusal({ accent: "reset" }, currentTheme())).toBeUndefined();
+    expect(lookRefusal({}, currentTheme())).toBeUndefined();
     await c.hub.stop();
   });
 

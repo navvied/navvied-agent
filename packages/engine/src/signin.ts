@@ -1,5 +1,6 @@
+import { writeAtomically } from "./state-file.ts";
 import { spawnSync } from "./process-start.ts";
-import { chmodSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { SIGN_IN_PROVIDERS } from "./signin-program.ts";
 
 /** What a sign-in gives a request to a model: the key part, as headers, and a change to the body when the service insists on one. */
@@ -39,11 +40,7 @@ export interface LoginStore {
 export function fileStore(file: string): LoginStore {
   return {
     read() { try { return readFileSync(file, "utf8"); } catch { return undefined; } },
-    write(text) {
-      writeFileSync(`${file}.new`, text, { mode: 0o600 });
-      chmodSync(`${file}.new`, 0o600);
-      renameSync(`${file}.new`, file);
-    },
+    write(text) { writeAtomically(file, text); },
   };
 }
 

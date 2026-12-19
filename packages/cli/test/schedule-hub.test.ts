@@ -31,7 +31,7 @@ describe("scheduled tasks through the hub", () => {
     dirs.push(state, work);
     const env = { HOME: state, XDG_STATE_HOME: state, NAVVIED_BASE_URL: mock.url, NAVVIED_MODEL: "mock-model", NAVVIED_WINDOW: "100000" };
     const ran: string[] = [];
-    const hub = createHub({ json: false, yes: false, thinking: false, cwd: work } as never, fakeIO({ env }).io, { watch: false, runner: runner ?? ((async (job: { id: string; prompt: string }) => { ran.push(job.prompt); await new Promise((r) => setTimeout(r, 150)); return { job, code: 0, text: "done", file: "x" }; }) as never) });
+    const hub = createHub({ json: false, yes: false, thinking: false, cwd: work } as never, fakeIO({ env }).io, { watch: false, engine: true, runner: runner ?? ((async (job: { id: string; prompt: string }) => { ran.push(job.prompt); await new Promise((r) => setTimeout(r, 150)); return { job, code: 0, text: "done", file: "x" }; }) as never) });
     const got: Ev[] = [];
     hub.attach({ send: (line) => { got.push(JSON.parse(String(line))); } }, 0);
     const send = (cmd: object): void => hub.command(JSON.stringify(cmd), () => undefined);
@@ -98,7 +98,7 @@ describe("scheduled tasks through the hub", () => {
     dirs.push(state, work);
     const env = { HOME: state, XDG_STATE_HOME: state, NAVVIED_BASE_URL: mock.url, NAVVIED_MODEL: "mock-model", NAVVIED_WINDOW: "100000" };
     // A task that came due while nothing was running, from the file the computer keeps.
-    const first = createHub({ json: false, yes: false, thinking: false, cwd: work } as never, fakeIO({ env }).io, { watch: false });
+    const first = createHub({ json: false, yes: false, thinking: false, cwd: work } as never, fakeIO({ env }).io, { watch: false, engine: true });
     first.command(JSON.stringify({ cmd: "schedule.add", cron: "* * * * *", prompt: "every minute", folder: folderId(work) }), () => undefined);
     await first.stop();
     const { writeFileSync, readFileSync } = await import("node:fs");
@@ -109,7 +109,7 @@ describe("scheduled tasks through the hub", () => {
     data.jobs[0]!.lastRun = Date.now() - 10 * 60_000;
     writeFileSync(file, JSON.stringify(data));
     const ran: string[] = [];
-    const hub = createHub({ json: false, yes: false, thinking: false, cwd: work } as never, fakeIO({ env }).io, { watch: false, schedule: true, runner: (async (job: { prompt: string }) => { ran.push(job.prompt); return { job, code: 0, text: "", file: "" }; }) as never });
+    const hub = createHub({ json: false, yes: false, thinking: false, cwd: work } as never, fakeIO({ env }).io, { watch: false, engine: true, runner: (async (job: { prompt: string }) => { ran.push(job.prompt); return { job, code: 0, text: "", file: "" }; }) as never });
     await until(() => ran.length === 1);
     await new Promise((r) => setTimeout(r, 200));
     expect(ran).toEqual(["every minute"]);

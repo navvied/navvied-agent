@@ -1,9 +1,9 @@
-import { readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
-import { Rules, hardBlock, hasRules, homeFrom, nativePaths, parseRules, type RuleSet } from "@navvied/engine";
+import { resolve } from "node:path";
+import { Rules, hardBlock, hasRules, homeFrom, nativePaths, type RuleSet } from "@navvied/engine";
 import { ASK_ADDRESS, askEngine } from "@navvied/stream-engine";
 import type { Options } from "../args.ts";
 import { configPath, loadConfig } from "../config.ts";
+import { rulesOf } from "../project-rules.ts";
 import type { IO } from "../io.ts";
 
 /** What a program that runs its own tools calls it its tools, in the names navvied's rules use. */
@@ -43,10 +43,10 @@ export async function guardCommand(options: Options, io: IO): Promise<number> {
   if (forbidden) { io.stderr.write(`Blocked: ${forbidden}. navvied never does this.\n`); return 2; }
 
   const file = loadConfig(configPath(io.env, options.config), io.env);
-  const own: RuleSet | undefined = file.ok ? file.value?.permissions : undefined;
-  let project: RuleSet = { allow: [], ask: [], deny: [] };
-  try { project = parseRules(JSON.parse(readFileSync(join(cwd, ".navvied", "permissions.json"), "utf8"))); } catch { /* none */ }
-  const set: RuleSet = { allow: own?.allow ?? [], ask: [...(own?.ask ?? []), ...project.ask], deny: [...(own?.deny ?? []), ...project.deny] };
+  if (!file.ok) { io.stderr.write(`${file.error}\n`); return 2; }
+  const own: RuleSet | undefined = file.value?.permissions;
+  let set: RuleSet;
+  try { set = rulesOf(own, cwd); } catch (error) { io.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`); return 2; }
   if (!hasRules(set)) return 0;
   const verdict = new Rules(set, cwd, paths).check(name, input);
   if (verdict.kind === "deny") { io.stderr.write(`Blocked by the permission rule ${verdict.rule}. Do not try again; tell the user what you wanted to do.\n`); return 2; }

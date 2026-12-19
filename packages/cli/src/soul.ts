@@ -8,6 +8,7 @@ export interface Brain {
   program?: boolean;
   /** The tools navvied's own engine has, which a program's brain can say it is not using. */
   ownTools?: string[];
+  lent?: boolean;
   /** A small model gets a shorter text: it has little room, and long instructions confuse it. */
   small?: boolean;
   /** A chat: a conversation with a scratch folder, not a project. */
@@ -33,7 +34,8 @@ export function aboutNavvied(brain: Brain): string {
     "- Every message saves a snapshot of the project first, so the user can undo your changes.",
     "- The user can keep standing instructions in a file called NAVVIED.md, in the project folder or in their own navvied folder.",
     ...(brain.tools?.length ? [`- Your tools: ${brain.tools.join(", ")}.`] : []),
-    ...(brain.program ? [
+    ...(brain.program && brain.lent ? ["- Beside the tools of the program you run in, you have navvied's own tools, from the connected server whose name starts with navvied. What they do is asked about, shown and kept by navvied."] : []),
+    ...(brain.program && !brain.lent ? [
       "- Your tools come from the program you run in, not from navvied. If you are asked what tools you have, list them and say that they belong to that program.",
       `- navvied is the app the user is looking at. It runs you through that program. For other models (on this computer, hosted, or with an API key) navvied uses its own engine, which has its own tools${brain.ownTools?.length ? `: ${brain.ownTools.join(", ")}` : ""}. This conversation does not use them.`,
     ] : []),

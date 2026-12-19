@@ -1,10 +1,12 @@
 import { afterAll, describe, expect, test } from "bun:test";
+import { TestDevices } from "../../engine/test/test-devices.ts";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { EngineEvent } from "@navvied/protocol";
 import { CodexEngine, codexArgv } from "../src/codex-engine.ts";
 import { HOOK_MS, hook, removeTrees } from "../../protocol/test/support/cleanup.ts";
+import { until } from "../../engine/test/helpers.ts";
 
 const dirs: string[] = [];
 const temp = (): string => { const d = mkdtempSync(join(tmpdir(), "navvied-codex-")); dirs.push(d); return d; };
@@ -37,10 +39,11 @@ function rig(extra: { sessionId?: string; persona?: string; entry?: { id: string
   writeFileSync(script, SCRIPT);
   const argvLog = join(dir, "argv.log");
   const events: EngineEvent[] = [];
-  const engine = new CodexEngine({ command: process.execPath, args: [script], cwd: dir, window: 200_000, emit: (e) => events.push(e), env: { ARGV_LOG: argvLog }, ...extra });
+  const devices = new TestDevices();
+  const engine = new CodexEngine({ command: process.execPath, args: [script], cwd: dir, window: 200_000, originBook: devices.book, emit: (e) => events.push(e), env: { ARGV_LOG: argvLog }, ...extra });
   const calls = (): string[][] => { try { return readFileSync(argvLog, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l) as string[]); } catch { return []; } };
   const names = (from = 0): string[] => events.slice(from).map((e) => e.ev);
-  return { engine, events, calls, names, dir };
+  return { devices, engine, events, calls, names, dir };
 }
 
 const prompt = (text: string, extra: object = {}) => ({ cmd: "prompt" as const, text, ...extra });
@@ -70,6 +73,44 @@ describe("switching model and effort", () => {
   });
   test("the command line puts the effort in the program's own setting", () => {
     expect(codexArgv({ command: "codex", mode: "auto", effort: "xhigh" })).toEqual(["codex", "exec", "--json", "--skip-git-repo-check", "-c", 'sandbox_mode="workspace-write"', "-c", 'model_reasoning_effort="xhigh"', "-"]);
+  });
+});
+
+describe("revoking what one device asked for", () => {
+  test("its running message is stopped, and what others have waiting still runs", async () => {
+    const r = rig();
+    r.engine.handle(prompt("slow, from the phone", { qid: "a" }), "phone");
+    await until(() => r.calls().length === 1);
+    r.engine.handle(prompt("typed here", { qid: "b" }));
+    r.devices.remove("phone");
+    await r.engine.idle();
+    expect(r.events.flatMap((e) => (e.ev === "done" ? [e.stop] : []))).toEqual(["cancelled", "end_turn"]);
+    expect(r.names()).not.toContain("dropped");
+    r.engine.close();
+  });
+
+  test("a message that arrives after it was revoked is never run", async () => {
+    const r = rig();
+    r.devices.remove("phone");
+    r.engine.handle(prompt("from the phone", { qid: "a" }), "phone");
+    r.engine.handle(prompt("typed here", { qid: "b" }));
+    await r.engine.idle();
+    expect(r.events.flatMap((e) => (e.ev === "taken" ? [e.qid] : []))).toEqual(["b"]);
+    expect(r.calls()).toHaveLength(1);
+    r.engine.close();
+  });
+
+  test("its waiting message is dropped alone, and the message being worked on goes on", async () => {
+    const r = rig();
+    r.engine.handle(prompt("typed here", { qid: "a" }));
+    r.engine.handle(prompt("from the phone", { qid: "b" }), "phone");
+    r.engine.handle(prompt("also typed here", { qid: "c" }));
+    r.devices.remove("phone");
+    await r.engine.idle();
+    expect(r.events.filter((e) => e.ev === "dropped")).toMatchObject([{ qids: ["b"] }]);
+    expect(r.events.flatMap((e) => (e.ev === "taken" ? [e.qid] : []))).toEqual(["a", "c"]);
+    expect(r.events.flatMap((e) => (e.ev === "done" ? [e.stop] : []))).toEqual(["end_turn", "end_turn"]);
+    r.engine.close();
   });
 });
 
@@ -242,5 +283,22 @@ describe("working through the Codex program", () => {
     await new Promise((res) => setTimeout(res, 300));
     r.engine.close();
     await r.engine.idle();
+  });
+});
+
+describe("the revoked devices of the whole program", () => {
+  test("a program engine made after a removal refuses the removed device from its first message", async () => {
+    const r = rig();
+    const removed = new TestDevices();
+    removed.remove("phone");
+    const originBook = removed.book;
+    const later = new CodexEngine({ command: process.execPath, args: [join(r.dir, "fake-codex.js")], cwd: r.dir, window: 200_000, emit: (e) => r.events.push(e), env: { ARGV_LOG: join(r.dir, "argv.log") }, originBook });
+    const before = r.calls().length;
+    later.handle(prompt("from the removed phone"), "phone");
+    later.handle(prompt("typed here"));
+    await later.idle();
+    expect(r.calls()).toHaveLength(before + 1);
+    later.close();
+    r.engine.close();
   });
 });

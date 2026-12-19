@@ -11,8 +11,10 @@
  * nothing in it is run. The fingerprint is checked again every time the plugin is loaded. A plugin is read as hostile text:
  * sizes are limited, links and paths that leave the folder are refused, and what the manifest says it brings must be exactly what is in the folder.
  */
+import { lockedChange, readState, writeAtomically } from "./state-file.ts";
+import { isSaved, isText, mapOf, shaped } from "./state-shape.ts";
 import { createHash, randomBytes } from "node:crypto";
-import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { ChildEnv, spawn, spawnSync } from "./process-start.ts";
 import { gunzipSync } from "node:zlib";
@@ -62,7 +64,6 @@ export interface Pack {
   findings: string[];
 }
 
-const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const sha = (data: Uint8Array | string): string => createHash("sha256").update(data).digest("hex");
 
 function readLimited(path: string, max: number): Buffer {
@@ -129,14 +130,14 @@ const nameList = (raw: unknown, what: string): string[] | string => {
 
 function parseHooks(raw: unknown, source: string, root: string): HookConfig | string {
   if (raw === undefined) return {};
-  if (!isObject(raw)) return `"hooks" must be an object of events`;
+  if (!isSaved(raw)) return `"hooks" must be an object of events`;
   const out: HookConfig = {};
   for (const [event, list] of Object.entries(raw)) {
     if (!(HOOK_EVENTS as readonly string[]).includes(event)) return `"hooks": ${event} is not an event (${HOOK_EVENTS.join(", ")})`;
     if (!Array.isArray(list) || list.length > 20) return `"hooks": ${event} must be a list of at most 20 commands`;
     const commands: HookCommand[] = [];
     for (const h of list) {
-      if (!isObject(h) || typeof h.command !== "string" || !h.command || h.command.length > 2000) return `"hooks": ${event} needs { "command": "…" } entries`;
+      if (!isSaved(h) || typeof h.command !== "string" || !h.command || h.command.length > 2000) return `"hooks": ${event} needs { "command": "…" } entries`;
       if (h.matcher !== undefined && (typeof h.matcher !== "string" || h.matcher.length > 200)) return `"hooks": a matcher must be short text`;
       if (h.timeout !== undefined && (typeof h.timeout !== "number" || !(h.timeout > 0) || h.timeout > 600)) return `"hooks": a timeout is a number of seconds, at most 600`;
       commands.push({ command: h.command, ...(typeof h.matcher === "string" ? { matcher: h.matcher } : {}), ...(typeof h.timeout === "number" ? { timeout: h.timeout } : {}), source, root });
@@ -150,21 +151,21 @@ const here = (text: string, root: string): string => text.replaceAll("${NAVVIED_
 
 function parseMcp(raw: unknown, root: string): Record<string, McpServerConfig> | string {
   if (raw === undefined) return {};
-  if (!isObject(raw) || Object.keys(raw).length > 20) return `"mcp" must be an object of at most 20 tool servers`;
+  if (!isSaved(raw) || Object.keys(raw).length > 20) return `"mcp" must be an object of at most 20 tool servers`;
   const out: Record<string, McpServerConfig> = {};
   const strings = (v: unknown, max: number): v is string[] => Array.isArray(v) && v.length <= max && v.every((x) => typeof x === "string" && x.length <= 500);
   for (const [name, v] of Object.entries(raw)) {
-    if (!NAME.test(name) || !isObject(v)) return `"mcp": ${name} must be an object with a simple name`;
+    if (!NAME.test(name) || !isSaved(v)) return `"mcp": ${name} must be an object with a simple name`;
     const url = typeof v.url === "string" && v.url, command = typeof v.command === "string" && v.command;
     if (!url === !command) return `"mcp": ${name} needs a command or a url, not both`;
     if (url) {
       if (!/^https?:\/\//.test(url) || url.length > 500) return `"mcp": ${name}: url must start with http:// or https://`;
-      out[name] = { url, ...(isObject(v.headers) ? { headers: Object.fromEntries(Object.entries(v.headers).filter((e): e is [string, string] => typeof e[1] === "string")) } : {}) };
+      out[name] = { url, ...(isSaved(v.headers) ? { headers: Object.fromEntries(Object.entries(v.headers).filter((e): e is [string, string] => typeof e[1] === "string")) } : {}) };
       continue;
     }
     if (v.args !== undefined && !strings(v.args, 50)) return `"mcp": ${name}: args must be a short list of text`;
     if ((command as string).length > 500) return `"mcp": ${name}: command is too long`;
-    out[name] = { command: here(command as string, root), ...(Array.isArray(v.args) ? { args: (v.args as string[]).map((a) => here(a, root)) } : {}), ...(isObject(v.env) ? { env: Object.fromEntries(Object.entries(v.env).filter((e): e is [string, string] => typeof e[1] === "string")) } : {}), cwd: typeof v.cwd === "string" ? here(v.cwd, root) : root };
+    out[name] = { command: here(command as string, root), ...(Array.isArray(v.args) ? { args: (v.args as string[]).map((a) => here(a, root)) } : {}), ...(isSaved(v.env) ? { env: Object.fromEntries(Object.entries(v.env).filter((e): e is [string, string] => typeof e[1] === "string")) } : {}), cwd: typeof v.cwd === "string" ? here(v.cwd, root) : root };
   }
   return out;
 }
@@ -191,7 +192,7 @@ export function readPack(dir: string, source: Pack["source"]): Pack {
   if (manifestFile.data.length > LIMITS.manifest) return empty(`${MANIFEST} is larger than ${LIMITS.manifest / 1024} KB`);
   let raw: unknown;
   try { raw = JSON.parse(manifestFile.data.toString("utf8")); } catch { return empty(`${MANIFEST} is not valid JSON`); }
-  if (!isObject(raw)) return empty(`${MANIFEST} must be an object`);
+  if (!isSaved(raw)) return empty(`${MANIFEST} must be an object`);
   const hash = treeHash(entries);
   if (typeof raw.name !== "string" || !NAME.test(raw.name)) return empty(`${MANIFEST}: "name" must be a simple name (lower case letters, digits, - and _)`);
   const name = raw.name;
@@ -199,7 +200,7 @@ export function readPack(dir: string, source: Pack["source"]): Pack {
   if (typeof raw.version !== "string" || !/^[0-9A-Za-z][0-9A-Za-z.+_-]{0,39}$/.test(raw.version)) return fail(`${MANIFEST}: "version" is missing or not a version such as 1.0.0`);
   if (typeof raw.description !== "string" || raw.description.length > 300) return fail(`${MANIFEST}: "description" is missing or longer than 300 characters`);
   const declared = { skills: nameList(raw.skills, "skills"), agents: nameList(raw.agents, "agents"), commands: nameList(raw.commands, "commands") };
-  for (const [k, v] of Object.entries(declared)) if (typeof v === "string") return fail(`${MANIFEST}: ${v}`);
+  for (const v of Object.values(declared)) if (typeof v === "string") return fail(`${MANIFEST}: ${v}`);
   const found = { skills: skillNames(entries), agents: stems(entries, "agents"), commands: stems(entries, "commands") };
   for (const kind of ["skills", "agents", "commands"] as const) {
     const have = declared[kind] as string[], real = found[kind];
@@ -217,26 +218,20 @@ export function readPack(dir: string, source: Pack["source"]): Pack {
   return { name, version: raw.version, description: raw.description, dir, source, hash, ...found, hooks, mcp, runs, findings };
 }
 
-/** What was installed, and from where. Kept next to the person's own configuration. */
+interface LockedPlugin { hash: string; version: string; source: string; at: string }
+
+const isLockFile = shaped({ plugins: mapOf(shaped({ hash: isText, version: isText, source: isText, at: isText })) });
+
 export class PluginLock {
   constructor(private readonly file: string) {}
-  read(): Record<string, { hash: string; version: string; source: string; at: string }> {
-    try {
-      const raw = JSON.parse(readFileSync(this.file, "utf8")) as { plugins?: unknown };
-      if (!isObject(raw.plugins)) return {};
-      const out: ReturnType<PluginLock["read"]> = {};
-      for (const [name, v] of Object.entries(raw.plugins)) if (isObject(v) && typeof v.hash === "string" && typeof v.version === "string" && typeof v.source === "string" && typeof v.at === "string") out[name] = { hash: v.hash, version: v.version, source: v.source, at: v.at };
-      return out;
-    } catch { return {}; }
+  read(): Record<string, LockedPlugin> {
+    return { ...readState<{ plugins: Record<string, LockedPlugin> }>(this.file, isLockFile)?.plugins };
   }
   #write(plugins: ReturnType<PluginLock["read"]>): void {
-    mkdirSync(dirname(this.file), { recursive: true });
-    const tmp = `${this.file}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
-    writeFileSync(tmp, `${JSON.stringify({ version: 1, plugins }, null, 2)}\n`, { mode: 0o600 });
-    renameSync(tmp, this.file);
+    writeAtomically(this.file, `${JSON.stringify({ version: 1, plugins }, null, 2)}\n`);
   }
-  set(name: string, entry: { hash: string; version: string; source: string }, now: Date = new Date()): void { this.#write({ ...this.read(), [name]: { ...entry, at: now.toISOString() } }); }
-  delete(name: string): void { const all = this.read(); if (name in all) { delete all[name]; this.#write(all); } }
+  set(name: string, entry: { hash: string; version: string; source: string }, now: Date = new Date()): void { lockedChange(this.file, () => this.#write({ ...this.read(), [name]: { ...entry, at: now.toISOString() } })); }
+  delete(name: string): void { lockedChange(this.file, () => { const all = this.read(); if (name in all) { delete all[name]; this.#write(all); } }); }
 }
 
 /** The plugins in the person's folder (each must match the lock) and in the project folders (each waits for the person's say-so). */

@@ -1,8 +1,8 @@
-/** The checks of the offline schedule tasks: `bun schedule-check.ts <what>`, run in the workspace. They read the file of tasks the way the agent's own list does. */
 import { ScheduleStore } from "../../cli/src/schedules.ts";
+import { OriginBook } from "../../engine/src/origins.ts";
 import { join } from "node:path";
 
-const jobs = new ScheduleStore(join(process.cwd(), ".state", "navvied", "schedules.json")).list();
+const jobs = new ScheduleStore(join(process.cwd(), ".state", "navvied", "schedules.json"), new OriginBook()).list();
 const named = (title: string) => jobs.filter((j) => j.title === title);
 const MIN = 60_000;
 let ok = false;

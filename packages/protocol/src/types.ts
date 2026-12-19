@@ -129,6 +129,8 @@ export type ScheduleWhen = { kind: "cron"; cron: string } | { kind: "every"; ms:
 export interface ScheduleRemoveCommand { cmd: "schedule.remove"; id: string }
 /** Run a scheduled task now. */
 export interface ScheduleRunCommand { cmd: "schedule.run"; id: string }
+export interface ScheduleCancelCommand { cmd: "schedule.cancel"; id: string }
+export interface ScheduleDueCommand { cmd: "schedule.due" }
 /** Ask for the last runs of one scheduled task (answered with `schedule.runs`). `limit` is how many, newest first (default 10, at most 20). */
 export interface ScheduleRunsCommand { cmd: "schedule.runs"; id: string; limit?: number }
 /** Ask where turning on computer use stands (answered with `computer.state`). */
@@ -148,6 +150,16 @@ export interface DraftsCommand { cmd: "drafts" }
 export interface ToolsCommand { cmd: "tools" }
 /** Switch one tool, or a whole set of tools (named by its id), on or off for the conversations that start afterwards. */
 export interface ToolToggleCommand { cmd: "tool.toggle"; name: string; enabled: boolean }
+export interface DevicesCommand { cmd: "devices" }
+export interface EngineStopCommand { cmd: "engine.stop"; whenIdle?: true; waitSeconds?: number }
+export interface DeviceRemoveCommand { cmd: "devices.remove"; id: string }
+export type DeviceChoice = "once" | "always" | "no";
+export interface DeviceAnswerCommand { cmd: "device.answer"; id: string; choice: DeviceChoice }
+export interface RemoteLinkCommand { cmd: "remote.link"; label?: string }
+export type ComputerNoticeKind = "replaced" | "signed-out" | "join-failed" | "warning";
+
+export type DeviceVia = "account" | "link" | "website";
+export interface DeviceListItem { id: string; name: string; via: DeviceVia; added?: number; used?: number; here?: true; removable: boolean }
 /**
  * Starts the setup of a tool that says `needs-setup` (and has `setup: true`). `mode` is the permission mode of the conversation the person is in: in every mode but `bypass` the setup
  * stops at `ask` (what will be fetched, and how large) until `tool.setup.approve`; with no mode it asks. `tool.setup.cancel` stops it and keeps what was fetched for a later start.
@@ -245,6 +257,11 @@ export interface A2aTokenAddCommand { cmd: "a2a.token.add"; name: string }
 export interface A2aTokenRevokeCommand { cmd: "a2a.token.revoke"; name: string }
 /** Ask for the notes the agent kept (the same ones as the Remember tool and `/memory`), of one place or both (answered with `memory.notes`). */
 export interface MemoryListCommand { cmd: "memory.list"; scope?: "project" | "user" }
+/** Add a note, through the same checks as the Remember tool (no secrets, at most 2000 characters). Answered with a `notice` or an `error` and the updated `memory.notes`. */
+export interface MemoryAddCommand { cmd: "memory.add"; scope: "project" | "user"; text: string }
+
+/** Change the look: `"reset"` as the accent gives the theme its own back. At least one of the two. */
+export interface LookSetCommand { cmd: "look.set"; theme?: string; accent?: string }
 /** Change one note, by the `id` of `memory.notes`: the same checks as the Remember tool (no secrets, at most 500 characters, no repeat). Answered with a `notice` or an `error` and the updated `memory.notes`. */
 export interface MemoryEditCommand { cmd: "memory.edit"; id: string; scope: "project" | "user"; text: string }
 /** Forget one note. Answered like `memory.edit`. */
@@ -274,7 +291,7 @@ export interface PinCommand { cmd: "pin"; id: string; pinned: boolean }
 export interface RestoreCommand { cmd: "restore"; id: string; preview?: boolean }
 
 /** Every command may say which kind of conversation it is for. */
-export type Command = (McpSigninCommand | McpPromptsCommand | McpPromptCommand | ProvidersCommand | LocalRunCommand | LocalStopCommand | LocalFileCommand | LocalModelsCommand | AccountsCommand | AccountSigninCommand | AccountSigninCodeCommand | AccountSigninIdCommand | AccountLoginCommand | AccountInstallCommand | LocalRecommendedCommand | LocalOllamaCommand | LocalOllamaPullCommand | LocalRuntimeCommand | LocalSearchCommand | MachineCommand | EndpointsCommand | EndpointSaveCommand | EndpointRemoveCommand | EndpointModelsCommand | ProviderModelsCommand | ProviderUseCommand | ProviderSaveCommand | ProviderRemoveCommand | PromptCommand | CancelCommand | ApproveCommand | AnswerCommand | WindowCommand | CompactCommand | ModelCommand | EffortCommand | LoadCommand | SessionsCommand | SearchCommand | CheckpointsCommand | RestoreCommand | JobStopCommand | NewCommand | RenameCommand | RemoveCommand | PinCommand | ImportCommand | TransferCommand | ForkCommand | ArchiveCommand | MarkCommand | ReceiveCommand | SchedulesCommand | ScheduleAddCommand | ScheduleUpdateCommand | ScheduleRemoveCommand | ScheduleRunCommand | ScheduleRunsCommand | ComputerStateCommand | ComputerPermissionCommand | ComputerOnCommand | PluginsCommand | PluginToggleCommand | DraftCommand | DraftsCommand | ToolsCommand | ToolToggleCommand | ToolSetupCommand | ToolSetupAnswerCommand | TerminalUseCommand | SandboxUseCommand | ArtifactsCommand | ArtifactReadCommand | MemoryPendingCommand | SkillReviewCommand | SkillRollbackCommand | MediaReadCommand | A2aListCommand | A2aPeerAddCommand | A2aPeerRemoveCommand | A2aTokenAddCommand | A2aTokenRevokeCommand | MemoryListCommand | MemoryEditCommand | MemoryForgetCommand | MemoryExtractCommand | McpResourcesCommand | McpResourceCommand | McpToolsCommand | PluginInstallCommand | ComputerControlCommand) & { kind?: SessionKind };
+export type Command = (MemoryAddCommand | LookSetCommand | EngineStopCommand | ScheduleCancelCommand | ScheduleDueCommand | McpSigninCommand | McpPromptsCommand | McpPromptCommand | ProvidersCommand | LocalRunCommand | LocalStopCommand | LocalFileCommand | LocalModelsCommand | AccountsCommand | AccountSigninCommand | AccountSigninCodeCommand | AccountSigninIdCommand | AccountLoginCommand | AccountInstallCommand | LocalRecommendedCommand | LocalOllamaCommand | LocalOllamaPullCommand | LocalRuntimeCommand | LocalSearchCommand | MachineCommand | EndpointsCommand | EndpointSaveCommand | EndpointRemoveCommand | EndpointModelsCommand | ProviderModelsCommand | ProviderUseCommand | ProviderSaveCommand | ProviderRemoveCommand | PromptCommand | CancelCommand | ApproveCommand | AnswerCommand | WindowCommand | CompactCommand | ModelCommand | EffortCommand | LoadCommand | SessionsCommand | SearchCommand | CheckpointsCommand | RestoreCommand | JobStopCommand | NewCommand | RenameCommand | RemoveCommand | PinCommand | ImportCommand | TransferCommand | ForkCommand | ArchiveCommand | MarkCommand | ReceiveCommand | SchedulesCommand | ScheduleAddCommand | ScheduleUpdateCommand | ScheduleRemoveCommand | ScheduleRunCommand | ScheduleRunsCommand | ComputerStateCommand | ComputerPermissionCommand | ComputerOnCommand | PluginsCommand | PluginToggleCommand | DraftCommand | DraftsCommand | ToolsCommand | DevicesCommand | DeviceRemoveCommand | DeviceAnswerCommand | RemoteLinkCommand | ToolToggleCommand | ToolSetupCommand | ToolSetupAnswerCommand | TerminalUseCommand | SandboxUseCommand | ArtifactsCommand | ArtifactReadCommand | MemoryPendingCommand | SkillReviewCommand | SkillRollbackCommand | MediaReadCommand | A2aListCommand | A2aPeerAddCommand | A2aPeerRemoveCommand | A2aTokenAddCommand | A2aTokenRevokeCommand | MemoryListCommand | MemoryEditCommand | MemoryForgetCommand | MemoryExtractCommand | McpResourcesCommand | McpResourceCommand | McpToolsCommand | PluginInstallCommand | ComputerControlCommand) & { kind?: SessionKind };
 /** What this computer is, as far as it could be read: a card or a number that could not be read is not there, never a guess. */
 export interface MachineInfo {
   os: "linux" | "wsl" | "macos" | "windows" | "unknown";
@@ -339,12 +356,12 @@ export interface PluginInfo {
   problem?: string;
 }
 
-/** A scheduled task as a list shows it. Times are ms since the epoch. */
-export interface ScheduleInfo { id: string; title: string; prompt: string; /** The timing in a few words (the cron, `every 15m`, `once 2026-12-01 09:00 UTC`); a screen reads `when`, not this. */ cron: string; /** The timing in the shape `schedule.add` takes. */ when: ScheduleWhen; /** The time zone it is in, when one was given. */ tz?: string; /** When it runs next (none while turned off). */ next?: number; last?: number; /** How the last run ended: 0 is fine. */ lastCode?: number | null; enabled: boolean; folder?: { id: string; name: string }; kind: SessionKind; mode: "plan" | "auto"; running?: true; /** The most recent due time that nothing ran at (the computer was off or the app closed); gone after the next run. */ missed?: ScheduleMiss }
+export interface ScheduleInfo { id: string; title: string; prompt: string; cron: string; when: ScheduleWhen; tz?: string; next?: number; last?: number; lastCode?: number | null; enabled: boolean; folder?: { id: string; name: string }; kind: SessionKind; mode: "plan" | "auto"; running?: true; off?: ScheduleOff; lastUnknown?: true; missed?: ScheduleMiss }
 /** `off`: the computer was off or the program was not running at the due time. A client treats a reason it does not know like `off`. */
 export interface ScheduleMiss { at: number; reason: "off" }
+export type ScheduleOff = "device-removed";
 /** One run of a task: `fine`, `failed`, `stopped` (cancelled, or it took too long), `running` or, for a cloud job, `missed`. `due` is only there when it started late. `said` is a short text of what it said, with secrets hidden (at most 200 characters). */
-export interface ScheduleRunInfo { at: number; outcome: "fine" | "failed" | "stopped" | "running" | "missed"; due?: number; said?: string }
+export interface ScheduleRunInfo { at: number; outcome: "fine" | "failed" | "stopped" | "running" | "missed" | "unknown"; due?: number; said?: string }
 
 /** A conversation that mentions what was searched for. */
 /** A conversation that mentions what was searched for. `where` and `project` are as in the list; a title found in the cloud has an empty `snippet`. */
@@ -503,6 +520,9 @@ type EngineEventBody =
   | { ev: "schedules"; items: ScheduleInfo[] }
   /** The newest runs of one task, newest first (answer to `schedule.runs`, also for a cloud job). */
   | { ev: "schedule.runs"; id: string; runs: ScheduleRunInfo[] }
+  | { ev: "schedule.answer"; ok: boolean; running: string[]; started?: string[]; msg?: string }
+  | { ev: "schedule.ran"; id: string; code: number | null; said: string; file?: string }
+  | { ev: "schedule.ended"; id: string; code: number | null; text: string; file?: string; notKept?: { path: string; reason: string } }
   /** Where turning on computer use stands (answer to `computer.state`, `computer.permission` and `computer.on`; sent again whenever a grant or the switch changes). */
   | ({ ev: "computer.state" } & ComputerState)
   /** The things that extend the agent here (sent when asked and when one is switched). */
@@ -546,9 +566,11 @@ type EngineEventBody =
   /** The token a `a2a.token.add` made. Sent to the one who asked, once; it is not kept, and no other event, list or window carries it. */
   | { ev: "a2a.token"; name: string; token: string }
   /** The notes the agent kept, newest last in each place. */
-  | { ev: "memory.notes"; items: MemoryNote[] }
+  | { ev: "memory.notes"; items: MemoryNote[]; files?: { scope: "project" | "user"; path: string }[] }
   /** Whether the agent looks through what the person said for lasting facts. */
   | { ev: "memory.extract"; mode: MemoryExtract }
+  /** The look was saved; every window at this computer uses it now. */
+  | { ev: "look"; theme: string; accent: string }
   /** The answer to `mcp.resources`; a program that could not list its documents is in `problems`. */
   | { ev: "mcp.resources"; items: McpResourceInfo[]; problems?: { server: string; reason: string }[] }
   /** The answer to `mcp.resource`. */
@@ -591,6 +613,15 @@ type EngineEventBody =
   /** This computer saved (or already had) a conversation sent by another computer. */
   | { ev: "received"; id: string; ok: boolean; msg?: string }
   | { ev: "moved"; id: string; to: string; ok: boolean; copy?: boolean; msg?: string }
+  | { ev: "engine"; instance: string }
+  | { ev: "devices"; items: DeviceListItem[]; failed?: string }
+  | { ev: "engine.stopping" }
+  | { ev: "engine.busy" }
+  | { ev: "device.added"; name: string; via: DeviceVia; title: string; said: string }
+  | { ev: "device.asking"; id: string; origin: string; code: string }
+  | { ev: "device.asked"; id: string }
+  | { ev: "remote.link"; id: string; link: string; expiresInSeconds: number }
+  | { ev: "computer.notice"; kind: ComputerNoticeKind; said: string }
   | { ev: "synced"; /** This hub takes a window's own word of what it can do: it is answered with `window`. */ windows?: true; /** The version of the program that runs the hub, so a page can show what it is connected to. */ version?: string; /** Which kinds of conversation have a reply being written right now, so a page that lost the end of one knows it is over. */ running?: string[] }
   /** A saved session is now the one in use. `items` is its conversation in short form, so every window can show it; the next prompt continues it and saves into it. */
   | { ev: "loaded"; id: string; items?: HistoryItem[] }
@@ -598,7 +629,7 @@ type EngineEventBody =
   | { ev: "sessions"; items: SessionInfo[] }
   /** The answer to `search`: the conversations that mention the words, best first, each with the passage (the words in [brackets]). */
   | { ev: "found"; query: string; items: SearchHit[] }
-  | { ev: "caps"; kind?: SessionKind; questions?: true; manage?: true; rowActions?: true; schedule?: true; plugins?: true; skillReview?: true; memory?: true; memoryNotes?: true; media?: true; a2a?: true; mcpBrowse?: true; pluginInstall?: true; toolList?: true; drafts?: true; artifacts?: true; scheduleNote?: string; folders?: Capabilities["folders"]; steer: boolean; modes: PermMode[]; defaultMode?: PermMode; compact: boolean; checkpoints?: boolean; models?: ModelInfo[]; efforts?: Effort[]; effort?: Effort; vision?: boolean }
+  | { ev: "caps"; kind?: SessionKind; questions?: true; manage?: true; rowActions?: true; schedule?: true; plugins?: true; skillReview?: true; memory?: true; memoryNotes?: true; media?: true; a2a?: true; mcpBrowse?: true; pluginInstall?: true; toolList?: true; devices?: true; drafts?: true; artifacts?: true; scheduleNote?: string; folders?: Capabilities["folders"]; steer: boolean; modes: PermMode[]; defaultMode?: PermMode; compact: boolean; checkpoints?: boolean; models?: ModelInfo[]; efforts?: Effort[]; effort?: Effort; vision?: boolean }
   | { ev: "checkpoints"; items: CheckpointInfo[] }
   /** The outcome of `restore`. A restore saves the current state first as `undoId`, so it can be undone. */
   | { ev: "restore"; id: string; preview: boolean; changes: RestoreEntry[]; undoId?: string }
@@ -637,7 +668,8 @@ type EngineEventBody =
   /** A call to the model failed in a way that is worth trying again (it was busy, asked to slow down, broke, or the connection dropped) and will be tried again after `inSeconds`: `attempt` is the try that comes next, out of `of`. Said before each wait; the turn goes on by itself, so a page may show it as a quiet line or ignore it. */
   | { ev: "retry"; reason: string; attempt: number; of: number; inSeconds: number }
   | { ev: "notice"; msg: string }
-  | { ev: "error"; msg: string };
+  | { ev: "error"; msg: string }
+  | { ev: "state.refused"; file: string; msg: string };
 
 export type EventName = EngineEvent["ev"];
 

@@ -1,22 +1,19 @@
-/**
- * The one place an engine and the people looking at it meet. A page on this computer, a page reached through the relay
- * and a program on standard input all attach here: each gets what the engine says, and each can send it commands.
- * The session lives in this process, so a client that comes back with the last number it saw receives what it missed.
- */
-import { bunSpawn } from "@navvied/engine";
-import { EventEncoder, parseCommand, type Command, type EngineEvent, type HistoryItem, type PermMode, type ComputerPermissionId, type ComputerState, type ScheduleInfo, type SearchHit, type SessionInfo, type SessionKind } from "@navvied/protocol";
+import { STATE_WORDS, bunSpawn, removeState } from "@navvied/engine";
+import { ACCOUNT_UNREACHED_SAID, EventEncoder, KEPT_HERE_SAID, NEW_DEVICE_TITLE, SHOWN_ONLY_HERE, createsLastingAccess, newDeviceSaid, parseCommand, requestIdOf, withRequestId, type Command, type ComputerNoticeKind, type EngineEvent, type HistoryItem, type PermMode, type ComputerPermissionId, type ComputerState, type ScheduleInfo, type SearchHit, type SessionInfo, type SessionKind, type DeviceChoice } from "@navvied/protocol";
 import { hideInItems, hideSecrets, historyOf, MediaShelf, secretsIn, type ComputerHelper } from "@navvied/engine";
 import { pageCommand } from "../page-commands.ts";
 import type { Options } from "../args.ts";
 import { FileSessionStore, OAuthStore, findChrome, SkillBook, forgetCheckpoints, loadSkills } from "@navvied/engine";
+import { ToolDesk } from "@navvied/stream-engine";
 import { createEngine, modelInfoOf, resolved, visionFor, type Created } from "../create.ts";
 import { mediaFor, ROW_NEED } from "../media-setup.ts";
 import { mediaSetups } from "../media-hub.ts";
-import { closeLocalVisions } from "../media-vision.ts";
+import { ModelServers } from "../model-servers.ts";
 import { checkTarget, handedOver, otherKind, transcriptOf } from "../handover.ts";
 import { FolderBook, folderId } from "../folders.ts";
-import { ScheduleStore, dueAt, fieldsOf, nextDue, runInfos, timingText, whenOf, type Job } from "../schedules.ts";
-import { JobRunner, runJob } from "../schedule-run.ts";
+import { ScheduleStore, fieldsOf, nextDue, runInfos, timingText, whenOf, type Job } from "../schedules.ts";
+import { JobRunner, type Finished, type RunTask } from "../schedule-run.ts";
+import { runTask } from "../task-run.ts";
 import { PluginState, SkillTrust, listPlugins, pluginPlaces, projectSkillDirs, readPacks } from "../plugins.ts";
 import { answerMemory, answerSkill, memoryPending, rollbackSkill, skillReview, type Review } from "../review.ts";
 import { memoryPathsFor } from "../memory-ui.ts";
@@ -35,90 +32,84 @@ import { askModels, detectApi, newEndpointId, reportEndpoints, type EndpointReco
 import { API_STYLES, MODEL_HUB, PROVIDERS, authHeaders } from "../presets.ts";
 import { ONLY_ON_A_COMPUTER, baseOf, entryName, headersOf, listModels, mergeSaved, modelEntryOf, reportOf, type ListedRoute } from "../providers.ts";
 import { refreshHosted } from "../hosted-refresh.ts";
-import { accountPath, mcpAuthPath, hostedModelsPath, chatFilesDir, chatSessionsDir, configPath, foldersPath, localDir, loadConfig, runsInCloud, saveEndpoint, removeModel, saveModel, saveProvider, pluginStatePath, skillLedgerPath, skillTrustPath, terminalStatePath, sandboxStatePath, toolUsagePath, draftsPath, checkpointsDir, scheduledDir, schedulesPath, sessionsDir } from "../config.ts";
+import { accountPath, devicesPath, mcpAuthPath, hostedModelsPath, chatFilesDir, chatSessionsDir, configPath, computerKeyPath, foldersPath, localDir, loadConfig, runsInCloud, saveEndpoint, removeModel, saveModel, saveProvider, pluginStatePath, skillLedgerPath, skillTrustPath, terminalStatePath, sandboxStatePath, toolUsagePath, draftsPath, checkpointsDir, scheduledDir, schedulesPath, sessionsDir } from "../config.ts";
 import { SearchIndex } from "../search-index.ts";
 import { DEFAULT_SERVER, readAccount, type Account } from "../account.ts";
+import { whyOf } from "../why.ts";
 import { deleteConversation, getConversation, listComputers, listConversations, type AccountComputer } from "../account-client.ts";
 import { talkToComputer } from "../relay-client.ts";
 import { relayUrlFor } from "../computer.ts";
 import { computerWire } from "../computer-use/wire.ts";
 import { SessionMetaFile } from "../session-meta.ts";
-import { computerName } from "../computer.ts";
+import { computerName, connectThisComputer } from "../computer.ts";
+import { computerIdentity, savedComputerId } from "../computer-identity.ts";
 import { Conversations } from "../conversations.ts";
 import { Journal, messagesOf, titleOf, withQids } from "../journal.ts";
 import type { IO } from "../io.ts";
 import { VERSION } from "../help.ts";
+import { NotSaved, OriginWatch } from "@navvied/engine";
+import { reportedFailure } from "../failed-request.ts";
+import { DeviceStore, type Grant } from "../devices.ts";
+import { leaveOutPlaces } from "../seen-elsewhere.ts";
+import { listedFor, mayRemove, type DeviceDirectory } from "../device-list.ts";
 import { basename, dirname, join, resolve } from "node:path";
-import { rmSync } from "node:fs";
+import { statSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 
 const HISTORY = 5000;
-/** While no model is connected the configuration is looked at this often, so a page connects itself once one is set up. */
+const ARRIVAL_LASTS_MS = 120_000;
+const MOST_TYPED_SECRETS = 200;
+const MOST_TURN_EVENTS = 3000;
+const MOST_LISTED = 50;
+const MOST_HISTORY_ITEMS = 400;
 const WATCH_MS = 1000;
+const NAMES_PLACES = /"path":/;
 
-export interface Client { send(text: string): unknown; /** For a window built into this program: it draws the agent's questions. A window at the other end of a wire says so itself, in what it sends (`window`, or `questions` on a prompt); what carries it says nothing on its behalf. */ questions?: true; /** True: this window is not on this computer (it is reached through the relay), so what the person typed as a secret is not sent to it. */ leaves?: true }
+export interface LinkPort { pair(label?: string): Promise<{ id: string; link: string; expiresInSeconds: number }> }
 
-/** One attached window's end of the hub: what it sends goes in here, so that what it says of itself is known to be its own. What it must be told straight away goes to its `send`. */
+export interface Client { send(text: string): unknown; questions?: true; leaves?: true; grant?: Grant; owner?: true }
+
 export interface Attached { command(text: string): void; detach(): void }
 
-/** What the desktop app's native side gives the hub for computer use: where turning it on stands, asking the system for a grant, and the switch. It calls `changed` whenever a grant or the switch changes without a command (the person granted it in the system's settings). */
-export interface ComputerPort { state(): Promise<ComputerState>; request(id: ComputerPermissionId): Promise<void>; turn(on: boolean): Promise<void>; /** The driver of the screen while computer use is on, none while it is off: asked once at the start of each turn, so the switch applies to the conversation that is open. Without it the `computer` tool is never offered. `owner` is the one conversation's engine, so what a conversation was allowed is its own. */ helper?(owner?: object): ComputerHelper | undefined; /** The person takes the screen (`person`: the helper refuses every step with `human_has_control`) or gives it back (`agent`). It reports the one who has it as `control` of `state()`, and calls `changed` when the person takes it by using the screen themselves. Without it the hub says the person cannot take over from here. */ control?(who: "person" | "agent"): Promise<void> }
+export interface ComputerPort { state(): Promise<ComputerState>; request(id: ComputerPermissionId): Promise<void>; turn(on: boolean): Promise<void>; helper?(owner?: object): ComputerHelper | undefined; control?(who: "person" | "agent"): Promise<void> }
 
 export interface HubOptions {
-  /** The native side of computer use (the desktop app gives it); without it `computer.state` says `unavailable`. */
+  devices?: DeviceStore;
   computer?: (changed: () => void) => ComputerPort;
-  /** The system the screen is driven on, when it is not the one this runs on (a test gives its own). */
   computerPlatform?: string;
-  /** Run the scheduled tasks while this hub is up (a server wants this; the interactive app runs them itself). Default false. */
-  schedule?: boolean;
-  /** How a scheduled task is run (a test gives its own). */
-  runner?: typeof runJob;
-  /** The computers of the account (a test gives its own). */
+  engine?: boolean;
+  runner?: RunTask;
+  stop?: () => void;
   computers?: () => Promise<AccountComputer[]>;
-  /** The relay to reach other computers by (a test gives its own). */
   relayUrl?: string;
-  /** How long a transfer to another computer may take, in milliseconds. */
   transferMs?: number;
-  /** Bring the hosted conversations of the signed-in account onto this computer when it starts (default true). */
   import?: boolean;
-  /** What joining the account and leaving it does for this computer besides keeping the account (the terminal joins the account's computers). */
   onSignedIn?: (account: Account) => Promise<void>;
   onSignOut?: (account: Account) => Promise<void>;
-  /** The computer models are planned for, when it is not the one this runs on (a test gives its own). */
   probe?: () => Probe;
-  /** Look for a model again every second while there is none (a server wants this; the interactive app sets one up itself). Default true. */
   watch?: boolean;
+  linkPort?: LinkPort;
 }
 
 export interface Hub {
-  /** Replays what the client missed since `since`, then keeps it up to date. */
-  attach(client: Client, since: number): Attached;
-  /** One protocol command as text, from the program that runs the hub rather than from a window. Anything the sender must be told straight away goes to `reply`. */
+  readonly programTools: ToolDesk;
+  attach(client: Client, since: number, knownInstance?: string): Attached;
+  serveDevices(directory: DeviceDirectory): void;
+  notify(kind: ComputerNoticeKind, said: string): void;
+  askAboutDevice(question: { origin: string; code: string }, over: AbortSignal): Promise<DeviceChoice>;
+  serveLink(port: LinkPort): void;
+  noticeOver(kind: ComputerNoticeKind): void;
   command(text: string, reply: (text: string) => void): void;
-  /** Whether a model is connected right now (it is looked for again each time this is asked). */
   connected(): boolean;
   info(): { model: string | null; cwd: string; session: string | null };
-  /** The running engine and what is known about it, or nothing while no model is connected. */
   created(): Created | undefined;
-  /** Why there is no engine. */
   error(): string;
-  /** Ask the server for the account's hosted models again, and tell every window when they changed. Nothing happens when this computer is not signed in. */
   refreshModels(): Promise<void>;
-  /** Stop what every open conversation is doing. */
   cancel(): void;
-  /** Start a new engine from the current configuration. Clients and history stay; the old engine is closed. */
   restart(): { ok: true } | { ok: false; error: string };
   stop(): Promise<void>;
 }
 
-/**
- * One kind of conversation on this computer, with everything of its own: its engine, the record of what was said, its saved
- * conversations and the search over them. An agent and a chat never share any of it.
- */
-/**
- * A conversation's engine and what goes with it. The one a person has open is the lane's; when they open another while it is being
- * answered, it is put aside (`bg`) and goes on: what it says is sent marked with its id, and when it is done it is marked unread.
- */
 interface Slot {
   lane: Lane;
   bg: boolean;
@@ -126,101 +117,107 @@ interface Slot {
   created: Created | undefined;
   journal: Journal;
   running: boolean;
-  /** A step waits for the person to allow it. */
   asking: boolean;
-  /** What was said since the last message was taken, so a window that opens it again is shown the turn so far. */
   turn: EngineEvent[];
   writing: Map<string, string>;
 }
-/** How many conversations may be answered in the background at once, per computer. */
 const MOST_BACKGROUND = 4;
 
 interface Lane {
   kind: SessionKind;
   slot?: Slot;
-  /** What was said since the last message was taken (the open conversation's). */
   turn: EngineEvent[];
-  /** What its engine is made from. */
   options: Options;
   journal: Journal;
   storeDir: string;
   meta: SessionMetaFile;
-  /** The files its conversations wrote. */
   artifacts: ArtifactBook;
-  /** Files named by tool steps still running, and (for a chat) what its folder held when the turn began. */
   writing: Map<string, string>;
   folderBefore?: Map<string, string>;
   conversations: Conversations;
   created?: Created;
   error: string;
   running: boolean;
-  /** The ids the engine itself can switch to, as it last said (what is left of the list is reached by handing the conversation over). */
   engineModels?: Set<string>;
-  /** What the engine itself last said of its abilities, before the hub added to it: said again, merged with the configuration as it is now, when the models change. */
   engineCaps?: Extract<EngineEvent, { ev: "caps" }>;
-  /** A model of the other kind asked for while a reply was being written: the hand-over waits for its end. */
   switchTo?: string;
-  /** What a conversation held before it went to a program, to be written down under the id the program gives it. */
   carry?: HistoryItem[];
 }
 
+const versionOf = (path: string): string => {
+  try {
+    const found = statSync(path, { throwIfNoEntry: false });
+    return found ? `${found.mtimeMs}:${found.size}` : "absent";
+  } catch (error) { return `unseen ${(error as NodeJS.ErrnoException).code}`; }
+};
+const MOST_SAID_CHARS = 120;
+const STANDING_NOTICES: ReadonlySet<ComputerNoticeKind> = new Set<ComputerNoticeKind>(["join-failed"]);
+const SCHEDULE_COMMANDS = ["schedules", "schedule.add", "schedule.update", "schedule.remove", "schedule.run", "schedule.runs", "schedule.cancel", "schedule.due"] as const;
+type ScheduleCommand = Extract<Command, { cmd: (typeof SCHEDULE_COMMANDS)[number] }>;
+const isScheduleCommand = (cmd: Command): cmd is ScheduleCommand => (SCHEDULE_COMMANDS as readonly string[]).includes(cmd.cmd);
+interface RunAsker { answer(refused?: string, started?: string[]): void; ended(run: Finished): void }
+
 export function createHub(options: Options, io: IO, hubOptions: HubOptions = {}): Hub {
   const encoder = new EventEncoder();
-  /** The pictures, sounds and videos the steps of every conversation made, which a page fetches with `media.read`. */
+  const instance = randomUUID();
   const shelf = new MediaShelf();
-  /** What was said, in order. `starts` marks the first event of a conversation (a new one, or one opened), so a window that arrives fresh can be given only the current one of each kind. */
-  const history: { seq: number; line: string; kind: SessionKind; starts: boolean; caps: boolean }[] = [];
+  interface Said { line: string; hereOnly: boolean }
+  const history: (Said & { seq: number; kind: SessionKind; starts: boolean; caps: boolean })[] = [];
   const clients = new Set<Client>();
-  /** The attached windows that can answer a question: while there is none, the agent is told that nobody can. */
   const answering = new Set<Client>();
-  /** What the person typed as a secret in these conversations (it stays in their journal and on this computer's windows). */
   const typed = new Set<string>();
   const noteTyped = (e: EngineEvent): void => {
     const texts = e.ev === "user" ? [e.text] : e.ev === "loaded" ? (e.items ?? []).filter((i) => i.k === "user").map((i) => i.text) : [];
-    for (const t of texts) for (const v of secretsIn(t)) { typed.add(v); if (typed.size > 200) typed.delete(typed.values().next().value!); }
+    for (const t of texts) for (const v of secretsIn(t)) { typed.add(v); if (typed.size > MOST_TYPED_SECRETS) typed.delete(typed.values().next().value!); }
   };
-  /** What a window gets: a window on another computer is sent every conversation text through the one hiding step. */
+  const isAtThisComputer = (c: Client): boolean => c.owner === true && !c.leaves;
+  const tell = (c: Client, said: Said): void => { if (!said.hereOnly || isAtThisComputer(c)) c.send(lineFor(c, said.line)); };
+  const broadcast = (said: Said): void => { for (const c of clients) tell(c, said); };
+  const noted = (what: string, error: unknown): void => { io.stderr.write(`navvied: ${what}: ${whyOf(error)}\n`); };
+  const attempt = (what: string, work: () => void): void => { try { work(); } catch (error) { noted(what, error); } };
   const lineFor = (c: Client, line: string): string => {
-    if (!c.leaves) return line;
+    if (isAtThisComputer(c) || (!c.leaves && !NAMES_PLACES.test(line))) return line;
     try {
       const e = JSON.parse(line) as { ev?: string; text?: unknown; items?: { text?: unknown }[] };
+      const placed = leaveOutPlaces(e);
+      if (!c.leaves) return placed ? JSON.stringify(e) : line;
       const known = [...typed];
       if ((e.ev === "user" || e.ev === "text" || e.ev === "thought") && typeof e.text === "string") e.text = hideSecrets(e.text, known);
       else if (e.ev === "loaded" && Array.isArray(e.items)) e.items = e.items.map((i) => (typeof i.text === "string" ? { ...i, text: hideSecrets(i.text, known) } : i));
-      else return line;
+      else if (!placed) return line;
       return JSON.stringify(e);
     } catch { return line; }
   };
-  /** What a command that says nothing about it is for: the kind this program was started for. */
   const primary: SessionKind = options.kind ?? "agent";
-  /** The account this computer is signed in to, if any. */
+  let devices: DeviceDirectory | undefined;
+  let forgetDevices: (() => void) | undefined;
   const signedIn = (): Account | undefined => readAccount(accountPath(io.env, options.config));
-  /** What the account holds, as last asked, of every kind. Asked again each time a window asks for the list. */
   let remote: SessionInfo[] = [];
+  const loadRemote = async (account: Account): Promise<boolean> => {
+    const me = computerName();
+    const next = (await listConversations(io.fetch, account)).map((c): SessionInfo => ({ id: c.id, title: c.title, updated: c.updated, messages: c.messages, ...(c.kind === "chat" ? { kind: "chat" as const } : {}), ...(c.source && c.source !== me ? { source: c.source } : {}), ...(c.project ? { project: c.project } : {}) }));
+    const changed = JSON.stringify(next) !== JSON.stringify(remote);
+    remote = next;
+    return changed;
+  };
   const refreshRemote = async (): Promise<boolean> => {
     const account = signedIn();
     if (!account) { const had = remote.length > 0; remote = []; return had; }
-    try {
-      const me = computerName();
-      const next = (await listConversations(io.fetch, account)).map((c): SessionInfo => ({ id: c.id, title: c.title, updated: c.updated, messages: c.messages, ...(c.kind === "chat" ? { kind: "chat" as const } : {}), ...(c.source && c.source !== me ? { source: c.source } : {}), ...(c.project ? { project: c.project } : {}) }));
-      const changed = JSON.stringify(next) !== JSON.stringify(remote);
-      remote = next;
-      return changed;
-    } catch { return false; }
+    try { return await loadRemote(account); } catch (error) { noted("the account's conversations could not be listed", error); return false; }
   };
 
-  /** The folders an agent may be started in: the one it started in, the ones worked in lately, the ones the person named in their configuration. */
   const folderBook = new FolderBook(foldersPath(io.env));
   const namedFolders = (): string[] => { const f = loadConfig(configPath(io.env, options.config), io.env); return f.ok ? (f.value?.folders ?? []) : []; };
 
-  /** The model of this computer's own server while it runs (set once the server is made: the first lane is made before it). */
+  const servers = hubOptions.engine ? new ModelServers(localDir(io.env), (argv) => io.system.run(argv, { timeoutMs: 5000 })) : undefined;
+  const localVision = servers ? (config: Parameters<ModelServers["vision"]>[0]) => servers.vision(config) : undefined;
+
   let runningLocal = (): string | undefined => undefined;
   const lanes = new Map<SessionKind, Lane>();
   const projectName = (): string | undefined => { try { return basename(lanes.get("agent")?.created?.cwd ?? resolve(options.cwd ?? process.cwd())) || undefined; } catch { return undefined; } };
   const laneFor = (kind: SessionKind): Lane => {
     const had = lanes.get(kind);
     if (had) return had;
-    // The primary lane is made from the options as they are (they may change: a conversation is opened by setting `session`); another one starts clean.
     const own: Options = kind === primary ? options : (() => { const { session: _session, cwd: _cwd, ...rest } = options; return { ...rest, kind, ...(kind === "agent" && options.cwd ? { cwd: options.cwd } : {}) }; })();
     const lane: Lane = {
       kind, options: own, error: "", running: false, turn: [],
@@ -238,7 +235,6 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
   const searchIndexOf = (lane: Lane): SearchIndex | undefined => lane.conversations.index;
   const meaningOf = (lane: Lane) => lane.conversations.meaning;
 
-  /** Which files a conversation wrote: the ones its Write and Edit steps named, and, for a chat, the ones that are new or changed in its folder after a turn. */
   const noteFiles = (lane: Lane, e: EngineEvent): void => {
     try {
       const where = lane.created?.cwd ?? resolve(lane.options.cwd ?? (lane.kind === "chat" ? chatFilesDir(io.env) : process.cwd()));
@@ -257,96 +253,80 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
           lane.folderBefore = undefined;
         }
       }
-    } catch { /* a list of files is a convenience: it never stops a conversation */ }
+    } catch (error) { noted("the files a turn wrote could not be listed", error); }
   };
 
-  /** The models that only a hand-over reaches, from the configuration as it is now. */
   const otherKinds = (lane: Lane): ReturnType<typeof otherKind> => {
     const path = configPath(io.env, lane.options.config);
     const file = loadConfig(path, io.env);
     if (!file.ok) return [];
     const now = resolved(lane.options.model, file.value, io.env, path);
     const programNow = now.ok && !!now.value.cli;
-    // A model of the engine's own kind that was added since it started (a provider's, an endpoint's) is reached by a hand-over too.
     const added = programNow ? [] : Object.entries(file.value?.models ?? {}).filter(([id, e]) => !e.command && !lane.engineModels?.has(id) && (!e.local || id === runningLocal())).map(([id, e]) => ({ ...modelInfoOf(id, e), handover: true as const }));
     return [...added, ...otherKind(file.value, programNow, lane.kind === "chat")];
   };
-  /** The models the engine lists that the configuration no longer has (a provider or an endpoint was removed since it started). */
   const removedModels = (lane: Lane): Set<string> => {
     const file = loadConfig(configPath(io.env, lane.options.config), io.env);
     if (!file.ok || !file.value) return new Set();
     const have = file.value.models;
     return new Set([...(lane.engineModels ?? [])].filter((id) => !(id in have) || (have[id]!.local !== undefined && id !== runningLocal())));
   };
-  /** Every window is told at once which models there are now: a saved endpoint's models are in the list, a removed one's are gone, with no restart. */
   const pushModels = (): void => { for (const lane of lanes.values()) if (lane.engineCaps) say(lane, lane.engineCaps); };
-  /** What a lane says, to every window: stamped with the kind when it is not an agent, and kept for a window that comes later. */
   const say = (lane: Lane, event: EngineEvent): void => {
-    // A conversation opened by the engine comes without the ids its messages were sent with; the journal has them, and a window that already shows a message needs its id.
     const e: EngineEvent = event.ev === "loaded" && event.items ? { ...event, items: withQids(event.items, lane.journal.items(event.id)) } : event;
-    // A conversation that came to a program from another model goes on under the id the program gives it, with what was said before.
     if (e.ev === "session" && lane.carry) { lane.journal.write(e.id, lane.carry); lane.carry = undefined; }
     lane.journal.record(e);
-    if (e.ev === "taken") { lane.running = true; lane.turn = []; } else if (e.ev === "done") lane.running = false;
+    if (e.ev === "taken") { lane.running = true; lane.turn = []; } else if (e.ev === "done") { lane.running = false; void lane.created?.engine.idle().then(stopOnceIdle); }
     if (lane.running) { lane.turn.push(e); if (lane.turn.length > 3000) lane.turn.splice(0, lane.turn.length - 3000); }
     if (lane.slot) { if (e.ev === "approval" || e.ev === "question") lane.slot.asking = true; else if (e.ev === "tool" || e.ev === "done") lane.slot.asking = false; }
     if (e.ev === "tool" && e.status === "running") toolUsage.add(e.name);
-    // Whatever the engine, this hub can manage the list of conversations of its kind: say so with the abilities.
-    const folders = e.ev === "caps" && lane.kind === "agent" ? folderBook.offered(resolve(lane.options.cwd ?? process.cwd()), namedFolders()).map((f) => ({ id: f.id, name: f.name, path: f.path, ...(f.last ? { last: f.last } : {}), ...(f.current ? { current: true as const } : {}) })) : undefined;
-    // Every model there is is offered in one list: the engine's own, and the ones only a hand-over reaches.
+    const folders = e.ev === "caps" && lane.kind === "agent" ? foldersOffered(lane) : undefined;
     if (e.ev === "caps") { lane.engineModels = new Set((e.models ?? []).map((m) => m.id)); lane.engineCaps = e; }
     const more = e.ev === "caps" ? otherKinds(lane) : [];
     const gone = e.ev === "caps" ? removedModels(lane) : new Set<string>();
-    const said: EngineEvent = e.ev === "caps" ? { ...e, ...(more.length || gone.size ? { models: [...(e.models ?? []).filter((m) => m.current || !gone.has(m.id)), ...more] } : {}), manage: true, rowActions: true, schedule: true, plugins: true, memory: true, memoryNotes: true, media: true, a2a: true, mcpBrowse: true, pluginInstall: true, skillReview: true, toolList: true, drafts: true, artifacts: true, scheduleNote: "Tasks run only while navvied is running.", ...(folders ? { folders } : {}) } : e;
+    const said: EngineEvent = e.ev === "caps" ? { ...e, ...(more.length || gone.size ? { models: [...(e.models ?? []).filter((m) => m.current || !gone.has(m.id)), ...more] } : {}), manage: true, rowActions: true, schedule: true, plugins: true, memory: true, memoryNotes: true, media: true, a2a: true, mcpBrowse: true, pluginInstall: true, skillReview: true, toolList: true, ...(devices ? { devices: true as const } : {}), drafts: true, artifacts: true, scheduleNote: "Tasks run only while navvied is running.", ...(folders ? { folders } : {}) } : e;
     noteFiles(lane, e);
-    // Each answer moves its conversation up the list: told just before the end of the turn, so that the end is still the last word of it.
-    if (e.ev === "done" && lane.created) say(lane, { ev: "sessions", items: listSessions(lane) });
-    // A model of the other kind that was asked for during the reply is taken up once the reply is over (and nothing else is queued behind it).
-    if (e.ev === "done" && lane.switchTo) { const id = lane.switchTo; lane.switchTo = undefined; queueMicrotask(() => { if (lane.running) lane.switchTo = id; else switchModel(lane, id); }); }
-    // A turn that ended while nobody was looking is marked unread, until someone opens it.
-    if (e.ev === "done" && clients.size === 0) { const id = lane.created?.engine.sessionId; if (id) lane.meta.update((m) => { if (!m.unread.includes(id)) m.unread.push(id); }); }
+    if (e.ev === "done" && lane.created) tellSessions(lane);
+    if (e.ev === "done" && lane.switchTo) { const id = lane.switchTo; lane.switchTo = undefined; queueMicrotask(() => { if (lane.running) lane.switchTo = id; else switchModel(lane, id)?.catch(logFailure); }); }
+    if (e.ev === "done" && clients.size === 0) { const id = lane.created?.engine.sessionId; if (id) lane.meta.mark((m) => { if (!m.unread.includes(id)) m.unread.push(id); }); }
     noteTyped(said);
     const stamped = encoder.stamp(lane.kind === "agent" ? said : { ...said, kind: lane.kind });
     const line = JSON.stringify(stamped);
-    history.push({ seq: stamped.seq, line, kind: lane.kind, starts: e.ev === "session" || e.ev === "loaded", caps: e.ev === "caps" });
+    const entry = { seq: stamped.seq, line, hereOnly: SHOWN_ONLY_HERE.has(e.ev), kind: lane.kind, starts: e.ev === "session" || e.ev === "loaded", caps: e.ev === "caps" };
+    history.push(entry);
     if (history.length > HISTORY) history.splice(0, history.length - HISTORY);
-    for (const c of clients) c.send(lineFor(c, line));
-    // The list of conversations is up to date in every window as it goes: a new conversation is in it as soon as its first message is taken.
-    if (e.ev === "taken" && lane.created) say(lane, { ev: "sessions", items: listSessions(lane) });
+    broadcast(entry);
+    if (e.ev === "taken" && lane.created) tellSessions(lane);
   };
 
-  /** What is said by an engine that was put aside: marked with its conversation and not kept for a window that arrives later. */
   const sayAside = (slot: Slot, e: EngineEvent): void => {
     const lane = slot.lane;
     slot.journal.record(e);
     noteTyped(e);
     if (e.ev === "session" || e.ev === "loaded") slot.id = e.id;
     if (e.ev === "taken") { slot.running = true; slot.turn = []; }
-    if (slot.running) { slot.turn.push(e); if (slot.turn.length > 3000) slot.turn.splice(0, slot.turn.length - 3000); }
+    if (slot.running) { slot.turn.push(e); if (slot.turn.length > MOST_TURN_EVENTS) slot.turn.splice(0, slot.turn.length - MOST_TURN_EVENTS); }
     if (e.ev === "approval" || e.ev === "question") slot.asking = true; else if (e.ev === "tool" || e.ev === "done") slot.asking = false;
     if (e.ev === "tool" && e.status === "running") toolUsage.add(e.name);
     noteFiles({ ...lane, created: slot.created, writing: slot.writing } as Lane, e);
-    const line = JSON.stringify({ ...encoder.stamp(lane.kind === "agent" ? e : { ...e, kind: lane.kind }), bg: slot.id ?? "" });
-    for (const c of clients) c.send(lineFor(c, line));
+    broadcast({ line: JSON.stringify({ ...encoder.stamp(lane.kind === "agent" ? e : { ...e, kind: lane.kind }), bg: slot.id ?? "" }), hereOnly: SHOWN_ONLY_HERE.has(e.ev) });
     if (e.ev === "done") finishAside(slot); else if (e.ev === "approval" || e.ev === "question") tellBackground();
   };
   const asideSlots = new Set<Slot>();
-  /** Which conversations are still being worked on while another is open, told to every window (and to one that arrives, after `synced`). */
   const backgroundLine = (): string => JSON.stringify(encoder.stamp({ ev: "background", items: [...asideSlots].filter((s) => s.id).map((s) => ({ id: s.id!, ...(s.lane.kind === "chat" ? { kind: "chat" as const } : {}), state: s.asking ? "approval" as const : "working" as const })) }));
-  const tellBackground = (): void => { const line = backgroundLine(); for (const c of clients) c.send(lineFor(c, line)); };
-  /** A conversation answered in the background is done: it is marked unread (nobody was looking), and its engine is let go; the conversation itself is kept. */
+  const tellBackground = (): void => broadcast({ line: backgroundLine(), hereOnly: false });
   const finishAside = (slot: Slot): void => {
     slot.running = false;
     const lane = slot.lane;
-    if (slot.id) { const id = slot.id; lane.meta.update((m) => { if (!m.unread.includes(id)) m.unread.push(id); }); }
+    if (slot.id) { const id = slot.id; lane.meta.mark((m) => { if (!m.unread.includes(id)) m.unread.push(id); }); }
     asideSlots.delete(slot);
     const engine = slot.created?.engine;
     slot.created = undefined;
+    stopOnceIdle();
     if (engine) setTimeout(() => { void engine.idle().then(() => engine.close()); }, 0);
     tellBackground();
-    say(lane, { ev: "sessions", items: listSessions(lane) });
+    tellSessions(lane);
   };
-  /** The conversation that is being answered goes on in the background, so another can be opened. False (and a word to the person) when too many already do. */
   const putAside = (lane: Lane): boolean => {
     if (!lane.running || !lane.created || !lane.slot) return true;
     if (asideSlots.size >= MOST_BACKGROUND) { say(lane, { ev: "error", msg: "Too many conversations are running. Wait for one to finish." }); return false; }
@@ -362,10 +342,9 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
     lane.created = undefined; lane.slot = undefined; lane.running = false; lane.turn = []; lane.writing = new Map(); lane.folderBefore = undefined;
     lane.journal = lane.conversations.journal();
     tellBackground();
-    say(lane, { ev: "sessions", items: listSessions(lane) });
+    tellSessions(lane);
     return true;
   };
-  /** Opens again a conversation that was put aside: every window is shown it, and the turn so far, as if it had been open all along. */
   const bringBack = (lane: Lane, slot: Slot): boolean => {
     if (lane.running && !putAside(lane)) return false;
     lane.created?.engine.close();
@@ -376,31 +355,64 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
       noteTyped(e);
       const stamped = encoder.stamp(lane.kind === "agent" ? e : { ...e, kind: lane.kind });
       const line = JSON.stringify(stamped);
-      history.push({ seq: stamped.seq, line, kind: lane.kind, starts, caps: false });
+      const entry = { seq: stamped.seq, line, hereOnly: SHOWN_ONLY_HERE.has(e.ev), kind: lane.kind, starts, caps: false };
+      history.push(entry);
       if (history.length > HISTORY) history.splice(0, history.length - HISTORY);
-      for (const c of clients) c.send(lineFor(c, line));
+      broadcast(entry);
     };
     show({ ev: "loaded", id: slot.id!, items: lane.journal.items(slot.id!) ?? [] }, true);
     for (const e of lane.turn) show(e, false);
     tellBackground();
-    say(lane, { ev: "sessions", items: listSessions(lane) });
+    tellSessions(lane);
     return true;
   };
-  /** Without a native side given by the host, this computer's own: its driver, its grants, its switch. */
   const wired = hubOptions.computer ? undefined : computerWire({
     io, changed: () => { void tellComputer(); for (const l of lanes.values()) tellTools(l); },
     unavailable: () => (runsInCloud(main.options, io.env) ? "Computer use is not available in a cloud session." : undefined),
-    open: (url) => { try { bunSpawn(["/usr/bin/open", url]); } catch { /* nothing opens it */ } },
+    open: (url) => { try { bunSpawn(["/usr/bin/open", url]); } catch (error) { process.emitWarning(STATE_WORDS.browserNotOpened(error instanceof Error ? error.message : String(error))); } },
     ...(hubOptions.computerPlatform ? { platform: hubOptions.computerPlatform } : {}),
   });
-  // Scheduled tasks: kept in the computer's own file, listed to every window, and (where asked) run while this hub is up.
-  const schedules = new ScheduleStore(schedulesPath(io.env));
-  const runner = new JobRunner(schedules, { env: io.env, where: scheduledDir(io.env), ...(hubOptions.runner ? { run: hubOptions.runner } : {}), changed: () => { tellSchedules(); } });
-  /** An engine for a lane, with its own slot: what it says goes through `say` while it is the open one, and through `sayAside` once it is put aside. */
+  const { originBook } = hubOptions.devices ?? new DeviceStore(devicesPath(io.env));
+  const schedules = new ScheduleStore(schedulesPath(io.env), originBook);
+  const inThisEngine: RunTask = (job, signal) => runTask(job, signal, {
+    io, where: scheduledDir(io.env),
+    launch: { ...(options.config ? { config: options.config } : {}), ...(options.sandboxed ? { sandboxed: true } : {}) },
+    extras: { shelf, originBook, tasks: runner, ...(localVision ? { localVision } : {}) },
+  });
+  const runner: JobRunner = new JobRunner(schedules, { run: hubOptions.runner ?? inThisEngine, changed: () => { tellSchedules(); stopOnceIdle(); }, refused: (error) => { sayRefused(main, error); }, ranDue: (run) => { tellRan(run); } });
+  const tellRan = (run: Finished): void => {
+    const line = JSON.stringify({ ev: "schedule.ran", id: run.job.id, code: run.code, said: run.text.split("\n").find(Boolean)?.slice(0, MOST_SAID_CHARS) ?? "", ...(run.file ? { file: run.file } : {}) });
+    tellOwners(line);
+  };
+  const refusalsSaid = new Map<string, string>();
+  const sayRefused = (lane: Lane, error: NotSaved, msg: string = error.message): void => {
+    const change = `${versionOf(error.path)} ${msg}`;
+    if (refusalsSaid.get(error.path) === change) return;
+    refusalsSaid.set(error.path, change);
+    say(lane, { ev: "state.refused", file: basename(error.path), msg });
+  };
+  const orSaid = (lane: Lane, tell: () => void): void => {
+    try { tell(); } catch (error) {
+      if (!(error instanceof NotSaved)) throw error;
+      sayRefused(lane, error);
+    }
+  };
+  const indexed = (change: () => void): void => {
+    try { change(); } catch (error) { process.emitWarning(STATE_WORDS.searchNotUpdated(error instanceof Error ? error.message : String(error))); }
+  };
+  const foldersOffered = (lane: Lane): { id: string; name: string; path?: string; last?: number; current?: true }[] | undefined => {
+    try { return folderBook.offered(resolve(lane.options.cwd ?? process.cwd()), namedFolders()).map((f) => ({ id: f.id, name: f.name, path: f.path, ...(f.last ? { last: f.last } : {}), ...(f.current ? { current: true as const } : {}) })); } catch (error) {
+      if (!(error instanceof NotSaved)) throw error;
+      sayRefused(lane, error);
+      return undefined;
+    }
+  };
+  const tellSessions = (lane: Lane, archived = false): void => { orSaid(lane, () => { say(lane, { ev: "sessions", items: listSessions(lane, archived) }); }); };
+  const programTools = new ToolDesk();
   const engineFor = (lane: Lane, earlier?: string): ReturnType<typeof createEngine> => {
     const slot: Slot = { lane, bg: false, id: undefined, created: undefined, journal: lane.journal, running: false, asking: false, turn: [], writing: lane.writing };
     lane.slot = slot;
-    return createEngine(lane.options, io, (e) => { if (slot.bg) sayAside(slot, e); else say(lane, e); }, { wake: true, shelf, computer: () => computerPort?.helper?.(slot), conversations: lane.conversations, jobs: () => runner, schedulesChanged: () => { tellSchedules(); }, attended: () => answering.size > 0, ...(earlier ? { earlier } : {}) });
+    return createEngine(lane.options, io, (e) => { if (slot.bg) sayAside(slot, e); else say(lane, e); }, { wake: true, shelf, originBook, programTools, computer: () => computerPort?.helper?.(slot), conversations: lane.conversations, tasks: runner, ...(localVision ? { localVision } : {}), schedulesChanged: () => { tellSchedules(); }, attended: () => answering.size > 0, ...(earlier ? { earlier } : {}) });
   };
 
   const connect = (lane: Lane): Created | undefined => {
@@ -411,54 +423,46 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
   };
   const main = laneFor(primary);
   connect(main);
-  // A computer that is signed in says how many conversations wait for it in the cloud; it takes none of them until the person asks.
   queueMicrotask(() => { void refreshRemote().then((changed) => { if (changed) relistAll(); announceImportable(); }); });
   const watching = main.created || hubOptions.watch === false ? undefined : setInterval(() => { if (connect(main)) clearInterval(watching); }, WATCH_MS);
   watching?.unref?.();
 
-  /** Every conversation of one kind that can be opened: the ones its engine kept itself and the ones this computer watched, newest first, without repeats. */
   const listSessions = (lane: Lane, archived = false): SessionInfo[] => {
     const all = new Map<string, SessionInfo>();
     const mine = remote.filter((s) => (s.kind ?? "agent") === lane.kind);
     const tag = (s: SessionInfo): SessionInfo => (lane.kind === "chat" ? { ...s, kind: "chat" } : s);
     const here = [...new FileSessionStore(lane.storeDir).list().map(tag), ...lane.journal.list().map(tag)];
     const local = new Set(here.map((s) => s.id));
-    // What the account holds and this computer does not have is "in the cloud"; what is here is here, whatever else holds a copy.
     for (const s of [...mine.map((s): SessionInfo => (local.has(s.id) ? s : { ...s, where: "cloud" })), ...here]) { const had = all.get(s.id); const winner = !had || s.updated > had.updated ? s : had; const project = winner.project ?? (had === winner ? s.project : had?.project); all.set(s.id, { ...winner, ...(project ? { project } : {}) }); }
-    // What the person did to the list: titles they gave, what they pinned, what they deleted (a copy on the account may still be there).
     const meta = lane.meta.read();
     const gone = new Set(meta.removed), pinned = new Set(meta.pinned), hidden = new Set(meta.archived), unread = new Set(meta.unread), finished = new Set(meta.done);
     const shown = [...all.values()].filter((s) => !gone.has(s.id) && hidden.has(s.id) === archived).map((s): SessionInfo => ({ ...s, ...(meta.titles[s.id] ? { title: meta.titles[s.id]! } : {}), ...(pinned.has(s.id) ? { pinned: true as const } : {}), ...(unread.has(s.id) ? { unread: true as const } : {}), ...(finished.has(s.id) ? { done: true as const } : {}), ...(archived ? { archived: true as const } : {}) }));
     const working = new Set<string>([...asideSlots].filter((x) => x.lane === lane && x.id).map((x) => x.id!));
     if (lane.running && lane.created?.engine.sessionId) working.add(lane.created.engine.sessionId);
-    return shown.map((s) => (working.has(s.id) ? { ...s, running: true as const } : s)).sort((a, b) => Number(b.pinned === true) - Number(a.pinned === true) || b.updated - a.updated).slice(0, 50);
+    return shown.map((s) => (working.has(s.id) ? { ...s, running: true as const } : s)).sort((a, b) => Number(b.pinned === true) - Number(a.pinned === true) || b.updated - a.updated).slice(0, MOST_LISTED);
   };
-  /** A conversation that was only watched (it took place through a program, or before this engine kept sessions) can still be continued by an engine that keeps its own: what was said is handed to it as its own history. */
   const adoptWatched = async (lane: Lane, id: string): Promise<void> => {
     const store = new FileSessionStore(lane.storeDir);
     if (store.load(id)) return;
     let items = lane.journal.items(id);
-    // A conversation of another computer, or of a hosted session, is fetched from the account.
-    if (!items?.length) { const account = signedIn(); if (account) items = (await getConversation(io.fetch, account, id).catch(() => undefined))?.items; }
-    if (items?.length) { try { store.save(id, messagesOf(items)); } catch { /* the engine will say it was not found */ } }
+    if (!items?.length) { const account = signedIn(); if (account) items = (await getConversation(io.fetch, account, id).catch((error: unknown) => { noted("a conversation could not be fetched from the account", error); return undefined; }))?.items; }
+    if (items?.length) { const kept = items; attempt("a watched conversation could not be saved", () => store.save(id, messagesOf(kept))); }
   };
   /**
    * A model that the engine of this conversation cannot run itself (a program, from an engine of navvied's; or navvied's own, from a
    * program): the conversation goes on with it, with what was said so far. It is asked of the configuration and refused before anything
    * is closed; a reply being written finishes first.
    */
-  const switchModel = (lane: Lane, id: string): void => {
+  const switchModel = (lane: Lane, id: string): Promise<void> | undefined => {
     const path = configPath(io.env, lane.options.config);
     const file = loadConfig(path, io.env);
     const target = checkTarget(file.ok ? file.value : null, io.env, path, id, lane.kind === "chat");
     if (!target.ok) { say(lane, { ev: "error", msg: target.error }); return; }
     if (lane.running) { lane.switchTo = id; return; }
-    void handOver(lane, id, target.program, file.ok ? file.value?.models[id]?.display?.name ?? id : id);
+    return handOver(lane, id, target.program, file.ok ? file.value?.models[id]?.display?.name ?? id : id);
   };
   const handOver = async (lane: Lane, id: string, toProgram: boolean, name: string): Promise<void> => {
     const before = { model: lane.options.model, session: lane.options.session };
-    // A conversation that has no message yet has an id but nothing saved: there is nothing to carry, and loading it would be told it was not found.
-    // (A program keeps its own sessions: what is said so far is the journal's.)
     const named = lane.created?.engine.sessionId;
     const kept = named && (lane.created?.program ? lane.journal.items(named)?.length : new FileSessionStore(lane.storeDir).load(named));
     const conversation = kept ? named : undefined;
@@ -477,7 +481,6 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
     }
     say(lane, { ev: "notice", msg: handedOver(name) });
   };
-  /** A model reached through a program keeps its sessions itself: it is started again on the one asked for, and every window is shown what was said. */
   const openProgramSession = (lane: Lane, id: string): void => {
     if (lane.running) { say(lane, { ev: "error", msg: "Wait for the current reply to finish before opening another conversation." }); return; }
     const items = lane.journal.items(id);
@@ -487,7 +490,6 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
     if (!again.ok) { say(lane, { ev: "error", msg: again.error }); return; }
     say(lane, { ev: "loaded", id, items });
   };
-  /** The first search on a computer reads the conversations that were kept before the index existed. */
   const search = (lane: Lane, query: string, limit: number, includeArchived = false): void => {
     const db = searchIndexOf(lane);
     if (!db) { say(lane, { ev: "found", query, items: [] }); return; }
@@ -496,7 +498,6 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
     const hidden = new Set(includeArchived ? [] : meta.archived);
     const mine = new Map(listSessions(lane, false).concat(includeArchived ? listSessions(lane, true) : []).map((s) => [s.id, s]));
     const hits: SearchHit[] = db.search(query, limit + hidden.size).filter((h) => !hidden.has(h.id)).map((h) => { const row = mine.get(h.id); return { ...h, ...(meta.titles[h.id] ? { title: meta.titles[h.id]! } : {}), ...(row?.project ? { project: row.project } : {}) }; });
-    // What the cloud holds is not on this computer, so it is not in the index: its titles are looked at, so it still shows up.
     const words = query.toLowerCase().split(/\s+/).filter(Boolean);
     const seen = new Set(hits.map((h) => h.id));
     for (const s of mine.values()) {
@@ -516,7 +517,6 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
     return { ok: true };
   };
 
-  /** A conversation copied into a new one: same kind, project and place; the title says it is a fork. A page then opens `newId`. */
   const fork = async (lane: Lane, id: string): Promise<void> => {
     const told = (ok: boolean, newId?: string, msg?: string): void => { say(lane, { ev: "forked", id, ...(newId ? { newId } : {}), ok, ...(msg ? { msg } : {}) }); };
     if (!/^[A-Za-z0-9_-]{1,80}$/.test(id)) { told(false, undefined, "That conversation was not found."); return; }
@@ -534,14 +534,20 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
       if (!messages?.length) { told(false, undefined, "That conversation was not found on this computer."); return; }
       try { store.save(newId, messages); } catch { told(false, undefined, "The copy could not be saved."); return; }
       if (!lane.journal.copy(id, newId)) lane.journal.write(newId, hideInItems(items ?? historyOf(messages, 400)));
-      lane.meta.update((m) => { m.titles[newId] = title; });
-      try { searchIndexOf(lane)?.put(newId, title, Date.now(), lane.journal.items(newId) ?? historyOf(messages, 400)); } catch { /* the index is a convenience */ }
+      keepTitle(lane, newId, title);
+      indexed(() => { searchIndexOf(lane)?.put(newId, title, Date.now(), lane.journal.items(newId) ?? historyOf(messages, 400)); });
     }
     relistAll();
     told(true, newId);
   };
 
-  /** New, rename, delete and pin: what a person does to their list of conversations. Every window is given the list again. */
+  const keepTitle = (lane: Lane, id: string, title: string): void => {
+    try { lane.meta.update((m) => { m.titles[id] = title; }); } catch (error) {
+      if (!(error instanceof NotSaved)) throw error;
+      sayRefused(lane, error, STATE_WORDS.titleNotSaved(basename(error.path)));
+    }
+  };
+
   const manage = (lane: Lane, cmd: Extract<Command, { cmd: "new" | "rename" | "remove" | "pin" | "archive" | "mark" }>): void => {
     const relist = (): void => { say(lane, { ev: "sessions", items: listSessions(lane) }); };
     const fresh = (): boolean => {
@@ -553,7 +559,6 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
     };
     if (cmd.cmd === "new") {
       if (cmd.folder !== undefined) {
-        // A folder is named by the id this hub gave it, and by nothing else: a page cannot ask for a path.
         if (lane.kind === "chat") { say(lane, { ev: "error", msg: "A chat has no folder." }); return; }
         const path = folderBook.resolve(cmd.folder, resolve(lane.options.cwd ?? process.cwd()), namedFolders());
         if (!path) { say(lane, { ev: "error", msg: "That folder is not offered by this computer." }); return; }
@@ -576,27 +581,23 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
       return;
     }
     if (cmd.cmd === "pin") { lane.meta.update((m) => { m.pinned = m.pinned.filter((x) => x !== cmd.id); if (cmd.pinned) m.pinned.push(cmd.id); }); relist(); return; }
-    // remove
     if ([...asideSlots].some((s) => s.lane === lane && s.id === cmd.id)) { say(lane, { ev: "error", msg: "Wait for the current reply to finish before deleting this conversation." }); return; }
     const current = lane.created?.engine.sessionId === cmd.id;
     if (current && lane.running) { say(lane, { ev: "error", msg: "Wait for the current reply to finish before deleting this conversation." }); return; }
-    try { rmSync(join(lane.storeDir, `${cmd.id}.json`), { force: true }); } catch { /* it was not there */ }
+    removeState(join(lane.storeDir, `${cmd.id}.json`));
     lane.journal.remove(cmd.id);
-    try { searchIndexOf(lane)?.remove(cmd.id); meaningOf(lane)?.remove(cmd.id); } catch { /* the index is a convenience */ }
-    // Nothing of it is left: not its checkpoints, not what it was said to have written, not text typed for it and not sent.
-    try { forgetCheckpoints(checkpointsDir(io.env), cmd.id); } catch { /* it had none */ }
+    indexed(() => { searchIndexOf(lane)?.remove(cmd.id); meaningOf(lane)?.remove(cmd.id); });
+    forgetCheckpoints(checkpointsDir(io.env), cmd.id);
     lane.artifacts.forget(cmd.id);
     drafts.set(cmd.id, "");
     lane.meta.update((m) => { delete m.titles[cmd.id]; m.pinned = m.pinned.filter((x) => x !== cmd.id); if (!m.removed.includes(cmd.id)) m.removed.push(cmd.id); });
-    // A copy that an earlier version or a hosted session left on the account goes too, whether or not this computer keeps conversations there now.
     const account = signedIn();
-    if (account) void deleteConversation(io.fetch, account, cmd.id);
+    if (account) void deleteConversation(io.fetch, account, cmd.id).catch((error: unknown) => noted("the conversation could not be deleted from the account", error));
     remote = remote.filter((s) => s.id !== cmd.id);
     if (current && !fresh()) return;
     relist();
   };
 
-  /** What the account holds in the cloud (left by hosted sessions or put there by a person) that this computer does not have yet. */
   const cloudOnly = (): SessionInfo[] => remote.filter((s) => (s.source === "hosted" || s.source === "cloud") && !new FileSessionStore(laneFor(s.kind === "chat" ? "chat" : "agent").storeDir).load(s.id));
   let importableTold = -1;
   const announceImportable = (): void => {
@@ -607,57 +608,61 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
     say(main, { ev: "importable", count });
   };
 
-  /** The conversation `id` of the cloud, saved on this computer as its kind and indexed. With `remove`, the cloud copy goes after this computer has it. */
   const bringHome = async (account: Account, entry: SessionInfo, remove: boolean): Promise<boolean> => {
     const lane = laneFor(entry.kind === "chat" ? "chat" : "agent");
     const store = new FileSessionStore(lane.storeDir);
     if (!store.load(entry.id)) {
-      const full = await getConversation(io.fetch, account, entry.id).catch(() => undefined);
+      const full = await getConversation(io.fetch, account, entry.id);
       if (!full?.items.length) return false;
-      try { store.save(entry.id, messagesOf(full.items)); } catch { return false; }
-      try { searchIndexOf(lane)?.put(entry.id, entry.title, entry.updated, full.items); } catch { /* the index is a convenience */ }
+      try { store.save(entry.id, messagesOf(full.items)); } catch (error) { noted("a conversation from the cloud could not be saved", error); return false; }
+      indexed(() => { searchIndexOf(lane)?.put(entry.id, entry.title, entry.updated, full.items); });
     }
-    if (remove) { await deleteConversation(io.fetch, account, entry.id); remote = remote.filter((s) => s.id !== entry.id); }
+    if (remove) {
+      try {
+        await deleteConversation(io.fetch, account, entry.id);
+        remote = remote.filter((s) => s.id !== entry.id);
+      } catch (error) { noted("a conversation brought here could not be deleted from the cloud", error); }
+    }
     return true;
   };
-  const relistAll = (): void => { for (const lane of lanes.values()) say(lane, { ev: "sessions", items: listSessions(lane) }); };
+  const relistAll = (): void => { for (const lane of lanes.values()) tellSessions(lane); };
 
-  /** The cloud's conversations (all, or the `ids`) brought onto this computer, and removed from the cloud. Only when the person asks. */
   const importHosted = async (ids?: readonly string[]): Promise<number> => {
     const account = signedIn();
     if (!account) return 0;
-    let count = 0;
+    let count = 0, unreached = false;
     try {
-      await refreshRemote();
+      await loadRemote(account);
       for (const c of cloudOnly()) { if (ids && !ids.includes(c.id)) continue; if (await bringHome(account, c, true)) count++; }
-    } catch { /* the account could not be reached: it can be asked again */ }
+    } catch (error) {
+      unreached = true;
+      noted("conversations could not be brought from the cloud", error);
+      say(main, { ev: "error", msg: ACCOUNT_UNREACHED_SAID });
+    }
     importableTold = -1;
     if (count) relistAll();
     announceImportable();
-    say(main, { ev: "imported", count });
+    if (count || !unreached) say(main, { ev: "imported", count });
     return count;
   };
 
-  /** The conversation `id` of this lane as it is kept here (what was said), or nothing. */
   const itemsOf = (lane: Lane, id: string): { items: readonly { k: "user" | "assistant" | "tool"; text: string }[]; project?: string } | undefined => {
     const store = new FileSessionStore(lane.storeDir);
     const messages = store.load(id);
-    const items = lane.journal.items(id) ?? (messages ? historyOf(messages, 400) : undefined);
+    const items = lane.journal.items(id) ?? (messages ? historyOf(messages, MOST_HISTORY_ITEMS) : undefined);
     if (!items?.length) return undefined;
     const project = lane.journal.list(500).find((s) => s.id === id)?.project;
     return { items: hideInItems(items), ...(project ? { project } : {}) };
   };
-  /** A conversation taken off this computer: its saved copy, its record, its search entry, its title and pin. If it is the one in use, a fresh one starts. */
   const dropLocal = (lane: Lane, id: string): void => {
     const current = lane.created?.engine.sessionId === id;
-    try { rmSync(join(lane.storeDir, `${id}.json`), { force: true }); } catch { /* it was not there */ }
+    removeState(join(lane.storeDir, `${id}.json`));
     lane.journal.remove(id);
-    try { searchIndexOf(lane)?.remove(id); meaningOf(lane)?.remove(id); } catch { /* the index is a convenience */ }
+    indexed(() => { searchIndexOf(lane)?.remove(id); meaningOf(lane)?.remove(id); });
     lane.meta.update((m) => { delete m.titles[id]; m.pinned = m.pinned.filter((x) => x !== id); });
     if (current) { delete (lane.options as { session?: string }).session; restartLane(lane); }
   };
 
-  /** The computers of the account, with the secret each is reached by. Replaceable, so a test needs no server. */
   const computers = async (): Promise<AccountComputer[]> => {
     if (hubOptions.computers) return hubOptions.computers();
     const account = signedIn();
@@ -665,7 +670,6 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
   };
   const relayAddress = (): string => hubOptions.relayUrl ?? io.env.NAVVIED_RELAY_URL ?? relayUrlFor(signedIn()?.server ?? "https://navvied.com");
 
-  /** Move or copy a conversation: from the cloud to this computer, or from this computer to another computer of the account. Never to the cloud. */
   const transfer = async (lane: Lane, cmd: Extract<Command, { cmd: "move" | "copy" }>): Promise<void> => {
     const copy = cmd.cmd === "copy";
     const told = (ok: boolean, msg?: string): void => { say(lane, { ev: "moved", id: cmd.id, to: cmd.to, ok, ...(copy ? { copy: true } : {}), ...(msg ? { msg } : {}) }); };
@@ -674,24 +678,23 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
     const account = signedIn();
     if (!account) { told(false, "Sign in to move conversations between your computers."); return; }
     if (cmd.to === "this") {
-      await refreshRemote().catch(() => false);
+      await refreshRemote();
       const entry = cloudOnly().find((s) => s.id === cmd.id);
       if (!entry) { told(false, "That conversation is not in the cloud, or is already on this computer."); return; }
-      const ok = await bringHome(account, entry, !copy);
+      const ok = await bringHome(account, entry, !copy).catch((error: unknown) => { noted("a conversation could not be brought from the cloud", error); return false; });
       importableTold = -1;
       relistAll(); announceImportable();
       told(ok, ok ? undefined : "The conversation could not be brought here. It is still in the cloud.");
       return;
     }
-    // To another computer of the account: sent through the relay, sealed, to be saved there. Nothing passes through, or stays on, the server.
     const found = (await computers().catch(() => [])).find((c) => c.id === cmd.to);
     if (!found) { told(false, "That computer is not on your account."); return; }
-    if (found.name === computerName()) { told(false, "That is this computer."); return; }
+    const keyFile = computerKeyPath(io.env);
+    if (found.id === savedComputerId(keyFile)) { told(false, "That is this computer."); return; }
     const got = itemsOf(lane, cmd.id);
     if (!got) { told(false, "That conversation was not found on this computer."); return; }
     if (!copy && lane.created?.engine.sessionId === cmd.id && lane.running) { told(false, "Wait for the current reply to finish before moving this conversation."); return; }
     const title = lane.meta.read().titles[cmd.id] ?? titleOf(got.items);
-    // The conversation goes in parts that fit a relay frame.
     const parts: { k: "user" | "assistant" | "tool"; text: string }[][] = [[]];
     let size = 0;
     for (const item of got.items) {
@@ -699,8 +702,9 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
       parts.at(-1)!.push({ k: item.k, text: item.text.slice(0, 4000) });
       size += item.text.length;
     }
+    await connectThisComputer(io.fetch, account, keyFile).catch((error: unknown) => noted("this computer could not be connected to the account before sending", error));
     const sent = await talkToComputer({
-      url: relayAddress(), secret: found.secret, timeoutMs: hubOptions.transferMs ?? 30_000,
+      url: relayAddress(), computer: found.id, identity: () => computerIdentity(keyFile), timeoutMs: hubOptions.transferMs ?? 30_000,
       send: parts.map((items, part) => ({ cmd: "receive", id: cmd.id, title, ...(got.project ? { project: got.project } : {}), updated: Date.now(), part, parts: parts.length, items, ...(lane.kind === "chat" ? { kind: "chat" } : {}) })),
       until: (e) => (e.ev === "received" && e.id === cmd.id ? { ok: e.ok === true, ...(typeof e.msg === "string" ? { msg: e.msg } : {}) } : undefined),
     });
@@ -712,12 +716,11 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
     told(true);
   };
 
-  /** Parts of a conversation another computer is sending, by lane and id, until the last has come. */
   const arriving = new Map<string, { parts: ({ k: "user" | "assistant" | "tool"; text: string }[] | undefined)[]; at: number; title: string; project?: string; updated: number }>();
   const receive = (lane: Lane, cmd: Extract<Command, { cmd: "receive" }>): void => {
     const said = (ok: boolean, msg?: string): void => { say(lane, { ev: "received", id: cmd.id, ok, ...(msg ? { msg } : {}) }); };
     const now = Date.now();
-    for (const [k, v] of arriving) if (now - v.at > 120_000) arriving.delete(k);
+    for (const [k, v] of arriving) if (now - v.at > ARRIVAL_LASTS_MS) arriving.delete(k);
     const key = `${lane.kind}:${cmd.id}`;
     if (!arriving.has(key) && arriving.size >= 4) { said(false, "busy with other conversations"); return; }
     const entry = arriving.get(key) ?? { parts: Array.from({ length: cmd.parts }, () => undefined), at: now, title: cmd.title, ...(cmd.project ? { project: cmd.project } : {}), updated: cmd.updated };
@@ -728,14 +731,13 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
     if (entry.parts.some((p) => !p)) return;
     arriving.delete(key);
     const items = entry.parts.flat() as { k: "user" | "assistant" | "tool"; text: string }[];
-    if (items.length > 400 || !items.length) { said(false, "that conversation is empty or too long"); return; }
+    if (items.length > MOST_HISTORY_ITEMS || !items.length) { said(false, "that conversation is empty or too long"); return; }
     const store = new FileSessionStore(lane.storeDir);
-    // Already here: nothing is replaced, and the sender is told it is there.
     if (!store.load(cmd.id) && !lane.journal.items(cmd.id)) {
       try { store.save(cmd.id, messagesOf(items)); } catch { said(false, "it could not be saved"); return; }
       lane.journal.write(cmd.id, items, entry.project);
-      if (entry.title !== titleOf(items)) lane.meta.update((m) => { m.titles[cmd.id] = entry.title.slice(0, 80); });
-      try { searchIndexOf(lane)?.put(cmd.id, entry.title, entry.updated, items); } catch { /* the index is a convenience */ }
+      if (entry.title !== titleOf(items)) keepTitle(lane, cmd.id, entry.title.slice(0, 80));
+      indexed(() => { searchIndexOf(lane)?.put(cmd.id, entry.title, entry.updated, items); });
     }
     relistAll();
     said(true);
@@ -744,7 +746,7 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
   const scheduleItems = (): ScheduleInfo[] => schedules.list().map((j): ScheduleInfo => {
     const next = nextDue(j, Date.now());
     const kind: SessionKind = j.kind === "chat" ? "chat" : "agent";
-    return { id: j.id, title: j.title ?? (j.prompt.length > 60 ? `${j.prompt.slice(0, 59)}…` : j.prompt), prompt: j.prompt, cron: timingText(j), when: whenOf(j), ...(j.tz ? { tz: j.tz } : {}), ...(next ? { next } : {}), ...(j.lastRun ? { last: j.lastRun } : {}), ...(j.lastCode !== undefined ? { lastCode: j.lastCode } : {}), enabled: !j.disabled, ...(kind === "agent" ? { folder: { id: folderId(j.cwd), name: basename(j.cwd) || j.cwd } } : {}), kind, mode: j.mode, ...(runner.running(j.id) ? { running: true as const } : {}), ...(j.missed ? { missed: j.missed } : {}) };
+    return { id: j.id, title: j.title ?? (j.prompt.length > 60 ? `${j.prompt.slice(0, 59)}…` : j.prompt), prompt: j.prompt, cron: timingText(j), when: whenOf(j), ...(j.tz ? { tz: j.tz } : {}), ...(next ? { next } : {}), ...(j.lastRun ? { last: j.lastRun } : {}), ...(j.lastCode !== undefined ? { lastCode: j.lastCode } : {}), enabled: !j.disabled, ...(kind === "agent" ? { folder: { id: folderId(j.cwd), name: basename(j.cwd) || j.cwd } } : {}), kind, mode: j.mode, ...(runner.running(j.id) ? { running: true as const } : {}), ...(j.runs?.[0]?.unknown ? { lastUnknown: true as const } : {}), ...(j.missed ? { missed: j.missed } : {}), ...(j.off ? { off: j.off } : {}) };
   });
   const NO_COMPUTER: ComputerState = { on: false, step: "unavailable", permissions: [], reason: "Computer use needs the desktop app." };
   const computerPort = hubOptions.computer?.(() => { void tellComputer(); }) ?? wired?.port;
@@ -752,13 +754,12 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
     const state = await (computerPort?.state() ?? Promise.resolve(NO_COMPUTER)).catch((): ComputerState => ({ ...NO_COMPUTER, reason: "The screen helper did not answer." }));
     say(lane, { ev: "computer.state", ...state, ...(state.on && !state.control ? { control: "agent" as const } : {}) });
   };
-  const tellSchedules = (): void => { say(main, { ev: "schedules", items: scheduleItems() }); };
-  const tickJobs = (): void => { for (const job of schedules.list()) { const due = dueAt(job, Date.now()); if (due !== undefined) void runner.start(job, due); } };
-  const jobTimer = hubOptions.schedule ? setInterval(tickJobs, 30_000) : undefined;
-  jobTimer?.unref?.();
-  if (hubOptions.schedule) queueMicrotask(tickJobs);
-
-  /** The server's list is the one source: windows are told at once when it differs from what this computer knew. Asked at the start and at every reconnect of the relay. */
+  const listSchedules = (): void => {
+    scheduleWatch.hold(schedules.list().flatMap((job) => (job.off ? [] : job.origins ?? [])));
+    say(main, { ev: "schedules", items: scheduleItems() });
+  };
+  const tellSchedules = (): void => { orSaid(main, listSchedules); };
+  const scheduleWatch = new OriginWatch(originBook, () => tellSchedules());
   const refreshModels = async (): Promise<void> => {
     const account = options.sandboxed ? undefined : signedIn();
     if (!account) return;
@@ -769,37 +770,64 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
   };
   void refreshModels();
 
-  /** The folder a task works in: named by an id this hub gave, or the current one. */
   const jobFolder = (id: string | undefined): string | undefined => (id === undefined ? resolve(main.options.cwd ?? process.cwd()) : folderBook.resolve(id, resolve(main.options.cwd ?? process.cwd()), namedFolders()));
-  const schedule = (lane: Lane, cmd: Extract<Command, { cmd: "schedules" | "schedule.add" | "schedule.update" | "schedule.remove" | "schedule.run" | "schedule.runs" }>): void => {
+  const runAskerOf = (reply: (text: string) => void, atThisComputer: boolean): RunAsker => {
+    const told = (event: EngineEvent): void => { reply(JSON.stringify(encoder.stamp(event))); };
+    return {
+      answer: (refused, started) => { told({ ev: "schedule.answer", ok: refused === undefined, running: runner.runningNow(), ...(started ? { started } : {}), ...(refused === undefined ? {} : { msg: refused }) }); },
+      ended: (run) => { if (atThisComputer) told({ ev: "schedule.ended", id: run.job.id, code: run.code, text: run.text, ...(run.file ? { file: run.file } : {}), ...(run.notKept ? { notKept: { path: run.notKept.path, reason: run.notKept.message } } : {}) }); },
+    };
+  };
+  const schedule = (lane: Lane, cmd: ScheduleCommand, startedFor: readonly string[], asker: RunAsker): Promise<unknown> | undefined => {
     const fail = (msg: string): void => { say(lane, { ev: "error", msg }); };
-    if (cmd.cmd === "schedules") { tellSchedules(); return; }
+    if (cmd.cmd === "schedules") { listSchedules(); return; }
     if (cmd.cmd === "schedule.add") {
       const chat = cmd.kind === "chat";
       const cwd = chat ? resolve(chatFilesDir(io.env)) : jobFolder(cmd.folder);
       if (!cwd) { fail("That folder is not offered by this computer."); return; }
-      const made = schedules.add({ ...(cmd.when ? fieldsOf(cmd.when) : { cron: cmd.cron }), ...(cmd.tz ? { tz: cmd.tz } : {}), prompt: cmd.prompt, cwd, ...(cmd.mode ? { mode: cmd.mode } : {}), ...(cmd.title ? { title: cmd.title } : {}), ...(chat ? { kind: "chat" as const } : {}) });
+      const made = schedules.add({ ...(cmd.when ? fieldsOf(cmd.when) : { cron: cmd.cron }), ...(cmd.tz ? { tz: cmd.tz } : {}), prompt: cmd.prompt, cwd, ...(cmd.mode ? { mode: cmd.mode } : {}), ...(cmd.title ? { title: cmd.title } : {}), ...(chat ? { kind: "chat" as const } : {}) }, Date.now(), startedFor);
       if (typeof made === "string") { fail(`The task was not saved: ${made}.`); return; }
-      tellSchedules();
+      listSchedules();
       return;
     }
-    if (cmd.cmd === "schedule.remove") { if (!schedules.remove(cmd.id)) { fail("That task was not found."); return; } tellSchedules(); return; }
+    if (cmd.cmd === "schedule.remove") { if (!schedules.remove(cmd.id)) { fail("That task was not found."); return; } listSchedules(); return; }
     if (cmd.cmd === "schedule.runs") {
       const job = schedules.list().find((j) => j.id === cmd.id);
       if (!job) { fail("That task was not found."); return; }
       say(lane, { ev: "schedule.runs", id: job.id, runs: runInfos(job, cmd.limit ?? 10) });
       return;
     }
-    if (cmd.cmd === "schedule.run") { const job = schedules.list().find((j) => j.id === cmd.id); if (!job) { fail("That task was not found."); return; } if (!runner.start(job)) fail("That task is already running."); return; }
-    // update
+    if (cmd.cmd === "schedule.due") {
+      const before = new Set(runner.runningNow());
+      const { refused, runs } = runner.startDue();
+      asker.answer(refused.length ? refused.map((e) => e.message).join(" ") : undefined, runner.runningNow().filter((id) => !before.has(id)));
+      return Promise.all(runs.map((run) => run.then((ended) => { asker.ended(ended); })));
+    }
+    if (cmd.cmd === "schedule.cancel") {
+      const refused = runner.cancel(cmd.id) ? undefined : "That job is not running here.";
+      if (refused) fail(refused);
+      asker.answer(refused);
+      return;
+    }
+    if (cmd.cmd === "schedule.run") {
+      const job = schedules.list().find((j) => j.id === cmd.id);
+      const started = job && runner.start(job, undefined, startedFor);
+      if (!started) {
+        const why = job ? "That task is already running." : "That task was not found.";
+        fail(why);
+        asker.answer(why);
+        return;
+      }
+      asker.answer(undefined, [cmd.id]);
+      return started.then((run) => { asker.ended(run); });
+    }
     let cwd: string | undefined;
     if (cmd.folder !== undefined) { cwd = jobFolder(cmd.folder); if (!cwd) { fail("That folder is not offered by this computer."); return; } }
-    const changed = schedules.update(cmd.id, { ...(cmd.title !== undefined ? { title: cmd.title } : {}), ...(cmd.when ? fieldsOf(cmd.when) : cmd.cron !== undefined ? { cron: cmd.cron } : {}), ...(cmd.tz ? { tz: cmd.tz } : {}), ...(cmd.prompt !== undefined ? { prompt: cmd.prompt } : {}), ...(cmd.mode ? { mode: cmd.mode } : {}), ...(cwd ? { cwd } : {}), ...(cmd.enabled !== undefined ? { enabled: cmd.enabled } : {}) });
+    const changed = schedules.update(cmd.id, { ...(cmd.title !== undefined ? { title: cmd.title } : {}), ...(cmd.when ? fieldsOf(cmd.when) : cmd.cron !== undefined ? { cron: cmd.cron } : {}), ...(cmd.tz ? { tz: cmd.tz } : {}), ...(cmd.prompt !== undefined ? { prompt: cmd.prompt } : {}), ...(cmd.mode ? { mode: cmd.mode } : {}), ...(cwd ? { cwd } : {}), ...(cmd.enabled !== undefined ? { enabled: cmd.enabled } : {}) }, Date.now(), startedFor);
     if (typeof changed === "string") { fail(`The task was not changed: ${changed}.`); return; }
-    tellSchedules();
+    listSchedules();
   };
 
-  // What extends the agent here: skills, outside tool servers, hooks. Listed read-only; switching one is kept in the computer's own state.
   const pluginState = new PluginState(pluginStatePath(io.env));
   const toolUsage = new ToolUsage(toolUsagePath(io.env));
   const drafts = new DraftStore(draftsPath(io.env));
@@ -807,15 +835,12 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
   const sandboxState = new SandboxState(sandboxStatePath(io.env));
   const sandboxConfig = () => { const f = loadConfig(configPath(io.env, options.config), io.env); return f.ok ? f.value?.sandbox : undefined; };
   const terminalConfig = () => { const f = loadConfig(configPath(io.env, options.config), io.env); return f.ok ? f.value?.terminal : undefined; };
-  /** The setups a tool can start with `tool.setup`, by the id of its row: the media tools that run on this computer. */
   const toolSetups = new Map<string, (lane: Lane, mode?: PermMode) => void>();
-  /** What only this computer can say of a tool: the browser tool waits for a browser to be found. */
   const mediaHere = (): ReturnType<typeof mediaFor> => {
     const path = configPath(io.env, options.config), file = loadConfig(path, io.env);
     const value = file.ok ? file.value : null, model = resolved(undefined, value, io.env, path);
-    return mediaFor(io.env, value?.media, { ...(options.config ? { config: options.config } : {}), ...(options.sandboxed ? { sandboxed: true } : {}), ...(value?.webProxy ? { webProxy: value.webProxy } : {}) }, model.ok ? visionFor(value, model.value, io.env, path) : undefined);
+    return mediaFor(io.env, value?.media, { ...(options.config ? { config: options.config } : {}), ...(options.sandboxed ? { sandboxed: true } : {}), ...(value?.webProxy ? { webProxy: value.webProxy } : {}) }, model.ok ? visionFor(value, model.value, io.env, path, localVision) : undefined);
   };
-  /** What the media rows say now: this computer's own engines are looked at every time, the service's list is asked again when it is older than a minute. */
   let mediaSeen: { media: ReturnType<typeof mediaFor>; at: number } | undefined;
   const media = (): ReturnType<typeof mediaFor> => {
     const stale = !mediaSeen || Date.now() - mediaSeen.at > 60_000;
@@ -829,11 +854,11 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
     changed: () => { mediaSeen = undefined; for (const l of lanes.values()) tellTools(l); },
   });
   for (const id of mediaSetup.ids) toolSetups.set(id, (_lane, mode) => { mediaSetup.start(id, mode); });
-  // The browser tool waits for a browser that is already on the computer: nothing is fetched for it, but its row speaks the same events as the others.
   if (wired) toolSetups.set("computer", (lane) => { void wired.setup((e) => { say(lane, e); });});
   toolSetups.set("browser", (lane) => { say(lane, findChrome(io.env) ? { ev: "tool.setup", id: "browser", state: "done" } : { ev: "tool.setup", id: "browser", state: "unavailable", error: "No browser was found on this computer." }); });
   const toolAvailability: Availability = (row) => (row.id === "browser" && !findChrome(io.env) ? "needs-setup" : row.id === "computer-use" && wired && (wired.port.step === "install" || wired.port.step === "permissions") ? "needs-setup" : ROW_NEED[row.id] && !media().has(ROW_NEED[row.id]!) ? "needs-setup" : undefined);
-  const tellTools = (lane: Lane): void => { const items = listTools(pluginState, toolUsage); say(lane, { ev: "tools", items, sets: listSets(items), entries: listEntries(pluginState, toolUsage, undefined, toolAvailability, new Set(toolSetups.keys())), categories: CATEGORIES.map((c) => ({ ...c })), backends: listBackends(terminalState, terminalConfig()), sandbox: sandboxInfo(sandboxSetting(sandboxState, sandboxConfig())) }); };
+  const listAllTools = (lane: Lane): void => { const items = listTools(pluginState, toolUsage); say(lane, { ev: "tools", items, sets: listSets(items), entries: listEntries(pluginState, toolUsage, undefined, toolAvailability, new Set(toolSetups.keys())), categories: CATEGORIES.map((c) => ({ ...c })), backends: listBackends(terminalState, terminalConfig()), sandbox: sandboxInfo(sandboxSetting(sandboxState, sandboxConfig())) }); };
+  const tellTools = (lane: Lane): void => { orSaid(lane, () => { listAllTools(lane); }); };
   const pluginItems = () => {
     const file = configPath(io.env, options.config), cwd = resolve(main.options.cwd ?? process.cwd()), f = loadConfig(file, io.env);
     const places = pluginPlaces(file);
@@ -858,7 +883,7 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
     tell: (e) => say(main, e),
     models: { save: (name, entry) => { saveModel(configPath(io.env, main.options.config), name, entry); }, remove: (name) => { removeModel(configPath(io.env, main.options.config), name); }, entries: () => { const path = configPath(io.env, main.options.config), file = loadConfig(path, io.env); const value = file.ok ? file.value : null; return { models: value?.models ?? {}, inUse: main.options.model ?? value?.default }; } },
     session: {
-      paths: () => ({ account: accountPath(io.env, options.config), models: hostedModelsPath(io.env), ...(hubOptions.onSignedIn ? { onSignedIn: hubOptions.onSignedIn } : {}), ...(hubOptions.onSignOut ? { onSignOut: hubOptions.onSignOut } : {}) }),
+      paths: () => ({ account: accountPath(io.env, options.config), models: hostedModelsPath(io.env), log: (line: string) => { io.stderr.write(`${line}\n`); }, ...(hubOptions.onSignedIn ? { onSignedIn: hubOptions.onSignedIn } : {}), ...(hubOptions.onSignOut ? { onSignOut: hubOptions.onSignOut } : {}) }),
       server: () => io.env.NAVVIED_SERVER ?? DEFAULT_SERVER,
       label: () => computerName(),
       changed: () => { pushModels(); },
@@ -872,22 +897,24 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
   });
   const local = localModels({
     io,
+    startServer: servers?.start,
     ...(hubOptions.probe ? { probe: hubOptions.probe } : {}),
     inCloud: () => runsInCloud(main.options, io.env),
     hubToken: () => { const f = loadConfig(configPath(io.env, main.options.config)); return f.ok ? f.value?.providers?.[MODEL_HUB.tokenProvider]?.key : undefined; },
     tell: (e) => say(main, e),
+    refused: (error) => { sayRefused(main, error); },
     models: {
       add: (name, entry) => { saveModel(configPath(io.env, main.options.config), name, entry); pushModels(); },
       refresh: () => { pushModels(); },
     },
   });
   runningLocal = local.running;
+  if (hubOptions.engine) queueMicrotask(() => { runner.keepTime(); });
   const tellEndpoints = (): void => {
     const file = loadConfig(configPath(io.env, main.options.config));
     say(main, { ev: "endpoints", items: reportEndpoints(file.ok ? file.value?.endpoints : undefined) });
   };
   const tellPlugins = (): void => { say(main, { ev: "plugins", items: pluginItems() }); };
-  /** What waits for the person among the agent's notes and skills. */
   const review = (): Review => {
     const file = configPath(io.env, options.config), cwd = resolve(main.options.cwd ?? process.cwd()), trust = new SkillTrust(skillTrustPath(io.env));
     return {
@@ -899,16 +926,105 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
     };
   };
 
-  /** One command, from a window (`from`) or from the program that runs the hub. */
-  const run = (text: string, reply: (text: string) => void, from?: Client): void => {
+  const logFailure = (error: unknown): string => reportedFailure(error, "a command could not be carried out", (line) => { io.stderr.write(line); });
+  const devicesEvent = (from: Client | undefined, extra: { without?: string; failed?: string } = {}): string =>
+    JSON.stringify({ ev: "devices", items: listedFor((devices?.list() ?? []).filter((d) => d.id !== extra.without), from?.grant?.id), ...(extra.failed ? { failed: extra.failed } : {}) });
+  const answerDevices = async (cmd: Extract<Command, { cmd: "devices" | "devices.remove" }>, reply: (text: string) => void, from?: Client): Promise<void> => {
+    const answer = (extra?: { without?: string; failed?: string }): unknown => (from ? from.send(devicesEvent(from, extra)) : reply(devicesEvent(from, extra)));
+    if (cmd.cmd === "devices") { answer(); return; }
+    if (!devices || !mayRemove(cmd.id) || !devices.list().some((d) => d.id === cmd.id)) { answer({ failed: cmd.id }); return; }
+    const itself = from?.grant?.id === cmd.id;
+    if (itself) await answer({ without: cmd.id });
+    try { devices.remove(cmd.id); } catch (error) { answer({ failed: cmd.id }); throw error; }
+    if (!itself) answer();
+  };
+  const atWork = (): boolean => runner.busy || asideSlots.size > 0 || [...lanes.values()].some((lane) => lane.created?.engine.busy);
+  const stopWaits = new Set<{ stop(): void; timer: ReturnType<typeof setTimeout> }>();
+  const stopOnceIdle = (): void => {
+    if (!stopWaits.size || atWork()) return;
+    for (const wait of stopWaits) { clearTimeout(wait.timer); wait.stop(); }
+    stopWaits.clear();
+  };
+  const answerStop = (cmd: Extract<Command, { cmd: "engine.stop" }>, reply: (text: string) => void, from?: Client): void => {
+    const end = hubOptions.stop;
+    if (!end || (from && !isAtThisComputer(from))) { reply(JSON.stringify({ ev: "error", msg: "The engine can be stopped only on its own computer." })); return; }
+    const stop = (): void => { reply(JSON.stringify({ ev: "engine.stopping" })); queueMicrotask(end); };
+    if (!cmd.whenIdle || !atWork()) { stop(); return; }
+    const busy = (): void => reply(JSON.stringify({ ev: "engine.busy" }));
+    if (!cmd.waitSeconds) { busy(); return; }
+    const wait = { stop, timer: setTimeout(() => { stopWaits.delete(wait); busy(); }, cmd.waitSeconds * 1000) };
+    stopWaits.add(wait);
+  };
+  const standing = new Map<ComputerNoticeKind, string>();
+  const deviceQuestions = new Map<string, { line: string; settle(choice: DeviceChoice): void }>();
+  const tellOwners = (line: string): void => { for (const c of clients) if (isAtThisComputer(c)) c.send(line); };
+  const askAboutDevice = (question: { origin: string; code: string }, over: AbortSignal): Promise<DeviceChoice> => new Promise((resolve) => {
+    const id = randomUUID();
+    const settle = (choice: DeviceChoice): void => {
+      if (!deviceQuestions.delete(id)) return;
+      over.removeEventListener("abort", refuse);
+      tellOwners(JSON.stringify({ ev: "device.asked", id }));
+      resolve(choice);
+    };
+    const refuse = (): void => settle("no");
+    if (over.aborted) { resolve("no"); return; }
+    const line = JSON.stringify({ ev: "device.asking", id, origin: question.origin, code: question.code });
+    deviceQuestions.set(id, { line, settle });
+    over.addEventListener("abort", refuse, { once: true });
+    tellOwners(line);
+  });
+  const noticeLine = (kind: ComputerNoticeKind, said: string): string => JSON.stringify({ ev: "computer.notice", kind, said });
+  const notify = (kind: ComputerNoticeKind, said: string): void => {
+    if (STANDING_NOTICES.has(kind)) standing.set(kind, said);
+    tellOwners(noticeLine(kind, said));
+  };
+
+  const serveDevices = (directory: DeviceDirectory): void => {
+    forgetDevices?.();
+    devices = directory;
+    forgetDevices = directory.subscribe({
+      changed: () => { for (const c of clients) tell(c, { line: devicesEvent(c), hereOnly: false }); },
+      added: ({ id, name, via }) => { for (const c of clients) if (c.grant?.id !== id) tell(c, { line: JSON.stringify({ ev: "device.added", name, via, title: NEW_DEVICE_TITLE, said: newDeviceSaid({ name, via }) }), hereOnly: false }); },
+    });
+    pushModels();
+  };
+
+  const run = (text: string, send: (text: string) => void, from?: Client): void => {
+    const req = requestIdOf(text);
+    const reply = req === undefined ? send : (line: string): void => send(withRequestId(line, req));
+    const told = (error: unknown): void => {
+      if (!(error instanceof NotSaved)) {
+        reply(JSON.stringify({ ev: "error", msg: `Something went wrong (reference ${logFailure(error)}).` }));
+        return;
+      }
+      reply(JSON.stringify({ ev: "error", msg: !from || isAtThisComputer(from) ? `${error.message} (${error.path})` : error.message }));
+    };
+    try { carryOut(text, reply, from, told)?.catch(told); } catch (error) { told(error); }
+  };
+
+  const carryOut = (text: string, reply: (text: string) => void, from: Client | undefined, told: (error: unknown) => void): Promise<unknown> | undefined => {
     const parsed = parseCommand(text);
     if (!parsed.ok) { reply(JSON.stringify({ ev: "error", msg: `bad command: ${parsed.error}` })); return; }
-    // What a window says of itself, kept while it is attached: nothing else decides who can be asked.
     const word = parsed.value.cmd === "window" ? parsed.value.questions : parsed.value.cmd === "prompt" ? parsed.value.questions : undefined;
     if (from && word !== undefined && clients.has(from)) { if (word) answering.add(from); else answering.delete(from); }
     if (parsed.value.cmd === "window") return;
+    if (from?.grant && !originBook.allows([from.grant.id])) return;
+    if (from && !isAtThisComputer(from) && createsLastingAccess(parsed.value)) { reply(JSON.stringify({ ev: "error", msg: KEPT_HERE_SAID })); return; }
+    if (parsed.value.cmd === "devices" || parsed.value.cmd === "devices.remove") { void answerDevices(parsed.value, reply, from).catch(told); return; }
+    if (parsed.value.cmd === "engine.stop") { answerStop(parsed.value, reply, from); return; }
+    if (parsed.value.cmd === "device.answer") {
+      const waiting = deviceQuestions.get(parsed.value.id);
+      if (!waiting) { reply(JSON.stringify({ ev: "error", msg: "This question is no longer open." })); return; }
+      waiting.settle(parsed.value.choice);
+      return;
+    }
+    if (parsed.value.cmd === "remote.link") {
+      const port = hubOptions.linkPort;
+      if (!port) { reply(JSON.stringify({ ev: "error", msg: "This engine makes no links." })); return; }
+      void port.pair(parsed.value.label).then((made) => reply(JSON.stringify({ ev: "remote.link", ...made }))).catch(told);
+      return;
+    }
     const lane = laneFor(parsed.value.kind ?? primary);
-    // Opening another conversation while one is being answered does not stop it: it goes on in the background, and opening it again brings it back.
     if (parsed.value.cmd === "load") {
       const id = parsed.value.id;
       const there = [...asideSlots].find((s) => s.lane === lane && s.id === id);
@@ -916,21 +1032,20 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
       if (lane.running && !putAside(lane)) return;
     }
     if (parsed.value.cmd === "new" && lane.running && !putAside(lane)) return;
-    // A new conversation makes its own engine: one is not made first just to be replaced.
     const now = parsed.value.cmd === "new" && !lane.created ? undefined : connect(lane);
     if (parsed.value.cmd === "sessions") {
       const archived = parsed.value.archived === true;
       say(lane, { ev: "sessions", items: listSessions(lane, archived) });
-      void refreshRemote().then((changed) => { if (changed) say(lane, { ev: "sessions", items: listSessions(lane, archived) }); announceImportable(); });
-      return;
+      return refreshRemote().then((changed) => { if (changed) tellSessions(lane, archived); announceImportable(); });
     }
-    if (parsed.value.cmd === "import") { if (!signedIn()) { say(lane, { ev: "error", msg: "Sign in to bring conversations from the cloud." }); return; } void importHosted(parsed.value.ids); return; }
-    if (parsed.value.cmd === "move" || parsed.value.cmd === "copy") { void transfer(lane, parsed.value); return; }
-    if (parsed.value.cmd === "schedules" || parsed.value.cmd === "schedule.add" || parsed.value.cmd === "schedule.update" || parsed.value.cmd === "schedule.remove" || parsed.value.cmd === "schedule.run" || parsed.value.cmd === "schedule.runs") { schedule(lane, parsed.value); return; }
+    if (parsed.value.cmd === "import") { if (!signedIn()) { say(lane, { ev: "error", msg: "Sign in to bring conversations from the cloud." }); return; } return importHosted(parsed.value.ids); }
+    if (parsed.value.cmd === "move" || parsed.value.cmd === "copy") return transfer(lane, parsed.value);
+    if (isScheduleCommand(parsed.value)) return schedule(lane, parsed.value, from?.grant ? [from.grant.id] : [], runAskerOf(reply, !from || isAtThisComputer(from)));
     const page = pageCommand(parsed.value, { env: io.env, config: configPath(io.env, options.config), memory: () => memoryPathsFor(resolve(main.options.cwd ?? process.cwd()), configPath(io.env, options.config)), shelf, inCloud: () => runsInCloud(main.options, io.env), plugins: () => ({ ev: "plugins", items: pluginItems() }), today: () => new Date().toISOString().slice(0, 10), fetch: io.fetch });
     if (page) {
       const answer = (a: { say: EngineEvent[]; reply: EngineEvent[] }): void => { for (const e of a.say) say(lane, e); for (const e of a.reply) reply(JSON.stringify(encoder.stamp(e))); };
-      if ("then" in page) void page.then(answer); else answer(page);
+      if ("then" in page) return page.then(answer);
+      answer(page);
       return;
     }
     if (parsed.value.cmd === "artifacts") { say(lane, { ev: "artifacts", items: lane.artifacts.list(parsed.value.id) }); return; }
@@ -958,11 +1073,9 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
       if (main.options.sandboxed || file.value?.webProxy) { fail(ONLY_ON_A_COMPUTER); return; }
       const known = file.value?.endpoints ?? {};
       const headersFor = (key: string | undefined) => (api: EndpointRecord["api"]): Record<string, string> => authHeaders(api, key);
-      /** What the server speaks: the one asked for, or, for `auto`, the one it answers in. */
       const lookup = async (baseUrl: string, api: "auto" | EndpointRecord["api"], key: string | undefined): Promise<{ api: EndpointRecord["api"]; items: { id: string; window?: number }[] } | { error: string }> => {
         if (api === "auto") {
           const found = await detectApi(io.fetch, baseUrl, headersFor(key), API_STYLES);
-          // The style is known now: asked once more in it, which also fills in the sizes the list itself does not say.
           return "error" in found ? found : lookup(baseUrl, found.api, key);
         }
         const got = await askModels(io.fetch, { baseUrl, api, headers: authHeaders(api, key), machine: () => readMachine(realProbe(io.system), localDir(io.env)) });
@@ -972,8 +1085,7 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
         const saved = "id" in cmd ? known[cmd.id] : undefined;
         if ("id" in cmd && !saved) { fail("That endpoint is not there."); return; }
         const asked = saved ? { baseUrl: saved.baseUrl, api: saved.api, key: saved.key } : { baseUrl: (cmd as { baseUrl: string }).baseUrl, api: (cmd as { api: "auto" | EndpointRecord["api"] }).api, key: (cmd as { key?: string }).key };
-        void lookup(asked.baseUrl, asked.api, asked.key).then((got) => say(lane, "error" in got ? { ev: "error", msg: got.error } : { ev: "endpoint.models", api: got.api, items: got.items }));
-        return;
+        return lookup(asked.baseUrl, asked.api, asked.key).then((got) => say(lane, "error" in got ? { ev: "error", msg: got.error } : { ev: "endpoint.models", api: got.api, items: got.items }));
       }
       if (cmd.cmd === "endpoint.remove") {
         if (!known[cmd.id]) { fail("That endpoint is not there."); return; }
@@ -991,10 +1103,8 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
         tellEndpoints();
         pushModels();
       };
-      // The style is saved as the concrete one it was found to be, never as `auto`.
       if (cmd.api !== "auto") { keep(cmd.api); return; }
-      void detectApi(io.fetch, cmd.baseUrl, headersFor(key), API_STYLES).then((got) => { if ("error" in got) fail(got.error); else keep(got.api); });
-      return;
+      return detectApi(io.fetch, cmd.baseUrl, headersFor(key), API_STYLES).then((got) => { if ("error" in got) fail(got.error); else keep(got.api); });
     }
     if (parsed.value.cmd === "provider.save" || parsed.value.cmd === "provider.remove" || parsed.value.cmd === "provider.models" || parsed.value.cmd === "provider.use") {
       const cmd = parsed.value;
@@ -1015,16 +1125,14 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
           tellProviders();
           return true;
         };
-        // A new key is tried on the provider's own list of models first: a key it refuses is never kept.
         const where = next.saved && cmd.cmd === "provider.save" && cmd.key !== undefined && !entry.adc ? baseOf(entry, next.saved) : undefined;
         if (!where || !("base" in where) || !next.saved) { commit(); return; }
         const tried = next.saved;
         const headers = { ...(entry.keyHeader ? {} : authHeaders(entry.api, tried.key)), ...headersOf(entry, tried) };
-        void listModels(entry, where.base, headers, io.fetch).then((got) => {
+        return listModels(entry, where.base, headers, io.fetch).then((got) => {
           if ("error" in got && got.kind === "refused") { fail(got.error); return; }
           if (commit() && "error" in got && got.kind === "failed") say(lane, { ev: "notice", msg: `${got.error} The key is saved, but it was not checked.` });
         });
-        return;
       }
       const saved = before ?? {};
       const where = baseOf(entry, saved);
@@ -1033,10 +1141,9 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
       const headers = { ...(entry.keyHeader ? {} : authHeaders(entry.api, saved.key)), ...headersOf(entry, saved) };
       if (cmd.cmd === "provider.models") {
         if (entry.adc) { fail(`${entry.name} has no list of models here: give the name of the model.`); return; }
-        void listModels(entry, where.base, headers, io.fetch).then((got) => say(lane, "error" in got ? { ev: "error", msg: got.error } : { ev: "provider.models", id: entry.id, models: got.models.map((m) => m.id), ...(got.skipped.length ? { skipped: got.skipped } : {}) }));
-        return;
+        return listModels(entry, where.base, headers, io.fetch).then((got) => say(lane, "error" in got ? { ev: "error", msg: got.error } : { ev: "provider.models", id: entry.id, models: got.models.map((m) => m.id), ...(got.skipped.length ? { skipped: got.skipped } : {}) }));
       }
-      const use = (route?: ListedRoute): void => {
+      const use = (route?: ListedRoute): Promise<void> | undefined => {
         let credential: string | undefined;
         if (entry.adc) {
           const found = findCredentialFile(entry.adc, io.env);
@@ -1052,40 +1159,36 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
         const written = saveModel(path, name, { provider: entry.id, model: cmd.model, ...(route ? { route } : {}), ...(session ? { session } : {}), ...(credential ? { credential } : {}), window: 128_000, display: { name: cmd.model, brand: entry.name } });
         if (!written.ok) { fail(written.error); return; }
         pushModels();
-        switchModel(lane, name);
+        return switchModel(lane, name);
       };
-      if (!entry.routes) { use(); return; }
-      void listModels(entry, where.base, headers, io.fetch).then((got) => {
+      if (!entry.routes) return use();
+      return listModels(entry, where.base, headers, io.fetch).then((got) => {
         if ("error" in got) { fail(got.error); return; }
         const listed = got.models.find((m) => m.id === cmd.model);
-        if (listed) { use(listed.route); return; }
+        if (listed) return use(listed.route);
         const left = got.skipped.find((m) => m.id === cmd.model);
         fail(left ? `${cmd.model}: ${left.reason}.` : `${entry.name} does not list ${cmd.model}.`);
+        return;
       });
-      return;
     }
     if (parsed.value.cmd === "drafts") { reply(JSON.stringify(encoder.stamp({ ev: "drafts", items: drafts.list() }))); return; }
     if (parsed.value.cmd === "draft") {
       drafts.set(parsed.value.key, parsed.value.text);
-      // Told to every window at once, but not kept in what a late window is replayed: it asks with `drafts`.
-      const line = JSON.stringify(encoder.stamp({ ev: "drafts", items: drafts.list() }));
-      for (const c of clients) c.send(lineFor(c, line));
+      orSaid(lane, () => broadcast({ line: JSON.stringify(encoder.stamp({ ev: "drafts", items: drafts.list() })), hereOnly: false }));
       return;
     }
-    if (parsed.value.cmd === "tools") { tellTools(lane); return; }
-    if (parsed.value.cmd === "computer.state") { void tellComputer(lane); return; }
+    if (parsed.value.cmd === "tools") { listAllTools(lane); return; }
+    if (parsed.value.cmd === "computer.state") return tellComputer(lane);
     if (parsed.value.cmd === "computer.permission" || parsed.value.cmd === "computer.on") {
       const cmd = parsed.value;
-      if (!computerPort) { void tellComputer(lane); return; }
-      void (cmd.cmd === "computer.on" ? computerPort.turn(cmd.on) : computerPort.request(cmd.id)).catch(() => { say(lane, { ev: "error", msg: "The screen helper did not answer." }); }).finally(() => tellComputer());
-      return;
+      if (!computerPort) return tellComputer(lane);
+      return (cmd.cmd === "computer.on" ? computerPort.turn(cmd.on) : computerPort.request(cmd.id)).catch((error: unknown) => { logFailure(error); say(lane, { ev: "error", msg: "The screen helper did not answer." }); }).finally(() => tellComputer());
     }
     if (parsed.value.cmd === "computer.takeover" || parsed.value.cmd === "computer.giveback") {
       const who = parsed.value.cmd === "computer.takeover" ? "person" : "agent";
       const port = computerPort;
-      if (!port?.control) { say(lane, { ev: "error", msg: "Computer use cannot be taken over from here." }); void tellComputer(lane); return; }
-      void port.state().then(async (state) => { if (!state.on) say(lane, { ev: "error", msg: "Computer use is off." }); else await port.control!(who); }).catch(() => { say(lane, { ev: "error", msg: "The screen helper did not answer." }); }).finally(() => tellComputer());
-      return;
+      if (!port?.control) { say(lane, { ev: "error", msg: "Computer use cannot be taken over from here." }); return tellComputer(lane); }
+      return port.state().then(async (state) => { if (!state.on) say(lane, { ev: "error", msg: "Computer use is off." }); else await port.control!(who); }).catch((error: unknown) => { logFailure(error); say(lane, { ev: "error", msg: "The screen helper did not answer." }); }).finally(() => tellComputer());
     }
     if (parsed.value.cmd === "tool.setup") {
       const start = toolSetups.get(parsed.value.id);
@@ -1102,7 +1205,7 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
       const rows = row ? [row] : (listSets(items).find((x) => x.id === name)?.tools ?? []).flatMap((n) => rowOf(n) ?? []).filter((r, i, all) => all.indexOf(r) === i);
       if (!rows.length) { say(lane, { ev: "error", msg: "That tool is not one of the agent's." }); return; }
       for (const r of rows) switchRow(pluginState, r, enabled);
-      tellTools(lane);
+      listAllTools(lane);
       return;
     }
     if (parsed.value.cmd === "terminal.use") {
@@ -1110,12 +1213,12 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
       const wanted = listBackends(terminalState, terminalConfig()).find((b) => b.id === id);
       if (!wanted?.ready) { say(lane, { ev: "error", msg: wanted?.hint ?? "That place is not available." }); return; }
       terminalState.set(wanted.id);
-      tellTools(lane);
+      listAllTools(lane);
       return;
     }
     if (parsed.value.cmd === "sandbox.use") {
       sandboxState.set({ ...(parsed.value.on !== undefined ? { on: parsed.value.on } : {}), ...(parsed.value.network !== undefined ? { network: parsed.value.network } : {}) });
-      tellTools(lane);
+      listAllTools(lane);
       return;
     }
     if (parsed.value.cmd === "plugin.toggle") {
@@ -1127,37 +1230,43 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
     }
     if (parsed.value.cmd === "receive") { receive(lane, parsed.value); return; }
     if (parsed.value.cmd === "new" || parsed.value.cmd === "rename" || parsed.value.cmd === "remove" || parsed.value.cmd === "pin" || parsed.value.cmd === "archive" || parsed.value.cmd === "mark") { manage(lane, parsed.value); return; }
-    if (parsed.value.cmd === "fork") { void fork(lane, parsed.value.id); return; }
+    if (parsed.value.cmd === "fork") return fork(lane, parsed.value.id);
     if (parsed.value.cmd === "search") { search(lane, parsed.value.query, parsed.value.limit ?? 10, parsed.value.includeArchived === true); return; }
-    if (parsed.value.cmd === "load") { const id = parsed.value.id; if (lane.meta.read().unread.includes(id)) lane.meta.update((m) => { m.unread = m.unread.filter((x) => x !== id); }); }
+    if (parsed.value.cmd === "load") { const id = parsed.value.id; orSaid(lane, () => { if (lane.meta.read().unread.includes(id)) lane.meta.mark((m) => { m.unread = m.unread.filter((x) => x !== id); }); }); }
     if (parsed.value.cmd === "load" && now?.program) { openProgramSession(lane, parsed.value.id); return; }
-    if (parsed.value.cmd === "load" && now) { const id = parsed.value.id; void adoptWatched(lane, id).then(() => { lane.created?.engine.handle({ cmd: "load", id }); }); return; }
-    if (parsed.value.cmd === "model" && now && lane.engineModels && !lane.engineModels.has(parsed.value.id)) { switchModel(lane, parsed.value.id); return; }
-    if (now) now.engine.handle(parsed.value);
+    if (parsed.value.cmd === "load" && now) { const id = parsed.value.id; return adoptWatched(lane, id).then(() => { lane.created?.engine.handle({ cmd: "load", id }); }); }
+    if (parsed.value.cmd === "model" && now && lane.engineModels && !lane.engineModels.has(parsed.value.id)) return switchModel(lane, parsed.value.id);
+    if (now) now.engine.handle(parsed.value, from?.grant?.id);
     else if (parsed.value.cmd === "prompt") { say(lane, { ev: "error", msg: noModel(lane) }); say(lane, { ev: "done", stop: "error" }); }
   };
 
   const hub: Hub = {
-    attach(client, since) {
-      if (since > 0) {
-        for (const h of history) if (h.seq > since) client.send(lineFor(client, h.line));
+    serveDevices,
+    notify,
+    noticeOver(kind) { standing.delete(kind); },
+    askAboutDevice,
+    serveLink(port) { hubOptions.linkPort = port; },
+    programTools,
+    attach(client, since, knownInstance) {
+      client.send(JSON.stringify({ ev: "engine", instance }));
+      const missedFrom = knownInstance === undefined || knownInstance === instance ? since : 0;
+      if (missedFrom > 0) {
+        for (const h of history) if (h.seq > missedFrom) tell(client, h);
       } else {
-        // A window that knows nothing is given the current conversation of each kind, not the older ones the ring still holds.
         const from = new Map<SessionKind, number>();
         history.forEach((h, i) => { if (h.starts) from.set(h.kind, i); });
-        // What each kind can do was said once, early: the latest word on it is given first, wherever it was said.
         const abilities = new Map<SessionKind, number>();
         history.forEach((h, i) => { if (h.caps) abilities.set(h.kind, i); });
-        for (const [kind, i] of abilities) if (i < (from.get(kind) ?? 0)) client.send(lineFor(client, history[i]!.line));
-        history.forEach((h, i) => { if (i >= (from.get(h.kind) ?? 0)) client.send(lineFor(client, h.line)); });
+        for (const [kind, i] of abilities) if (i < (from.get(kind) ?? 0)) tell(client, history[i]!);
+        history.forEach((h, i) => { if (i >= (from.get(h.kind) ?? 0)) tell(client, h); });
       }
-      // The end of what was missed, also when there was nothing: a page knows from it that it is up to date.
       if (asideSlots.size) client.send(backgroundLine());
       client.send(JSON.stringify({ ev: "synced", windows: true, version: VERSION, running: [...lanes].filter(([, l]) => l.running).map(([k]) => k) }));
       clients.add(client);
+      if (isAtThisComputer(client)) { for (const [kind, said] of standing) client.send(noticeLine(kind, said)); for (const { line } of deviceQuestions.values()) client.send(line); }
       if (client.questions) answering.add(client);
       return {
-        command: (text) => run(text, (line) => { client.send(line); }, client),
+        command: (text) => run(text, (line) => { client.send(lineFor(client, line)); }, client),
         detach: () => { clients.delete(client); answering.delete(client); },
       };
     },
@@ -1168,7 +1277,6 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
     refreshModels,
     cancel() { for (const lane of lanes.values()) lane.created?.engine.handle({ cmd: "cancel" }); for (const slot of asideSlots) slot.created?.engine.handle({ cmd: "cancel" }); },
     restart() {
-      // A new model or a new setting reaches every conversation that is open, whatever its kind.
       let result: { ok: true } | { ok: false; error: string } = { ok: true };
       for (const lane of lanes.values()) { if (lane !== main && !lane.created) continue; const again = restartLane(lane); if (lane === main) result = again; }
       return result;
@@ -1178,14 +1286,15 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
       return { model: now?.modelName ?? null, cwd: now?.cwd ?? resolve(options.cwd ?? process.cwd()), session: now?.engine.sessionId ?? null };
     },
     async stop() {
-      // The model server of this computer belongs to this hub: it ends with it.
-      await local.stop();
-      await closeLocalVisions();
       clearInterval(watching);
-      clearInterval(jobTimer);
+      await runner.close();
+      await local.stop();
+      await servers?.stop();
       for (const slot of asideSlots) { await slot.created?.engine.idle(); slot.created?.engine.close(); }
       asideSlots.clear();
       for (const lane of lanes.values()) { await lane.created?.engine.idle(); lane.created?.engine.close(); lane.conversations.close(); }
+      scheduleWatch.release();
+      forgetDevices?.();
     },
   };
   return hub;

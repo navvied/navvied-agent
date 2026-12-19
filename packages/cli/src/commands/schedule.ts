@@ -1,9 +1,11 @@
 import { resolve } from "node:path";
+import { DeviceStore } from "../devices.ts";
+import type { Command, EngineEvent } from "@navvied/protocol";
 import type { Options } from "../args.ts";
-import { scheduledDir, schedulesPath } from "../config.ts";
+import { askEngine } from "../ask-engine.ts";
+import { devicesPath, schedulesPath } from "../config.ts";
 import { parseCron } from "../cron.ts";
 import type { IO } from "../io.ts";
-import { runJob, startDue } from "../schedule-run.ts";
 import { ScheduleStore } from "../schedules.ts";
 import { EXIT } from "./run.ts";
 
@@ -13,14 +15,19 @@ const USAGE = `usage:
   navvied schedule list
   navvied schedule remove <id>
   navvied schedule run <id>      run one now
-  navvied schedule run-due       run what is due, once, and exit (for the system's own timer: cron, launchd, systemd)
-Tasks run while navvied is open, or when run-due is called. A task that was due while nothing ran starts once, at the next chance.`;
+  navvied schedule run-due       start navvied's engine if needed and what is due (for the system's own timer: cron, launchd, systemd)
+Tasks run in navvied's engine. A task that was due while it was not running starts once, at the next chance.`;
+
+type Answer = Extract<EngineEvent, { ev: "schedule.answer" }>;
+const whyOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+type Ended = Extract<EngineEvent, { ev: "schedule.ended" }>;
 
 export async function scheduleCommand(rest: string | undefined, options: Options, io: IO): Promise<number> {
-  const store = new ScheduleStore(schedulesPath(io.env));
+  const store = new ScheduleStore(schedulesPath(io.env), new DeviceStore(devicesPath(io.env)).originBook);
   const words = (rest ?? "").trim().split(/\s+/).filter(Boolean);
   const sub = words.shift();
   const say = (text: string): void => { io.stdout.write(`${text}\n`); };
+  const failed = (why: string): number => { io.stderr.write(`error: ${why}\n`); return EXIT.failed; };
 
   if (sub === "list" || sub === undefined) {
     const jobs = store.list();
@@ -40,21 +47,39 @@ export async function scheduleCommand(rest: string | undefined, options: Options
   }
   if (sub === "remove") {
     const id = words[0] ?? "";
-    if (!store.remove(id)) { io.stderr.write(`error: there is no task "${id}"\n`); return EXIT.failed; }
+    if (!store.remove(id)) return failed(`there is no task "${id}"`);
     say(`Removed ${id}.`);
     return EXIT.ok;
   }
+  const ended: Ended[] = [];
+  const askToRun = (command: Command): Promise<Answer> => {
+    let answer: Answer | undefined;
+    return askEngine(io.env, command, (e) => {
+      if (e.ev === "schedule.answer") answer = e;
+      if (e.ev === "schedule.ended") ended.push(e);
+      return answer && ended.length >= (answer.started?.length ?? 0) ? answer : undefined;
+    });
+  };
+  const notKept = ({ notKept: lost }: Ended): void => { if (lost) failed(`${lost.reason} (${lost.path})`); };
+  const went = (run: Ended): boolean => run.code === 0 && !run.notKept;
   if (sub === "run") {
-    const job = store.list().find((j) => j.id === words[0]);
-    if (!job) { io.stderr.write(`error: there is no task "${words[0] ?? ""}"\n`); return EXIT.failed; }
-    const f = await runJob(job, io.env, scheduledDir(io.env));
-    say(f.text); say(`(kept in ${f.file})`);
-    return f.code === 0 ? EXIT.ok : EXIT.failed;
+    const id = words[0] ?? "";
+    if (!store.list().some((j) => j.id === id)) return failed(`there is no task "${id}"`);
+    try {
+      const answer = await askToRun({ cmd: "schedule.run", id });
+      if (!answer.ok) return failed(answer.msg ?? "the task was not started");
+      for (const run of ended) { say(run.text); notKept(run); if (run.file) say(`(kept in ${run.file})`); }
+      return ended.every(went) ? EXIT.ok : EXIT.failed;
+    } catch (error) { return failed(whyOf(error)); }
   }
   if (sub === "run-due") {
-    const done = await startDue(store, io.env, scheduledDir(io.env), (f) => say(`${f.job.id}: ${f.code === 0 ? "done" : `failed (exit ${f.code})`}, kept in ${f.file}`));
-    if (!done.length) say("Nothing is due.");
-    return done.every((f) => f.code === 0) ? EXIT.ok : EXIT.failed;
+    try {
+      const answer = await askToRun({ cmd: "schedule.due" });
+      for (const run of ended) { say(`${run.id}: ${run.code === 0 ? "done" : `failed (exit ${run.code})`}${run.file ? `, kept in ${run.file}` : ""}`); notKept(run); }
+      if (!answer.ok) return failed(answer.msg ?? "what is due could not be started");
+      if (!ended.length) say("Nothing is due.");
+      return ended.every(went) ? EXIT.ok : EXIT.failed;
+    } catch (error) { return failed(whyOf(error)); }
   }
   io.stderr.write(`error: unknown schedule command "${sub}"\n${USAGE}\n`);
   return EXIT.usage;

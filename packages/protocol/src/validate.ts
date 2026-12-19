@@ -82,6 +82,8 @@ function files(v: unknown): Result<FileInput[]> {
   return ok(out);
 }
 
+export const MOST_STOP_WAIT_S = 3600;
+
 export function validateCommand(raw: unknown): Result<Command> {
   const one = validateOne(raw);
   if (!one.ok || !isObj(raw) || raw.kind === undefined) return one;
@@ -283,6 +285,21 @@ function validateOne(raw: unknown): Result<Command> {
     case "tool.setup.cancel":
       if (typeof raw.id !== "string" || !/^[a-z][a-z0-9-]{0,40}$/.test(raw.id)) return fail(`${raw.cmd} needs the id of a tool`);
       return ok({ cmd: raw.cmd, id: raw.id });
+    case "engine.stop":
+      if (raw.whenIdle !== undefined && raw.whenIdle !== true) return fail("engine.stop.whenIdle must be true when it is given");
+      if (raw.waitSeconds !== undefined && !(Number.isInteger(raw.waitSeconds) && (raw.waitSeconds as number) >= 0 && (raw.waitSeconds as number) <= MOST_STOP_WAIT_S)) return fail(`engine.stop.waitSeconds must be a whole number from 0 to ${MOST_STOP_WAIT_S}`);
+      return ok({ cmd: "engine.stop", ...(raw.whenIdle ? { whenIdle: true as const } : {}), ...(raw.waitSeconds !== undefined ? { waitSeconds: raw.waitSeconds as number } : {}) });
+    case "devices": return ok({ cmd: "devices" });
+    case "devices.remove":
+      if (typeof raw.id !== "string" || !/^[A-Za-z0-9_:-]{1,200}$/.test(raw.id)) return fail("devices.remove needs the id of a device");
+      return ok({ cmd: "devices.remove", id: raw.id });
+    case "device.answer":
+      if (typeof raw.id !== "string" || !/^[A-Za-z0-9_:-]{1,200}$/.test(raw.id)) return fail("devices.remove needs the id of a device");
+      if (raw.choice !== "once" && raw.choice !== "always" && raw.choice !== "no") return fail("device.answer.choice must be once, always or no");
+      return ok({ cmd: "device.answer", id: raw.id, choice: raw.choice });
+    case "remote.link":
+      if (raw.label !== undefined && (typeof raw.label !== "string" || raw.label.length < 1 || raw.label.length > 80)) return fail("remote.link.label must be 1 to 80 characters");
+      return ok({ cmd: "remote.link", ...(typeof raw.label === "string" ? { label: raw.label } : {}) });
     case "tool.toggle":
       if (typeof raw.name !== "string" || !/^[A-Za-z][A-Za-z0-9_-]{0,40}$/.test(raw.name)) return fail("tool.toggle needs the name of a tool");
       if (typeof raw.enabled !== "boolean") return fail("tool.toggle.enabled must be true or false");
@@ -319,9 +336,20 @@ function validateOne(raw: unknown): Result<Command> {
     case "a2a.peer.remove": case "a2a.token.add": case "a2a.token.revoke":
       if (!isAgentName(raw.name)) return fail(`${raw.cmd}.name must be letters, digits, dots, dashes or underscores (at most 32)`);
       return ok({ cmd: raw.cmd, name: raw.name } as Command);
+    case "look.set": {
+      if (raw.theme === undefined && raw.accent === undefined) return fail("look.set needs a theme or an accent");
+      if (raw.theme !== undefined && typeof raw.theme !== "string") return fail("look.set.theme must be a string");
+      if (raw.accent !== undefined && typeof raw.accent !== "string") return fail("look.set.accent must be a string");
+      return ok({ cmd: "look.set", ...(raw.theme !== undefined ? { theme: raw.theme } : {}), ...(raw.accent !== undefined ? { accent: raw.accent } : {}) } as Command);
+    }
     case "memory.list":
       if (raw.scope !== undefined && raw.scope !== "project" && raw.scope !== "user") return fail("memory.list.scope must be project or user");
       return ok({ cmd: "memory.list", ...(raw.scope ? { scope: raw.scope } : {}) });
+    case "memory.add": {
+      if (raw.scope !== "project" && raw.scope !== "user") return fail("memory.add.scope must be project or user");
+      if (typeof raw.text !== "string" || !raw.text.trim() || raw.text.length > 2000) return fail("memory.add.text must be the note, in at most 2000 characters");
+      return ok({ cmd: "memory.add", scope: raw.scope, text: raw.text });
+    }
     case "memory.edit": case "memory.forget": {
       if (!isId(raw.id)) return fail(`${raw.cmd} needs the id of a note`);
       if (raw.scope !== "project" && raw.scope !== "user") return fail(`${raw.cmd}.scope must be project or user`);
@@ -379,7 +407,8 @@ function validateOne(raw: unknown): Result<Command> {
       if (!add && raw.enabled !== undefined) { if (typeof raw.enabled !== "boolean") return fail("enabled must be true or false"); out.enabled = raw.enabled; }
       return ok(out as unknown as Command);
     }
-    case "schedule.remove": case "schedule.run":
+    case "schedule.due": return ok({ cmd: "schedule.due" });
+    case "schedule.remove": case "schedule.run": case "schedule.cancel":
       if (!isId(raw.id)) return fail(`${raw.cmd} needs an id`);
       return ok({ cmd: raw.cmd, id: raw.id } as Command);
     case "computer.state": return ok({ cmd: "computer.state" });

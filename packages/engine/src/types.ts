@@ -26,6 +26,7 @@ export interface Message {
   content?: string | Part[];
   toolCalls?: ToolCall[];
   toolCallId?: string;
+  origins?: string[];
 }
 
 export type JsonSchema = Record<string, unknown>;
@@ -60,14 +61,12 @@ export interface ScheduleBackend {
   /** False in a place that may only look (a job that is running). */
   canChange: boolean;
   list(): Promise<ScheduleJob[] | string>;
-  create(input: ScheduleInput): Promise<ScheduleJob | string>;
-  update(id: string, change: Partial<ScheduleInput>): Promise<ScheduleJob | string>;
-  setEnabled(id: string, enabled: boolean): Promise<ScheduleJob | string>;
+  create(input: ScheduleInput, origins?: readonly string[]): Promise<ScheduleJob | string>;
+  update(id: string, change: Partial<ScheduleInput>, origins?: readonly string[]): Promise<ScheduleJob | string>;
+  setEnabled(id: string, enabled: boolean, origins?: readonly string[]): Promise<ScheduleJob | string>;
   remove(id: string): Promise<true | string>;
   runs(id: string): Promise<ScheduleRun[] | string>;
-  /** Starts the job now, unattended in its stored mode; the result is recorded as a run. */
-  run(id: string): Promise<true | string>;
-  /** Stops the run of the job that is going now. */
+  run(id: string, origins?: readonly string[]): Promise<true | string>;
   cancel(id: string): Promise<true | string>;
 }
 export interface ToolSpec { name: string; description: string; parameters: JsonSchema }
@@ -225,7 +224,7 @@ export interface ToolContext {
   webProxy?: WebProxy;
   /** Where the Schedule tool keeps jobs. */
   schedule?: ScheduleBackend;
-  /** What can hear, speak, draw or look at media in this conversation. */
+  origins?: readonly string[];
   media?: Media;
   /** The skills in effect now. */
   skills?: () => SkillInfo[];

@@ -1,10 +1,11 @@
+import { NotSaved } from "@navvied/engine";
 import { closeSync, openSync, readSync } from "node:fs";
 import type { Command, EngineEvent, LocalFile } from "@navvied/protocol";
 import type { ModelEntry } from "./config.ts";
 import { planRun } from "./fit.ts";
 import { readShape, readTemplate, templateTakesTools } from "./gguf.ts";
-import { serverNote } from "./local-entry.ts";
-import { reapOrphan, startServer, type RunningServer } from "./llama-server.ts";
+import type { RunningServer } from "./llama-server.ts";
+import type { StartModelServer } from "./model-servers.ts";
 import { localDir } from "./config.ts";
 import type { IO } from "./io.ts";
 import { readMachine, realProbe, type Machine, type Probe } from "./machine.ts";
@@ -17,6 +18,7 @@ import { installRuntime, removeRuntime, runtimeState, type Backend, type Runtime
 
 export interface LocalDeps {
   io: IO;
+  startServer?: StartModelServer | undefined;
   /** Whether this session is Navvied Cloud: nothing here is done there, and nothing of the hardware is said. */
   inCloud(): boolean;
   /** The token saved for the model hub, when there is one. */
@@ -25,11 +27,12 @@ export interface LocalDeps {
   probe?(): Probe;
   /** Tells every window. */
   tell(e: EngineEvent): void;
-  /** The model of the configuration that this computer's own server makes when it runs (it is in the list only while it runs); every window is told the list at once. */
+  refused(error: NotSaved): void;
   models: { add(name: string, entry: ModelEntry): void; refresh(): void };
 }
 
 const REFUSED = ONLY_ON_A_COMPUTER;
+export const ONLY_THE_ENGINE = "Models on this computer are run by navvied's engine, and this window is not connected to it.";
 
 /** What the commands that are about running models on this computer do: the machine, the search, the runtime. */
 export function localModels(d: LocalDeps): { command(cmd: Command): boolean; stop(): Promise<void>; running(): string | undefined } {
@@ -85,6 +88,12 @@ export function localModels(d: LocalDeps): { command(cmd: Command): boolean; sto
   };
   const tools = (repo: string, file: string): boolean | undefined => { const at = pathOf(dir(), repo, file); return at ? toolsOf(at) : undefined; };
   const tellInstalled = (): void => {
+    try { listInstalled(); } catch (error) {
+      if (!(error instanceof NotSaved)) throw error;
+      d.refused(error);
+    }
+  };
+  const listInstalled = (): void => {
     const done = installedModels(dir()).map((m) => ({ repo: m.repo, file: m.file, quant: m.quant, sizeMb: Math.ceil(m.sizeBytes / 1048576), ...(tools(m.repo, m.file) !== undefined ? { tools: tools(m.repo, m.file)! } : {}), state: (running?.repo === m.repo && running.file === m.file ? "running" : "done") as "done" | "running" }));
     const going = [...pulls.values()].flatMap((p) => (p.state.state === "done" || p.state.state === "idle" || done.some((x) => x.repo === p.repo && x.file === p.file) ? [] : [{ repo: p.repo, file: p.file, quant: "", sizeMb: "total" in p.state ? Math.ceil(p.state.total / 1048576) : 0, state: p.state.state, ...("bytes" in p.state ? { bytes: p.state.bytes, total: p.state.total } : {}), ...("error" in p.state ? { error: p.state.error } : {}) }]));
     d.tell({ ev: "local.installed", items: [...done, ...going] });
@@ -158,7 +167,7 @@ export function localModels(d: LocalDeps): { command(cmd: Command): boolean; sto
     tellInstalled();
   };
 
-  const run = async (repo: string, file: string, asked?: number): Promise<void> => {
+  const run = async (start: StartModelServer, repo: string, file: string, asked?: number): Promise<void> => {
     if (starting) return;
     starting = true;
     const fail = (error: string): void => { tellServer({ state: "failed", repo, file, error }); };
@@ -177,7 +186,7 @@ export function localModels(d: LocalDeps): { command(cmd: Command): boolean; sto
       await stopServer();
       tellServer({ state: "starting", repo, file, window: plan.window, layers: plan.layers });
       const stem = file.split("/").pop()!.replace(/-\d{5}-of-\d{5}\.gguf$/i, "").replace(/\.gguf$/i, "");
-      const server = await startServer({ binary: rt.binary, model: path, window: plan.window, layers: plan.layers, alias: stem, pidFile: serverNote(dir()) });
+      const server = await start("chat", { binary: rt.binary, model: path, window: plan.window, layers: plan.layers, alias: stem });
       if ("error" in server) { fail(server.error); return; }
       const name = `local-${slug(repo.replace("/", "-"))}-${slug(stem)}`;
       running = { server, repo, file, name };
@@ -192,6 +201,9 @@ export function localModels(d: LocalDeps): { command(cmd: Command): boolean; sto
         tellServer({ state: "stopped", repo, file });
         tellInstalled();
       });
+    } catch (error) {
+      if (!(error instanceof NotSaved)) throw error;
+      fail(error.message);
     } finally { starting = false; }
   };
 
@@ -213,11 +225,8 @@ export function localModels(d: LocalDeps): { command(cmd: Command): boolean; sto
     } finally { ollamaPulls.delete(model); }
   };
 
-  // A server that a program that crashed left behind is stopped (the model it made is not in the list while no server runs, so there is nothing else to take away).
-  const cleaned = reapOrphan(serverNote(dir()), (argv) => d.io.system.run(argv, { timeoutMs: 5000 })).catch(() => undefined);
-
   return {
-    async stop() { await cleaned; await stopServer(); },
+    stop: stopServer,
     running: () => running?.name,
     command(cmd) {
       switch (cmd.cmd) {
@@ -266,7 +275,8 @@ export function localModels(d: LocalDeps): { command(cmd: Command): boolean; sto
           return true;
         case "local.run":
           if (d.inCloud()) { d.tell({ ev: "error", msg: REFUSED }); return true; }
-          void cleaned.then(() => run(cmd.repo, cmd.file, cmd.window));
+          if (!d.startServer) { d.tell({ ev: "error", msg: ONLY_THE_ENGINE }); return true; }
+          void run(d.startServer, cmd.repo, cmd.file, cmd.window);
           return true;
         case "local.stop":
           if (d.inCloud()) { d.tell({ ev: "error", msg: REFUSED }); return true; }
@@ -274,7 +284,7 @@ export function localModels(d: LocalDeps): { command(cmd: Command): boolean; sto
           return true;
         case "local.models":
           if (d.inCloud()) { d.tell({ ev: "error", msg: REFUSED }); return true; }
-          tellInstalled();
+          listInstalled();
           return true;
         case "local.ollama":
           if (d.inCloud()) { d.tell({ ev: "error", msg: REFUSED }); return true; }

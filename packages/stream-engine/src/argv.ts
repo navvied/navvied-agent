@@ -10,6 +10,7 @@ export interface ArgvOptions {
   persona?: string;
   /** A command the program runs before each of its tools; it can stop the tool (see `navvied guard`). */
   guard?: string;
+  mcpConfig?: string;
 }
 
 /**
@@ -49,6 +50,7 @@ export function buildArgv(o: ArgvOptions): string[] {
     ...(o.effort ? ["--effort", o.effort] : []),
     ...(o.resume ? ["--resume", o.resume] : []),
     ...(o.persona ? ["--append-system-prompt", o.persona] : []),
+    ...(o.mcpConfig ? ["--mcp-config", o.mcpConfig] : []),
     ...(o.guard ? ["--settings", JSON.stringify({ hooks: { PreToolUse: [{ matcher: "*", hooks: [{ type: "command", command: o.guard, timeout: HOOK_SECONDS }] }] } })] : []),
   ];
 }

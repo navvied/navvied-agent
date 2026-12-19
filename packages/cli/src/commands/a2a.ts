@@ -79,7 +79,6 @@ export async function serveA2aCommand(options: Options, io: IO): Promise<number>
   }
   await new Promise<void>((resolveStop) => {
     const off = io.onInterrupt(() => { off(); resolveStop(); });
-    if (options.exitWhenStdinCloses) void (async () => { try { for await (const _ of io.stdin) { /* only the end matters */ } } catch { /* a broken pipe is an end too */ } off(); resolveStop(); })();
   });
   await server.stop();
   return EXIT.ok;

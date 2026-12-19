@@ -1,10 +1,13 @@
+import { changeIfPossible, writeAtomically } from "./state-file.ts";
 import { ChildEnv, spawn, type ChildProcess } from "./process-start.ts";
-import { closeSync, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, fstatSync, mkdirSync, mkdtempSync, openSync, readSync, readdirSync, rmSync, statSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { EngineEvent } from "@navvied/protocol";
 import { groupAlive, inTerminal, killTree, processStart, usesProcessGroups } from "./platform.ts";
 import { sweep, track } from "./orphans.ts";
+import { readRecord } from "./job-record.ts";
+import { isFlag, isNumber, isText, listOf, optional, shaped } from "./state-shape.ts";
 import { spawnPty } from "./pty.ts";
 import { releaseChild, withGuardStdio } from "./sandbox/handshake.ts";
 import { Redactor } from "./redact.ts";
@@ -42,17 +45,27 @@ interface Job extends JobView {
   safe: Redactor;
   wake: boolean;
   watch?: string; hits: number; hit?: string; partial: string;
+  origins: readonly string[]; disowned?: true;
   file?: string; fd?: number; offset: number; decoder: TextDecoder; timer?: ReturnType<typeof setInterval>;
   idle: number;
 }
 
-interface Saved { id: string; session: string; title: string; argv: string[]; pid: number; start: string; startedAt: number; file: string; wake: boolean; watch?: string; hits: number }
+interface Saved { origins?: readonly string[]; id: string; session: string; title: string; argv: string[]; pid: number; start: string; startedAt: number; file: string; wake: boolean; watch?: string; hits: number }
+
+interface JobOrigins {
+  atWork(): readonly string[];
+  allows(origins: readonly string[]): boolean;
+  hold(origins: readonly string[]): void;
+}
+
+const isJobRecord = shaped({ id: isText, session: isText, title: isText, argv: listOf(isText), pid: isNumber, start: isText, startedAt: isNumber, file: isText, wake: isFlag, watch: optional(isText), hits: isNumber });
 
 export interface JobsOptions {
   dir?: string;
   session?: string;
   env?: () => ChildEnv;
   onNews?: () => void;
+  origins?: JobOrigins;
   wake?: boolean;
   startOf?: (pid: number) => string | undefined;
 }
@@ -130,7 +143,7 @@ export class Jobs {
     const first = printed ? safe.push(printed) + safe.end() : "";
     let report = (): void => {};
     const reported = new Promise<void>((resolve) => { report = resolve; });
-    const job: Job = { gone: Promise.resolve(), reported, report, id, title, interactive, status: "running", code: null, startedAt: this.now(), proc: { pid: undefined, quit() {}, kill() {} }, output: first, dropped: 0, read: shown ? first.length : 0, ended: false, told: false, safe, wake: notify !== "off", ...(notify && notify !== "off" ? { watch: notify.toLowerCase() } : {}), hits: 0, partial: "", offset: 0, decoder: new TextDecoder(), idle: 0 };
+    const job: Job = { gone: Promise.resolve(), reported, report, id, title, interactive, status: "running", code: null, startedAt: this.now(), proc: { pid: undefined, quit() {}, kill() {} }, origins: this.o.origins?.atWork() ?? [], output: first, dropped: 0, read: shown ? first.length : 0, ended: false, told: false, safe, wake: notify !== "off", ...(notify && notify !== "off" ? { watch: notify.toLowerCase() } : {}), hits: 0, partial: "", offset: 0, decoder: new TextDecoder(), idle: 0 };
     this.#jobs.set(id, job);
     return job;
   }
@@ -186,8 +199,8 @@ export class Jobs {
       const file = join(dir, name);
       try { if (this.now() - statSync(file).mtimeMs > FORGET_AFTER_MS) { rmSync(file, { force: true }); continue; } } catch { continue; }
       if (!name.startsWith(`${session}-`) || !name.endsWith(".json")) continue;
-      let rec: Saved;
-      try { rec = JSON.parse(readFileSync(file, "utf8")) as Saved; } catch { rmSync(file, { force: true }); continue; }
+      const rec = readRecord<Saved>(file, isJobRecord);
+      if (!rec) continue;
       if (rec.session !== session || this.#jobs.has(rec.id)) continue;
       this.#next = Math.max(this.#next, Number(rec.id.slice(3)) + 1 || this.#next);
       this.#takeBack(rec);
@@ -196,6 +209,9 @@ export class Jobs {
 
   #takeBack(rec: Saved): void {
     const job = this.#make(rec.id, rec.title, false, "", false, rec.wake ? rec.watch : "off");
+    job.origins = rec.origins ?? [];
+    if (job.origins.length && !this.o.origins?.allows(job.origins)) job.disowned = true;
+    else this.o.origins?.hold(job.origins);
     job.startedAt = rec.startedAt;
     job.hits = rec.hits;
     job.file = rec.file;
@@ -215,11 +231,13 @@ export class Jobs {
     job.timer = setInterval(() => { this.#pump(job); if (!still()) this.#end(job, null, true); }, PUMP_MS * 10);
     job.timer.unref?.();
     job.gone = new Promise<void>((resolve) => { const t = setInterval(() => { if (!still()) { clearInterval(t); resolve(); } }, WATCH_MS); t.unref?.(); });
+    if (job.disowned) this.#halt(job);
   }
 
   #save(job: Job, p: { pid: number; start: string; argv: string[] }): void {
-    const rec: Saved = { id: job.id, session: this.o.session!, title: job.title, argv: p.argv, pid: p.pid, start: p.start, startedAt: job.startedAt, file: job.file!, wake: job.wake, ...(job.watch ? { watch: job.watch } : {}), hits: job.hits };
-    try { writeFileSync(this.#path(job.id, "json"), JSON.stringify(rec), { mode: 0o600 }); } catch { /* the job runs; it is only not taken back */ }
+    const rec: Saved = { id: job.id, session: this.o.session!, title: job.title, argv: p.argv, pid: p.pid, start: p.start, startedAt: job.startedAt, file: job.file!, wake: job.wake, ...(job.watch ? { watch: job.watch } : {}), hits: job.hits, ...(job.origins.length ? { origins: job.origins } : {}) };
+    const file = this.#path(job.id, "json");
+    changeIfPossible(file, () => writeAtomically(file, JSON.stringify(rec), { durable: false }));
   }
 
   #forget(job: Job): void { if (this.o.dir && this.o.session) try { unlinkSync(this.#path(job.id, "json")); } catch { /* there was none */ } }
@@ -255,39 +273,61 @@ export class Jobs {
   room(): string | undefined {
     for (const [id, job] of this.#jobs) { if (this.#jobs.size < MOST_JOBS) break; if (job.status !== "running") this.#jobs.delete(id); }
     if (this.#jobs.size < MOST_JOBS) return undefined;
-    const oldest = [...this.#jobs.values()][0]!;
+    const oldest = this.#owned()[0];
+    if (!oldest) return `Error: ${MOST_JOBS} commands are still ending in the background. Start this again in a moment.`;
     return `Error: ${MOST_JOBS} commands are already running in the background. Stop one with KillShell first (${oldest.id}, the oldest, is "${oldest.title.slice(0, 60)}"): KillShell {"job_id": "${oldest.id}"}. Then start this again.`;
   }
 
   news(): News[] {
-    return [...this.#jobs.values()].filter((j) => (j.ended && !j.told) || j.hit !== undefined).map((j) => ({ id: j.id, title: j.title, status: j.status, code: j.code, ms: (j.endedAt ?? this.now()) - j.startedAt, wake: j.wake, ended: j.ended && !j.told, ...(j.hit !== undefined ? { hit: j.hit, lastHit: j.hits >= MOST_HITS } : {}) }));
+    return this.#owned().filter((j) => (j.ended && !j.told) || j.hit !== undefined).map((j) => ({ id: j.id, title: j.title, status: j.status, code: j.code, ms: (j.endedAt ?? this.now()) - j.startedAt, wake: j.wake, ended: j.ended && !j.told, ...(j.hit !== undefined ? { hit: j.hit, lastHit: j.hits >= MOST_HITS } : {}) }));
   }
 
   told(ids: readonly string[]): void { for (const id of ids) { const job = this.#jobs.get(id); if (job) { if (job.ended) job.told = true; job.hit = undefined; } } }
 
-  tail(id: string, lines = 20, chars = 1500): string {
+  originsBehind(ids: readonly string[]): readonly string[] {
+    return [...new Set(ids.flatMap((id) => this.#jobs.get(id)?.origins ?? []))];
+  }
+
+  stopRevoked(): void {
+    for (const job of this.#jobs.values()) if (this.#isDisowned(job)) this.#halt(job);
+  }
+
+  #isDisowned(job: Job): boolean {
+    return job.disowned === true || this.o.origins?.allows(job.origins) === false;
+  }
+
+  #owned(): Job[] {
+    return [...this.#jobs.values()].filter((job) => !this.#isDisowned(job));
+  }
+
+  #ownedBy(id: string): Job | undefined {
     const job = this.#jobs.get(id);
+    return job && !this.#isDisowned(job) ? job : undefined;
+  }
+
+  tail(id: string, lines = 20, chars = 1500): string {
+    const job = this.#ownedBy(id);
     return job ? cleanOutput(job.output).trimEnd().split("\n").slice(-lines).join("\n").slice(-chars) : "";
   }
 
-  list(): JobView[] { return [...this.#jobs.values()].map(view); }
+  list(): JobView[] { return this.#owned().map(view); }
 
   get running(): number { return [...this.#jobs.values()].filter((j) => j.status === "running").length; }
 
   get typable(): number { return [...this.#jobs.values()].filter((j) => j.status === "running" && j.interactive && j.proc.write).length; }
 
   type(id: string, text: string): boolean {
-    const job = this.#jobs.get(id);
+    const job = this.#ownedBy(id);
     return !!job && job.interactive && job.status === "running" && job.proc.write?.(text) === true;
   }
 
   endInput(id: string): boolean {
-    const job = this.#jobs.get(id);
+    const job = this.#ownedBy(id);
     return !!job && job.interactive && job.status === "running" && job.proc.end?.() === true;
   }
 
   read(id: string, patient = false): { view: JobView; output: string; skipped: number; ports: number[]; file?: string; wakes: boolean; nudge: boolean } | undefined {
-    const job = this.#jobs.get(id);
+    const job = this.#ownedBy(id);
     if (!job) return undefined;
     this.#pump(job);
     if (job.ended) job.told = true;
@@ -301,7 +341,7 @@ export class Jobs {
   }
 
   async waitFor(id: string, ms: number, signal: AbortSignal, until?: string): Promise<void> {
-    const job = this.#jobs.get(id);
+    const job = this.#ownedBy(id);
     if (!job) return;
     const end = this.now() + ms, needle = until?.toLowerCase();
     const waiting = (): boolean => (needle === undefined ? job.dropped + job.output.length === job.read : !job.output.toLowerCase().includes(needle));
@@ -309,7 +349,7 @@ export class Jobs {
   }
 
   stop(id: string, gently = false): JobView | undefined {
-    const job = this.#jobs.get(id);
+    const job = this.#ownedBy(id);
     if (!job) return undefined;
     this.#halt(job, gently);
     return view(job);

@@ -1,33 +1,50 @@
+import { STATE_WORDS } from "@navvied/engine";
 import type { EngineEvent } from "@navvied/protocol";
 
-/** What the screens of the providers need from the hub: a command with its answer (or the sentence that says why not), a command alone, and the events as they come. */
 export interface Link {
   call<E extends EngineEvent["ev"]>(ev: E, cmd: object): Promise<Extract<EngineEvent, { ev: E }> | string>;
   send(cmd: object): void;
   watch(fn: (e: EngineEvent) => void): () => void;
 }
 
+export type ToHub = (cmd: object, reply: (e: EngineEvent) => void) => void;
+
 type Waiter = { ev: string; resolve: (answer: never) => void };
 
-/** Events that belong to these screens alone: a conversation never says them. */
-const OWN = (ev: string): boolean => ev === "machine" || ev === "tool.setup" || ev === "computer.state" || ev.startsWith("account") || ev === "providers" || ev === "endpoints" || ev === "endpoint.models" || ev === "provider.models" || ev.startsWith("local.");
+const LONGEST_ANSWER_MS = 5 * 60_000;
 
-/** Sends commands to the hub and matches its events to them. An `error` answers the oldest command still waiting, so a screen can say it itself. */
+const SCREEN_ONLY = (ev: string): boolean => ev === "machine" || ev === "tool.setup" || ev === "computer.state" || ev.startsWith("account") || ev === "providers" || ev === "endpoints" || ev === "endpoint.models" || ev === "provider.models" || ev.startsWith("local.");
+
 export class HubLink implements Link {
   #calls: Waiter[] = [];
   #asks: Waiter[] = [];
   #watchers = new Set<(e: EngineEvent) => void>();
 
-  constructor(readonly send: (cmd: object) => void) {}
+  constructor(private readonly toHub: ToHub, private readonly unclaimed: (e: EngineEvent) => void, private readonly answerWithinMs: number = LONGEST_ANSWER_MS) {}
 
-  /** A command whose answer is the next event of that name; an error of the hub is left to the conversation. */
+  send(cmd: object): void { this.toHub(cmd, this.unclaimed); }
+
   ask<E extends EngineEvent["ev"]>(ev: E, cmd: object, then: (e: Extract<EngineEvent, { ev: E }>) => void): void {
-    this.#asks.push({ ev, resolve: then as (answer: never) => void });
-    this.send(cmd);
+    this.#await(this.#asks, { ev, resolve: then as (answer: never) => void }, cmd, () => false);
   }
 
   call<E extends EngineEvent["ev"]>(ev: E, cmd: object): Promise<Extract<EngineEvent, { ev: E }> | string> {
-    return new Promise((resolve) => { this.#calls.push({ ev, resolve }); this.send(cmd); });
+    return new Promise((resolve) => {
+      const waiter: Waiter = { ev, resolve: (answer: Extract<EngineEvent, { ev: E }> | string) => { clearTimeout(timer); resolve(answer); } };
+      const timer = setTimeout(() => { if (this.#over(this.#calls, waiter)) resolve(STATE_WORDS.noAnswer); }, this.answerWithinMs);
+      this.#await(this.#calls, waiter, cmd, (msg) => { (waiter.resolve as (answer: string) => void)(msg); return true; });
+    });
+  }
+
+  #await(list: Waiter[], waiter: Waiter, cmd: object, claim: (refusal: string) => boolean): void {
+    list.push(waiter);
+    this.toHub(cmd, (e) => { if (!(e.ev === "error" && this.#over(list, waiter) && claim(e.msg))) this.unclaimed(e); });
+  }
+
+  #over(list: Waiter[], waiter: Waiter): boolean {
+    const at = list.indexOf(waiter);
+    if (at >= 0) list.splice(at, 1);
+    return at >= 0;
   }
 
   watch(fn: (e: EngineEvent) => void): () => void {
@@ -35,7 +52,6 @@ export class HubLink implements Link {
     return () => { this.#watchers.delete(fn); };
   }
 
-  /** Returns true when the event was for a screen and the conversation should not show it. */
   onEvent(e: EngineEvent): boolean {
     for (const fn of this.#watchers) fn(e);
     if (e.ev === "error") {
@@ -47,6 +63,6 @@ export class HubLink implements Link {
     for (const list of [this.#calls, this.#asks]) {
       for (const w of list.filter((x) => x.ev === e.ev)) { list.splice(list.indexOf(w), 1); (w.resolve as (answer: EngineEvent) => void)(e); }
     }
-    return OWN(e.ev);
+    return SCREEN_ONLY(e.ev);
   }
 }

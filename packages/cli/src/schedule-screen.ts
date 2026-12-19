@@ -17,7 +17,7 @@ function day(ms: number, now: number): string {
   return `${Math.abs(gap) < 7 ? d.toLocaleDateString("en-US", { weekday: "long" }) : d.toLocaleDateString("en-US", { day: "numeric", month: "short" })} ${at}`;
 }
 
-const lastWords = (j: ScheduleInfo, now: number): string => (j.missed ? `Missed ${day(j.missed.at, now)}. The computer was off.` : j.last === undefined || j.lastCode === undefined || j.lastCode === null ? "Not run yet" : j.lastCode === 0 ? `Ran fine ${day(j.last, now)}` : `Last run failed ${day(j.last, now)}`);
+const lastWords = (j: ScheduleInfo, now: number): string => (j.missed ? `Missed ${day(j.missed.at, now)}. The computer was off.` : j.lastUnknown && j.last !== undefined ? `Ran ${day(j.last, now)}, result unknown` : j.last === undefined || j.lastCode === undefined || j.lastCode === null ? "Not run yet" : j.lastCode === 0 ? `Ran fine ${day(j.last, now)}` : `Last run failed ${day(j.last, now)}`);
 
 function row(j: ScheduleInfo, now: number): { label: string; hint: string } {
   const next = j.enabled ? `next ${j.next === undefined ? "none" : day(j.next, now)}` : "off";
@@ -41,8 +41,8 @@ export async function scheduleScreen(k: Kit, now: () => number = Date.now): Prom
   }
 }
 
-const RUN_MARK = { fine: "✓", failed: "✗", stopped: "■", running: "…", missed: "−" } as const;
-const RUN_CHIP = { fine: "Fine", failed: "Failed", stopped: "Stopped", running: "Running", missed: "Missed" } as const;
+const RUN_MARK = { fine: "✓", failed: "✗", stopped: "■", running: "…", missed: "−", unknown: "?" } as const;
+const RUN_CHIP = { fine: "Fine", failed: "Failed", stopped: "Stopped", running: "Running", missed: "Missed", unknown: "Unknown" } as const;
 
 async function history(k: Kit, j: ScheduleInfo, now: () => number): Promise<void> {
   const got = await k.link.call("schedule.runs", { cmd: "schedule.runs", id: j.id, limit: 3 });

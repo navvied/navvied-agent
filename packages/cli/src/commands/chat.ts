@@ -1,12 +1,19 @@
-import { expandCommand, findCommand, keep } from "@navvied/engine";
+import { relayLog } from "../relay-log.ts";
+import { NotSaved, STATE_WORDS, expandCommand, findCommand, keep } from "@navvied/engine";
+import { showWarningsOn } from "../screen-warnings.ts";
+import type { ToHub } from "../providers/link.ts";
 import { PERM_MODES, encodeQr, parseEvent, qrText, type CheckpointInfo, type EngineEvent, type PermMode } from "@navvied/protocol";
 import type { Options } from "../args.ts";
 import { MODE_LABEL, renderBanner } from "../banner.ts";
 import { customCommands, PluginState, SkillTrust } from "../plugins.ts";
-import { accountPath, configPath, pluginStatePath, skillTrustPath, devicesPath, hostedModelsPath, isConfigured, loadConfig, rememberBashPattern, updateConfig, updateStampPath } from "../config.ts";
-import { DEFAULT_SERVER, readAccount, type Account } from "../account.ts";
+import { lookRefusal, saveLook } from "../look.ts";
+import { relayLogPath, accountPath, configPath, pluginStatePath, skillTrustPath, devicesPath, computerKeyPath, hostedModelsPath, isConfigured, loadConfig, rememberBashPattern, updateStampPath } from "../config.ts";
+import { signInReplacing, DEFAULT_SERVER, readAccount, type Account } from "../account.ts";
 import { ensureHostedModels } from "../hosted-refresh.ts";
-import { connectThisComputer, disconnectThisComputer, relayUrlFor } from "../computer.ts";
+import { disconnectThisComputer, joinFailure, relayUrlFor } from "../computer.ts";
+import { savedComputerId } from "../computer-identity.ts";
+import { DeviceDirectory } from "../device-list.ts";
+import { NEW_DEVICE_TITLE, linkedDeviceName, newDeviceSaid } from "@navvied/protocol";
 import { login, signOutScreen } from "../login-ui.ts";
 import { autoUpdate } from "./auto-update.ts";
 import { makeSuggest } from "../complete.ts";
@@ -19,27 +26,22 @@ import { openScreen } from "../open-screen.ts";
 import { Presenter } from "../presenter.ts";
 import { createHub } from "./hub.ts";
 import { hubMenus } from "./hub-menus.ts";
-import { computerName } from "../computer.ts";
 import { listComputers } from "../account-client.ts";
 import { DEFAULT_SITE, askToPair, openWeb, type OpenedWeb } from "./web.ts";
 import { DeviceStore } from "../devices.ts";
-import { scheduledDir, schedulesPath } from "../config.ts";
-import { ScheduleStore } from "../schedules.ts";
-import { startDue } from "../schedule-run.ts";
-import { deviceRows } from "../devices-ui.ts";
+import { showDevices } from "../devices-ui.ts";
 import { RelayHost } from "../relay-host.ts";
+import { whyOf } from "../why.ts";
 import { ensureFile, memoryPathsFor, memoryRows } from "../memory-ui.ts";
 import { VERSION } from "../help.ts";
 import type { Dock, IO } from "../io.ts";
 import { expandMentions, extractAttachments, previewChips } from "../mentions.ts";
 import { Renderer, ago, paint } from "../render.ts";
-import { ACCENTS, THEMES, currentTheme, isThemeName, parseAccent, resolveTheme, setTheme } from "../theme.ts";
+import { currentTheme } from "../theme.ts";
 import { EXIT } from "./run.ts";
 
-/** The file-op verbs already name the file in the title, so repeating the path below it would only be noise. */
 const NAMES_ITS_OWN_FILE = /^(Read|Wrote|Changed|Could not (read|write|change))\b/;
 
-/** Every step of a turn in detail: what it did, how long it took, what it ran, what it printed (`room` lines at most per step), and navvied's own quiet notes about it (a folder it left, a job left running). */
 function stepsText(log: readonly { title: string; mark: string; ms?: number; input: string; output: string; notes?: string[] }[], color: boolean, room: number): string {
   return log.map((st, i) => {
     const lines = st.output.trimEnd().split("\n");
@@ -77,18 +79,13 @@ export async function chatCommand(initial: string | undefined, options: Options,
   let proposed = false;
   let capsNow: Extract<EngineEvent, { ev: "caps" }> | undefined;
   let switching = false;
-  /** The switch under way hands the conversation to a different engine: its own notice already says so in one line, so the generic one below is skipped. */
   let switchingHandover = false;
   let summarised = false;
-  /** The effort asked for on the command line, used until the person chooses one in the app. */
   let effortFlag = options.effort;
   let listed: CheckpointInfo[] = [];
   let restoring: string | undefined;
-  /** Set when this screen asked for the checkpoint list to open a picker, not just to print it. */
   let checkpointsAsked = false;
-  /** Set when this screen asked for the list of conversations, so a list another window asked for does not open a menu here. */
   let listAsked = false;
-  /** The words this screen searched for, so a result another window asked for does not open a menu here. */
   let searchAsked: string | undefined;
   const say = (text: string): void => { io.stderr.write(`${text}\n`); };
   let dock: Dock | undefined;
@@ -103,13 +100,11 @@ export async function chatCommand(initial: string | undefined, options: Options,
   let menus: ReturnType<typeof hubMenus> | undefined;
   let modelReady: (() => void) | undefined;
   const emit = (e: EngineEvent): void => {
-    // A conversation that was put aside while it was being answered goes on without this screen: it only says when it is done, or waits for an answer.
     if ((e as { bg?: string }).bg !== undefined) {
       if (e.ev === "done") say(`${paint(io.color, "cyan", "✓")} A conversation finished in the background. /resume opens it.`);
       else if (e.ev === "approval" || e.ev === "question") say(`${paint(io.color, "yellow", "!")} A conversation in the background waits for your answer. /resume opens it.`);
       return;
     }
-    // Another conversation is now the open one: this screen is not waiting for the old one's reply.
     if (e.ev === "session" || e.ev === "loaded") { busy = false; approval = undefined; }
     if (e.ev === "taken") busy = true;
     if (menus?.onEvent(e)) return;
@@ -119,12 +114,10 @@ export async function chatCommand(initial: string | undefined, options: Options,
       const before = capsNow;
       capsNow = e;
       modes = e.modes;
-      // An engine that is made says its abilities first; once it is in place it is the one this screen talks to (a conversation handed to another model has a new one).
       queueMicrotask(() => { current = hub.created() ?? current; if (current) modelReady?.(); });
       const was = before?.models?.find((m) => m.current), now = e.models?.find((m) => m.current);
       if (switching && now && now.id !== was?.id) {
         switching = false;
-        // A hand-over says it is one with its own notice (ev:"notice", right after this); nothing more is said here.
         if (switchingHandover) switchingHandover = false;
         else say(`${paint(io.color, "cyan", "✓")} Now using ${paint(io.color, "bold", now.name)}. Your next message goes to it.`);
         if (summarised) say(paint(io.color, "dim", "The conversation was longer than its memory, so the earliest messages were summarised.\nNothing was deleted: /checkpoints still has every change."));
@@ -137,6 +130,7 @@ export async function chatCommand(initial: string | undefined, options: Options,
     if (e.ev === "approval") { approval = e.id; if (presenter && io.choose) void answerApproval(e); }
     if (e.ev === "question" && presenter && io.choose) void answerQuestion(e);
     if (e.ev === "plan_proposal") proposed = true;
+    if (e.ev === "schedule.ran") say(`${e.code === 0 ? paint(io.color, "cyan", "✓") : paint(io.color, "yellow", "!")} ${STATE_WORDS.scheduledEnd(e.id, e.code, e.said)}${e.file ? `\n  ${paint(io.color, "dim", `kept in ${e.file}`)}` : ""}`);
     if (e.ev === "checkpoints") { listed = e.items; if (checkpointsAsked) { checkpointsAsked = false; void chooseCheckpoint(e.items); } }
     if (e.ev === "found" && searchAsked === e.query) { searchAsked = undefined; void chooseHit(e.query, e.items); }
     if (e.ev === "sessions" && listAsked) { listAsked = false; void menus?.conversations(e.items); }
@@ -157,32 +151,55 @@ export async function chatCommand(initial: string | undefined, options: Options,
     if (e.ev === "done") { busy = false; approval = undefined; switching = false; if (proposed && mode === "plan" && presenter && io.choose) void answerPlan(); else marker(); }
   };
 
-  // A computer that is signed in but has never listed the models (just updated, or the list was deleted) waits a moment for them,
-  // so it does not start by saying that no model is connected. Every later refresh belongs to the hub (at its start and at every reconnect of the relay).
   if (io.interactive) await ensureHostedModels(io, options);
-  // Signing in or out from a page does what `/login` does: this computer joins the account's computers, or leaves them (both are defined below, and used only later).
-  const hub = createHub(options, io, { watch: false, onSignedIn: (a) => joinAccount(a), onSignOut: (a) => disconnectThisComputer(io.fetch, a, devices, (id) => relay().forget(id)) });
-  menus = hubMenus({
-    io, hub, say, marker, busy: () => busy, refresh: () => dock?.refresh(), switching: (handover) => { switching = true; switchingHandover = handover; summarised = false; },
-    computers: async () => { const account = readAccount(accountPath(io.env, options.config)); return account ? (await listComputers(io.fetch, account)).filter((c) => c.name !== computerName()).map((c) => ({ id: c.id, name: c.name })) : []; },
-  });
-  // Tasks the person scheduled run while the app is open, and any that came due while it was closed start once, now.
-  if (io.interactive) {
-    const schedules = new ScheduleStore(schedulesPath(io.env));
-    const tick = (): void => { void startDue(schedules, io.env, scheduledDir(io.env), (f) => say(`${f.code === 0 ? paint(io.color, "cyan", "✓") : paint(io.color, "yellow", "!")} Scheduled task ${f.job.id} ${f.code === 0 ? "finished" : `failed (exit ${f.code})`}: ${f.text.split("\n").find(Boolean)?.slice(0, 120) ?? ""}\n  ${paint(io.color, "dim", `kept in ${f.file}`)}`)); };
-    tick();
-    setInterval(tick, 30_000).unref?.();
-  }
-  let web: OpenedWeb | undefined;
   const devices = new DeviceStore(devicesPath(io.env));
+  const stopShowingWarnings = io.interactive ? showWarningsOn((text) => say(`${paint(io.color, "yellow", "!")} ${text}`)) : undefined;
+  const hub = createHub(options, io, { watch: false, devices, engine: io.interactive === true, onSignedIn: (a) => joinAccount(a), onSignOut: (a) => leaveAccountHere(a) });
+  const parsedTo = (take: (e: EngineEvent) => void) => (line: string): void => { const parsed = parseEvent(line); if (parsed.ok) take(parsed.value); };
+  const toHub: ToHub = (cmd, reply) => { hub.command(JSON.stringify(cmd), parsedTo(reply)); };
+  const replied = (e: EngineEvent): void => { if (e.ev === "error") view.handle(e); else emit(e); };
+  const command = (cmd: object): void => { toHub(cmd, replied); };
+  menus = hubMenus({
+    io, toHub, replied, say, marker, busy: () => busy, refresh: () => dock?.refresh(), switching: (handover) => { switching = true; switchingHandover = handover; summarised = false; },
+    computers: async () => { const account = readAccount(accountPath(io.env, options.config)); return account ? (await listComputers(io.fetch, account)).filter((c) => c.id !== savedComputerId(computerKeyPath(io.env))).map((c) => ({ id: c.id, name: c.name })) : []; },
+  });
+  let web: OpenedWeb | undefined;
+  const directory = new DeviceDirectory(devices);
+  hub.serveDevices(directory);
   let remote: RelayHost | undefined;
-  const relay = (): RelayHost => (remote ??= new RelayHost({ url: io.env.NAVVIED_RELAY_URL ?? relayUrlFor(readAccount(accountPath(io.env, options.config))?.server ?? DEFAULT_SITE), site: options.site ?? io.env.NAVVIED_WEB_URL ?? DEFAULT_SITE, hub, store: devices, ask: (q) => askToPair(io, q), replaced: () => say("Another navvied is now using this computer's link, so this one stopped sharing. Close the other one, or run /remote here again.") }));
-  // A signed-in computer is one of the account's computers: a page signed in to the same account finds it and connects, with nothing to pair.
-  const joinAccount = async (account: Account): Promise<void> => { await connectThisComputer(io.fetch, account, devices); await relay().start(); };
+  const keyFile = computerKeyPath(io.env);
+  const linkLog = relayLog(relayLogPath(io.env), (said) => { io.stderr.write(`${said}\n`); });
+  const relay = (): RelayHost => (remote ??= new RelayHost({
+    url: io.env.NAVVIED_RELAY_URL ?? relayUrlFor(readAccount(accountPath(io.env, options.config))?.server ?? DEFAULT_SITE), site: options.site ?? io.env.NAVVIED_WEB_URL ?? DEFAULT_SITE, hub, store: devices, devices: directory, keyFile, send: io.fetch, ask: (q, withdrawn) => askToPair(io, q, withdrawn),
+    replaced: () => say("Another navvied is now using this computer's link, so this one stopped sharing. Close the other one, or run /remote here again."),
+    newDevice: ({ name }) => say(`${paint(io.color, "yellow", "!")} ${NEW_DEVICE_TITLE}. ${newDeviceSaid({ name, via: "account" })}`),
+    signedOut: (ended) => {
+      const newer = signInReplacing(accountPath(io.env, options.config), ended);
+      if (newer) void joinAccount(newer);
+      else say("You were signed out of your navvied account. Type /login to sign in again.");
+    },
+    warned: (_kind, said) => warn(said),
+    log: linkLog,
+  }));
+  const warn = (said: string): void => say(`${paint(io.color, "yellow", "!")} ${said}`);
+  const startFailed = (error: unknown): void => linkLog(`navvied relay: the link to the relay could not be started: ${whyOf(error)}`);
+  const joinAccount = async (account: Account): Promise<void> => {
+    try { await relay().join(account); } catch (error) {
+      const { said, detail } = joinFailure(error);
+      warn(said);
+      linkLog(detail);
+      await relay().start().catch(startFailed);
+    }
+  };
+  const leaveAccountHere = async (account: Account): Promise<void> => {
+    relay().leave();
+    await disconnectThisComputer(io.fetch, account, keyFile).catch((error: unknown) => linkLog(`navvied: this computer could not be removed from the account: ${whyOf(error)}`));
+  };
   const signedIn = io.interactive ? readAccount(accountPath(io.env, options.config)) : undefined;
-  if (signedIn) void joinAccount(signedIn).catch(() => relay().start().catch(() => undefined));
-  else if (io.interactive && devices.list().some((d) => d.kind === "relay")) void relay().start().catch(() => undefined);
-  hub.attach({ send: (line) => { const parsed = parseEvent(String(line)); if (parsed.ok) emit(parsed.value); }, ...(presenter && io.choose ? { questions: true as const } : {}) }, 0);
+  if (signedIn) void joinAccount(signedIn);
+  else if (io.interactive && devices.list().some((d) => d.kind === "relay")) void relay().start().catch(startFailed);
+  const broadcast = parsedTo(emit);
+  hub.attach({ owner: true, send: (line) => { broadcast(String(line)); }, ...(presenter && io.choose ? { questions: true as const } : {}) }, 0);
   const start = (): boolean => {
     const restarted = hub.restart();
     if (!restarted.ok) { say(`${paint(io.color, "yellow", "!")} ${restarted.error}`); return false; }
@@ -190,7 +207,7 @@ export async function chatCommand(initial: string | undefined, options: Options,
     return true;
   };
   if (isConfigured(options, io)) {
-    if (!hub.created()) { say(`${paint(io.color, "yellow", "!")} ${hub.error()}`); return EXIT.usage; }
+    if (!hub.created()) { say(`${paint(io.color, "yellow", "!")} ${hub.error()}`); stopShowingWarnings?.(); return EXIT.usage; }
     current = hub.created();
   }
   const welcome = (): void => {
@@ -261,8 +278,6 @@ export async function chatCommand(initial: string | undefined, options: Options,
     marker();
   };
 
-  /** What an `@mention` of a picture or a file comes to: the text without it, the attachment itself, and a line to say about it.
-   * Whether the model can see a picture at all is the engine's call (`caps.vision`, or a refusal it already met): it says so with its own `notice`. */
   const attach = (text: string, cwd: string): { text: string; images?: { mime: string; data: string }[]; files?: { name: string; mime: string; data: string }[] } => {
     const a = extractAttachments(text, cwd);
     for (const n of a.notes) say(n);
@@ -309,7 +324,7 @@ export async function chatCommand(initial: string | undefined, options: Options,
         else current?.engine.handle({ cmd: "restore", id: target.id, preview: true });
         break;
       }
-      case "clear": if (!current) say("nothing to clear yet"); else if (busy) { hub.command(JSON.stringify({ cmd: "new" }), () => undefined); current = hub.created() ?? current; say("new conversation (the one being answered goes on in the background)"); } else if (start()) say("new conversation"); break;
+      case "clear": if (!current) say("nothing to clear yet"); else if (busy) { command({ cmd: "new" }); current = hub.created() ?? current; say("new conversation (the one being answered goes on in the background)"); } else if (start()) say("new conversation"); break;
       case "session": say(current?.engine.sessionId ?? ""); break;
       case "steps": {
         const log = presenter?.steps ?? [];
@@ -326,7 +341,7 @@ export async function chatCommand(initial: string | undefined, options: Options,
       case "schedule": menus?.schedule(); return;
       case "folder": void menus?.folder(); return;
       case "plugins": menus?.plugins(); return;
-      case "providers": void connect(); return;
+      case "providers": void connect().catch(sayNotSaved); return;
       case "tools": menus?.tools(); return;
       case "agents": menus?.agents(); return;
       case "screen": menus?.screen(() => current?.engine.handle({ cmd: "cancel" })); return;
@@ -337,18 +352,18 @@ export async function chatCommand(initial: string | undefined, options: Options,
       case "search":
         if (!arg.trim()) say("usage: /search <words>   finds earlier conversations by what was said in them");
         else if (!current) say("add a model first: /providers");
-        else { searchAsked = arg.trim(); hub.command(JSON.stringify({ cmd: "search", query: arg.trim() }), () => undefined); return; }
+        else { searchAsked = arg.trim(); command({ cmd: "search", query: arg.trim() }); return; }
         break;
-      case "resume": if (!current) say("add a model first: /providers"); else { listAsked = true; hub.command(JSON.stringify({ cmd: "sessions" }), () => undefined); } return;
+      case "resume": if (!current) say("add a model first: /providers"); else { listAsked = true; command({ cmd: "sessions" }); } return;
       case "theme": case "accent": look(name, arg); break;
       case "web": void openPage(); return;
       case "effort": void chooseEffort(); return;
-      case "remote": void pairDevice(); return;
-      case "memory": void manageMemory(); return;
-      case "devices": void manageDevices(); return;
-      case "login": case "logout": void accountScreen(name === "logout"); return;
+      case "remote": void pairDevice().catch(sayNotSaved); return;
+      case "memory": void manageMemory().catch(sayNotSaved); return;
+      case "devices": void manageDevices().catch(sayNotSaved); return;
+      case "login": case "logout": void accountScreen(name === "logout").catch(sayNotSaved); return;
       default: {
-        const file = configPath(io.env, options.config), cfg = loadConfig(file, io.env);
+        const file = configPath(io.env, options.config);
         const custom = findCommand(customCommands(new PluginState(pluginStatePath(io.env)), new SkillTrust(skillTrustPath(io.env)), file, current?.cwd ?? cwd), name);
         if (!custom) { say(`unknown command /${name} — try /help`); break; }
         if (!current) say("add a model first: /providers"); else { send(expandCommand(custom, line.slice(1).trim().replace(/^\S+\s*/, ""))); return; }
@@ -357,26 +372,18 @@ export async function chatCommand(initial: string | undefined, options: Options,
     if (!busy && !quit) marker();
   };
 
+  const sayNotSaved = (error: unknown): void => {
+    if (!(error instanceof NotSaved)) throw error;
+    say(`${paint(io.color, "yellow", "!")} ${error.message} (${error.path})`);
+    marker();
+  };
+
   const stopAndWait = async (): Promise<void> => {
     if (!busy || !current) return;
     current.engine.handle({ cmd: "cancel" });
     await current.engine.idle();
   };
 
-  /** `/resume`: the saved conversations, newest first; choosing one opens it in every window attached to this engine. */
-  const chooseSession = async (items: readonly { id: string; title: string; updated: number; messages: number }[]): Promise<void> => {
-    if (!io.choose) { say(items.length ? items.map((s, i) => `${i + 1}. ${s.title}`).join("\n") : "no earlier conversations"); marker(); return; }
-    if (!items.length) { say("There are no earlier conversations yet."); marker(); return; }
-    const ago = (ms: number): string => { const m = Math.max(0, Math.round((Date.now() - ms) / 60_000)); return m < 1 ? "just now" : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} d ago`; };
-    const rows = items.map((s) => ({ label: s.title, hint: `${ago(s.updated)}, ${s.messages} messages` }));
-    const head = [paint(io.color, "cyan", paint(io.color, "bold", "Open an earlier conversation")), paint(io.color, "dim", "Pick with ↑ ↓ and Enter. Nothing to type.")];
-    const answer = await io.choose("Which conversation?", rows, 0, { heading: head });
-    const picked = typeof answer === "number" ? items[answer] : undefined;
-    if (!picked || !current) { marker(); return; }
-    hub.command(JSON.stringify({ cmd: "load", id: picked.id }), () => undefined);
-  };
-
-  /** `/search`: the conversations that mention the words, with the passage; choosing one opens it. */
   const chooseHit = async (query: string, hits: readonly { id: string; title: string; snippet: string; updated: number }[]): Promise<void> => {
     if (!hits.length) { say(`Nothing found for "${query}".`); marker(); return; }
     if (!io.choose) { say(hits.map((h, i) => `${i + 1}. ${h.title}\n   ${h.snippet}`).join("\n")); marker(); return; }
@@ -384,10 +391,9 @@ export async function chatCommand(initial: string | undefined, options: Options,
     const answer = await io.choose("Which conversation?", hits.map((h) => ({ label: h.title, hint: h.snippet })), 0, { heading: head });
     const picked = typeof answer === "number" ? hits[answer] : undefined;
     if (!picked || !current) { marker(); return; }
-    hub.command(JSON.stringify({ cmd: "load", id: picked.id }), () => undefined);
+    command({ cmd: "load", id: picked.id });
   };
 
-  /** `/checkpoints`: a snapshot sits before each of your messages; choosing one previews what restoring it would change. */
   const chooseCheckpoint = async (items: readonly CheckpointInfo[]): Promise<void> => {
     if (!io.choose) { marker(); return; }
     if (!items.length) { say("No checkpoints yet. One is made automatically before each of your messages."); marker(); return; }
@@ -399,7 +405,6 @@ export async function chatCommand(initial: string | undefined, options: Options,
     current?.engine.handle({ cmd: "restore", id: picked.id, preview: true });
   };
 
-  /** What `/restore` (or picking a checkpoint) asks before it changes a file: a list of what would happen, then Yes or No. */
   const confirmRestore = async (e: Extract<EngineEvent, { ev: "restore" }>): Promise<void> => {
     const verb = { revert: "Revert", recreate: "Bring back", remove: "Delete" } as const;
     const body = e.changes.slice(0, 12).map((c) => `${verb[c.change]}  ${c.path}`);
@@ -423,9 +428,7 @@ export async function chatCommand(initial: string | undefined, options: Options,
       switching = true;
       switchingHandover = action.handover;
       summarised = false;
-      // Through the hub: a model of the other kind is a hand-over, which it does; one the engine knows is passed on to it. A reply
-      // still being written finishes first (the hub itself waits for it), so nothing is stopped here.
-      hub.command(JSON.stringify({ cmd: "model", id: action.id }), () => undefined);
+      command({ cmd: "model", id: action.id });
       return;
     }
     await stopAndWait();
@@ -450,13 +453,13 @@ export async function chatCommand(initial: string | undefined, options: Options,
     marker();
   };
 
-  /** `/login` and `/logout`: the account of this computer. Signing in adds the models we host to `/model`. */
   const accountScreen = async (logout: boolean): Promise<void> => {
     if (!io.choose || !io.text || !io.secret || !io.work) { say("Signing in needs a terminal. Run navvied in a terminal and type /login."); marker(); return; }
     const paths = {
       account: accountPath(io.env, options.config), models: hostedModelsPath(io.env),
       onSignedIn: joinAccount,
-      onSignOut: (a: Account) => disconnectThisComputer(io.fetch, a, devices, (id) => relay().forget(id)),
+      onSignOut: leaveAccountHere,
+      log: linkLog,
     };
     const account = readAccount(paths.account);
     if (logout && !account) { say("You are not signed in."); marker(); return; }
@@ -470,16 +473,15 @@ export async function chatCommand(initial: string | undefined, options: Options,
     marker();
   };
 
-  /** The link as a code a phone camera reads, drawn under it (light on a dark terminal, as most are). Nothing when it cannot be made. */
   const qrUnder = (link: string): string => {
-    try { return `\n\n${qrText(encodeQr(link)).split("\n").map((l) => `  ${l}`).join("\n")}`; } catch { return ""; }
+    try { return `\n\n${qrText(encodeQr(link, "L")).split("\n").map((l) => `  ${l}`).join("\n")}`; } catch { return ""; }
   };
   const pairDevice = async (): Promise<void> => {
-    const made = await relay().pair(`Device ${devices.list().filter((d) => d.kind === "relay").length + 1}`).catch((e: Error) => e);
+    const made = await relay().pair(linkedDeviceName(devices.list().filter((d) => d.kind === "relay").length + 1)).catch((e: Error) => e);
     if (made instanceof Error) say(`${paint(io.color, "yellow", "!")} ${made.message}`);
     else {
       const c = io.color;
-      say(`${paint(c, "cyan", "✓")} Open this address on the other device. It carries the key, so keep it private:\n\n  ${paint(c, "bold", made.link)}${qrUnder(made.link)}\n\n  Check that it shows this code: ${paint(c, "bold", made.code)}\n  ${paint(c, "dim", `It works for ${Math.round(made.expiresInSeconds / 60)} minutes. You will be asked here before it connects.`)}`);
+      say(`${paint(c, "cyan", "✓")} Open this address on the other device. It carries the key, so keep it private:\n\n  ${paint(c, "bold", made.link)}${qrUnder(made.link)}\n\n  ${paint(c, "dim", `It works for ${Math.round(made.expiresInSeconds / 60)} minutes. You will be asked here before it connects.`)}`);
     }
     marker();
   };
@@ -511,16 +513,7 @@ export async function chatCommand(initial: string | undefined, options: Options,
   };
 
   const manageDevices = async (): Promise<void> => {
-    const rows = deviceRows(devices.list(), Date.now());
-    if (!rows.length) { say("No website or device has been allowed yet. /web opens this conversation in a browser, and /remote does it for another device."); marker(); return; }
-    if (!io.choose) { say(rows.map((r) => `${r.label}  ${r.hint ?? ""}`).join("\n")); marker(); return; }
-    const head = [paint(io.color, "cyan", paint(io.color, "bold", "Websites and devices")), paint(io.color, "dim", "Choose one to remove it. It will have to ask again.")];
-    const picked = await io.choose("Which one?", rows.map(({ label, hint }) => ({ label, ...(hint ? { hint } : {}) })), 0, { heading: head });
-    const row = typeof picked === "number" ? rows[picked] : undefined;
-    if (row) {
-      const sure = await io.choose(`Remove ${row.label}?`, [{ label: "Yes, remove it", hint: "Your conversations are not deleted." }, { label: "No" }], 1, { heading: head });
-      if (sure === 0) { remote?.forget(row.id); devices.remove(row.id); say(`${paint(io.color, "cyan", "✓")} Removed ${row.label}.`); }
-    }
+    await showDevices(io, directory, say);
     marker();
   };
 
@@ -537,13 +530,10 @@ export async function chatCommand(initial: string | undefined, options: Options,
 
   const look = (name: string, arg: string): void => {
     const path = configPath(io.env, options.config);
-    const theme = currentTheme();
-    if (name === "theme" && !isThemeName(arg)) { say(`Themes: ${Object.entries(THEMES).map(([n, t]) => `${n} (${t.hint})`).join(", ")}.\nNow using ${theme.name}. Type /theme <name> to switch.`); return; }
-    if (name === "accent" && arg !== "reset" && !parseAccent(arg)) { say(`Accents: ${Object.keys(ACCENTS).join(", ")}, or a #rrggbb colour.\nNow using ${theme.accent}. Type /accent <name>, or /accent reset to go back to the theme's own.`); return; }
-    const patch = name === "theme" ? { theme: arg } : { accent: arg === "reset" ? undefined : parseAccent(arg) };
-    const saved = updateConfig(path, patch);
+    const refusal = lookRefusal(name === "theme" ? { theme: arg } : { accent: arg }, currentTheme());
+    if (refusal) { say(refusal); return; }
+    const saved = saveLook(path, io.env, name === "theme" ? { theme: arg } : { accent: arg });
     if (!saved.ok) { say(`${paint(io.color, "yellow", "!")} ${saved.error}`); return; }
-    setTheme(resolveTheme(saved.value, io.env));
     say(`${paint(io.color, "cyan", "●")} ${name} is now ${arg}`);
   };
 
@@ -553,7 +543,6 @@ export async function chatCommand(initial: string | undefined, options: Options,
     else requestQuit();
   });
 
-  /** Adding a model is one place: Providers. When it ends with a model in use that was not before, the welcome is drawn again, and a message that waited for one is sent. */
   const connect = async (pending?: string): Promise<void> => {
     if (pending !== undefined) say(`${paint(io.color, "yellow", "No model is connected yet.")} Add one first, then I'll send your message.\n`);
     const had = Boolean(current);
@@ -566,7 +555,6 @@ export async function chatCommand(initial: string | undefined, options: Options,
 
   const offKeys = io.keys?.((key) => {
     if (key === "ctrl-o") {
-      // The usual key for the full detail: every step of this turn in full, on a page that can be scrolled and that keeps following while work goes on.
       if (!io.view) { say("Ctrl+O needs the whole-screen view; /steps lists the steps."); return; }
       if (!presenter?.steps.length) { say("No steps yet in this turn."); return; }
       void io.view("Steps of this turn  (Ctrl+O or Esc closes)", () => stepsText(presenter?.steps ?? [], io.color, Infinity).split("\n"));
@@ -611,7 +599,7 @@ export async function chatCommand(initial: string | undefined, options: Options,
   else if ((!current || options.providers) && io.choose) await connect();
   else marker();
   while (!quit) {
-    const next = await Promise.race([input.next(), quitSignal]); // a Ctrl+C must not wait for the next keystroke
+    const next = await Promise.race([input.next(), quitSignal]);
     if (next === QUIT || next.done) break;
     await answerOrSend(next.value);
   }
@@ -625,5 +613,6 @@ export async function chatCommand(initial: string | undefined, options: Options,
   await hub.stop();
   stopChecking();
   dock?.release();
+  stopShowingWarnings?.();
   return EXIT.ok;
 }

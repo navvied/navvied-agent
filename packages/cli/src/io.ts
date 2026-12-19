@@ -1,4 +1,3 @@
-/** Everything the CLI touches in the outside world, in one injectable shape (so commands run unchanged in tests). */
 import { LineSplitter } from "@navvied/protocol";
 import type { Env } from "./config.ts";
 import { realSystem, type System } from "./system.ts";
@@ -10,17 +9,13 @@ export type { Chip, Choice, Frame, Watch, WorkContext } from "./tui/menu.ts";
 
 export interface Dock {
   refresh(): void;
-  /** Empty the conversation. */
   clear(): void;
   release(): void;
 }
 
 export interface LineOptions {
-  /** Suggestions for what is being typed: commands after a slash, files after an at sign. */
   suggest?: Suggest;
-  /** What to show in the conversation for a line the person submitted: nothing, or text. Without it the line is shown as typed, after the prompt. */
   echo?: (line: string) => string | undefined;
-  /** The files an `@mention` in the text would attach, shown as a row above the input while no other list is open. */
   chips?: (text: string) => Chip[];
 }
 
@@ -28,33 +23,20 @@ export interface IO {
   stdout: { write(text: string): void };
   stderr: { write(text: string): void };
   stdin: AsyncIterable<string>;
-  /** Standard input and output are a terminal (a person is present). */
   interactive: boolean;
   color: boolean;
   env: Env;
-  /** Called on Ctrl+C. Returns a function that removes the handler. */
   onInterrupt(handler: () => void): () => void;
-  /** Lines the user types. In the whole-screen interface: editing, history and suggestions. */
   lines(options?: LineOptions): AsyncIterable<string>;
-  /** A menu: move with the arrow keys (or a number), confirm with Enter, go back with Left, cancel with Esc. Resolves to the chosen index, "back", or undefined if cancelled. Absent when there is no terminal. */
-  choose?(title: string, items: Choice[], initial?: number, frame?: Frame, watch?: Watch): Promise<number | "back" | undefined>;
-  /** Read a secret (a pasted key) without echoing it. Resolves to the text, "back", or undefined if cancelled. */
+  choose?(title: string, items: Choice[], initial?: number, frame?: Frame, watch?: Watch, closed?: AbortSignal): Promise<number | "back" | undefined>;
   secret?(prompt: string, frame?: Frame): Promise<string | "back" | undefined>;
-  /** Ask for a short answer, offering `initial`. Resolves to the text, "back", or undefined if cancelled. */
   text?(title: string, initial?: string, frame?: Frame): Promise<string | "back" | undefined>;
-  /** A screen that waits for `task` and shows its progress. Resolves to the task's result, "back", or undefined if cancelled. */
   work?<T>(title: string, frame: Frame, task: (context: WorkContext) => Promise<T>): Promise<T | "back" | undefined>;
-  /** Keys that work while the app is open: Shift+Tab and Esc. Returns a function that stops listening. */
   keys?(handler: (key: "shift-tab" | "escape" | "ctrl-o") => void): () => void;
-  /** A full-screen page of text to read and scroll (Ctrl+O shows the steps this way). `source` is read again while the page is open, so it follows work that is still going on. Absent without a whole-screen interface. */
   view?(title: string, source: () => string[]): Promise<void>;
-  /** Open the whole-screen interface with a status line at the bottom. Undefined when the terminal cannot. */
   dock?(status: () => string): Dock | undefined;
-  /** Lines shown under the conversation while work is going on (a spinner, the next message); an empty list removes them. Absent when there is no whole-screen interface. */
   live?(lines: readonly string[]): void;
-  /** Show the input prompt, and the grey hint shown while nothing is typed (a no-op when nobody is typing). */
   prompt(text: string, placeholder?: string): void;
-  /** Clipboard, browser and programs on this computer. */
   system: System;
   fetch: typeof fetch;
 }
@@ -101,15 +83,15 @@ export function processIO(): IO {
       t.setChips(options?.chips);
       return t.lines();
     },
-    choose: interactive ? (title, items, initial = 0, frame = {}, watch) => {
+    choose: interactive ? (title, items, initial = 0, frame = {}, watch, closed) => {
       const t = live();
-      if (t) return t.choose(title, items, initial, frame, watch);
+      if (t) return t.choose(title, items, initial, frame, watch, closed);
       const menu = new Menu(title, items, initial, color, frame);
       return runInline(process.stdin, process.stderr, (cols) => menu.lines(cols, Math.max(MIN_ROWS, (process.stderr.rows ?? 24) - 2)), (key) => {
         const outcome = menu.apply(key);
         if (!outcome) return undefined;
         return "done" in outcome ? outcome.done : "back" in outcome ? ("back" as const) : null;
-      }).then((value) => value ?? undefined);
+      }, closed ? { signal: closed, value: null } : undefined).then((value) => value ?? undefined);
     } : undefined,
     text: interactive ? (title, initial = "", frame = {}) => {
       const t = live();

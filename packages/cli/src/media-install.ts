@@ -1,5 +1,6 @@
+import { writeAtomically } from "@navvied/engine";
 import { spawn } from "@navvied/engine";
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { killTree, usesProcessGroups } from "@navvied/engine";
 import { ArchiveError, extractArchive } from "./archive.ts";
@@ -107,7 +108,7 @@ export async function fetchPieces(i: FetchInput): Promise<{ ok: true } | { ok: f
       rmSync(dest, { force: true });
     }
     rec.files[p.file] = p.sha256;
-    writeFileSync(recordPath(i.dir), JSON.stringify(rec, null, 2), { mode: 0o600 });
+    writeAtomically(recordPath(i.dir), JSON.stringify(rec, null, 2));
   }
   if (i.check) {
     i.onState({ state: "verifying", file: i.check.program, bytes: total, total });

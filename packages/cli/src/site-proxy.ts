@@ -6,13 +6,15 @@ import type { Account } from "./account.ts";
  * The server decides who may do what (an admin's paths answer only for an admin); nothing here gives any power of its own.
  */
 const ID = "[A-Za-z0-9_-]{1,80}";
+const COMPUTER_ID = "[A-Za-z0-9_-]{32}";
 const ALLOWED: { methods: readonly string[]; path: RegExp; open?: boolean }[] = [
   { methods: ["GET"], path: /^\/api\/account\/providers$/, open: true },
   { methods: ["GET"], path: /^\/api\/account\/me$/ },
   { methods: ["GET"], path: /^\/api\/hosted\/status$/, open: true },
   { methods: ["GET"], path: /^\/api\/hosted\/session\/alive$/ },
   { methods: ["GET"], path: /^\/api\/account\/computers$/ },
-  { methods: ["PATCH", "DELETE"], path: new RegExp(`^/api/account/computers/${ID}$`) },
+  { methods: ["PATCH", "DELETE"], path: new RegExp(`^/api/account/computers/${COMPUTER_ID}$`) },
+  { methods: ["POST"], path: /^\/api\/account\/devices$/ },
   { methods: ["GET"], path: /^\/api\/account\/conversations$/ },
   { methods: ["GET", "PATCH", "DELETE"], path: new RegExp(`^/api/account/conversations/${ID}$`) },
   { methods: ["POST"], path: new RegExp(`^/api/account/conversations/${ID}/fork$`) },

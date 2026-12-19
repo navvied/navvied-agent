@@ -31,13 +31,15 @@ export type Verdict = { kind: "none" } | { kind: "allow" | "ask" | "deny"; rule:
 const MOST = 200;
 const SHAPE = /^([A-Za-z][A-Za-z0-9_]*)(?:\((.*)\))?$/s;
 
+export const isRule = (r: unknown): boolean => typeof r === "string" && SHAPE.test(r.trim());
+
 /** Reads the rules from configuration, leaving out anything that is not a rule written the right way. */
 export function parseRules(raw: unknown): RuleSet {
   const out: RuleSet = { allow: [], ask: [], deny: [] };
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return out;
   for (const key of ["allow", "ask", "deny"] as const) {
     const list = (raw as Record<string, unknown>)[key];
-    if (Array.isArray(list)) out[key] = list.filter((r): r is string => typeof r === "string" && SHAPE.test(r.trim())).map((r) => r.trim()).slice(0, MOST);
+    if (Array.isArray(list)) out[key] = list.filter((r): r is string => typeof r === "string" && isRule(r)).map((r) => r.trim()).slice(0, MOST);
   }
   return out;
 }

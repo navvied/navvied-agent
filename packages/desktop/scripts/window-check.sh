@@ -28,15 +28,21 @@ export NAVVIED_BIN=$NAV NAVVIED_DESKTOP_TEST_KEY=$CANARY WEBKIT_DISABLE_DMABUF_R
 "$APP" >"$WORK/app.out" 2>&1 & APP_PID=$!; pids+=("$APP_PID")
 ID=$(sed -n 's/.*"identifier": *"\([^"]*\)".*/\1/p' "$HERE/src-tauri/tauri.conf.json")
 LOG=$HOMEDIR/.local/share/$ID/logs/navvied.log
+# The engine records where it listens in its registry; the app's log must not be read for the port.
+REGISTRY=$HOMEDIR/.local/state/navvied/engine.json
 
 waitfor() { for _ in $(seq 1 120); do eval "$1" && return 0; sleep 0.25; done; return 1; }
 sidecar_pid() { pgrep -P "$APP_PID" -f "$(basename "$NAV")" | head -1; }
 port_of() { tr '\0' ' ' < /proc/"$1"/cmdline | sed -n 's/.*--port \([0-9]*\).*/\1/p'; }
 environ_of() { tr '\0' '\n' < /proc/"$1"/environ; }
+recorded_pid() { sed -n 's/.*"pid": *\([0-9]*\).*/\1/p' "$REGISTRY" | head -1; }
 
 check "the app starts the program" waitfor 'SIDECAR=$(sidecar_pid); [ -n "$SIDECAR" ] && grep -q navvied-ready "$LOG" 2>/dev/null'
 [ -n "${SIDECAR:-}" ] || { echo "the program never started; app output:"; tail -5 "$WORK/app.out"; exit 1; }
-PORT=$(grep -o '"port":[0-9]*' "$LOG" | head -1 | cut -d: -f2)
+check "the engine writes its registry (engine.json)" waitfor '[ -s "$REGISTRY" ]'
+PORT=$(recorded_pid >/dev/null 2>&1; sed -n 's/.*"port": *\([0-9]*\).*/\1/p' "$REGISTRY" | head -1)
+[ -n "$PORT" ] || { echo "the registry names no port; registry:"; cat "$REGISTRY" 2>/dev/null; exit 1; }
+check "the registry names the program's own process" waitfor '[ "$(recorded_pid)" = "$SIDECAR" ]'
 sleep 4
 
 runs_with_the_key() { tr '\0' '\n' < /proc/"$1"/environ | grep -qx "NAVVIED_SERVE_TOKEN=$CANARY"; }
@@ -73,10 +79,12 @@ echo "$CANARY" > "$HOMEDIR/planted.txt"
 if nowhere >/dev/null; then fail "the search finds a key that is planted"; else ok "the search finds a key that is planted"; fi
 rm -f "$HOMEDIR/planted.txt"
 
-OLD=$SIDECAR; kill -9 "$OLD"
-check "after a crash the program is started again" waitfor 'S=$(sidecar_pid); [ -n "$S" ] && [ "$S" != "$OLD" ] && SIDECAR=$S'
+OLD=$(recorded_pid); [ -n "$OLD" ] || OLD=$SIDECAR
+kill -9 "$OLD"
+check "after a crash the program is started again" waitfor '[ -z "$(recorded_pid)" ] || [ "$(recorded_pid)" != "$OLD" ] && S=$(sidecar_pid) && [ -n "$S" ] && [ "$S" != "$OLD" ] && SIDECAR=$S'
+check "the registry now names the new program" waitfor '[ -n "$(recorded_pid)" ] && [ "$(recorded_pid)" = "$SIDECAR" ]'
 check "the new program runs with the same key" runs_with_the_key "$SIDECAR"
-check "it came back on the same port" [ "$(port_of "$SIDECAR")" = "$PORT" ]
+check "it came back on the same port" [ "$(sed -n 's/.*"port": *\([0-9]*\).*/\1/p' "$REGISTRY" | head -1)" = "$PORT" ]
 sleep 3
 check "the key is still nowhere it must not be after the restart" nowhere
 

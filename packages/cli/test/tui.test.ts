@@ -4,6 +4,7 @@ import { LineEditor } from "../src/tui/editor.ts";
 import { composeFrame, maxInputRows, viewportRows } from "../src/tui/frame.ts";
 import { KeyParser, type Key } from "../src/tui/keys.ts";
 import { Menu, Secret, chipLines, suggestionLines, workLines } from "../src/tui/menu.ts";
+import { runInline } from "../src/tui/inline.ts";
 import { Tui } from "../src/tui/terminal.ts";
 import { Transcript, sanitize } from "../src/tui/transcript.ts";
 import { clip, visibleWidth, wrap } from "../src/tui/wrap.ts";
@@ -87,7 +88,6 @@ describe("wrapping", () => {
       "navvied-eval-fix-off-by-one-preview/src/",
       "range.ts (6 lines).",
     ]);
-    // No slash in reach at all: it still falls back to a hard cut, same as any other unbroken word.
     expect(wrap("a".repeat(12), 5)).toEqual(["aaaaa", "aaaaa", "aa"]);
   });
 
@@ -503,7 +503,6 @@ class FakeOutput extends EventEmitter {
   rows = 12;
   written: string[] = [];
   write(s: string): boolean { this.written.push(s); return true; }
-  /** The screen as a person would see it: the last full text of each row, reconstructed from the writes. */
   screen(): string[] {
     const grid: string[] = Array<string>(this.rows).fill("");
     for (const chunk of this.written) {
@@ -865,14 +864,41 @@ describe("the steps page (Ctrl+O)", () => {
     await settle();
     expect(output.screen().join("\n")).toContain("step line 80");
     expect(output.screen().join("\n")).not.toContain("step line 1\n");
-    input.type("\u001b[H"); // Home
+    input.type("\u001b[H");
     await settle();
     expect(output.screen().join("\n")).toContain("step line 1");
-    input.type("\u001b[F"); // End
+    input.type("\u001b[F");
     await settle();
     expect(output.screen().join("\n")).toContain("step line 80");
-    input.type("\u000f"); // Ctrl+O closes
+    input.type("\u000f");
     await closed;
     t.stop();
+  });
+});
+
+describe("a menu whose question was withdrawn", () => {
+  test("in the whole-screen interface it closes by itself, answers nothing, and gives the screen back", async () => {
+    const { t, output } = tui();
+    t.start();
+    const closed = new AbortController();
+    const pending = t.choose("Allow this website?", [{ label: "Yes" }, { label: "No" }], 0, {}, undefined, closed.signal);
+    await settle();
+    expect(output.screen().join("\n")).toContain("Allow this website?");
+    closed.abort();
+    expect(await pending).toBeUndefined();
+    await settle();
+    expect(output.screen().join("\n")).not.toContain("Allow this website?");
+    expect(await t.choose("Next", [{ label: "A" }], 0, {}, undefined, closed.signal)).toBeUndefined();
+    t.stop();
+  });
+
+  test("in the plain terminal it ends too, and the keyboard is given back", async () => {
+    const input = new FakeInput();
+    const closed = new AbortController();
+    const pending = runInline<string>(input as unknown as NodeJS.ReadStream, { write: () => true }, () => ["Allow this website?"], () => undefined, { signal: closed.signal, value: "closed" });
+    expect(input.raw).toBe(true);
+    closed.abort();
+    expect(await pending).toBe("closed");
+    expect(input.raw).toBe(false);
   });
 });

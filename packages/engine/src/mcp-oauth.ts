@@ -1,39 +1,33 @@
-/**
- * Sign-in for connected programs reached over the web (OAuth 2.1 authorization code with PKCE). The host opens the browser and shows the screen;
- * this module finds the server's sign-in addresses, registers navvied with it when it allows that, waits for the browser to come back to a
- * loopback address of this computer, trades the code for tokens, keeps them (file mode 0600) and renews them when they run out.
- * A token is never printed, logged or put in an error.
- */
+import { lockedChange, readState, writeAtomically } from "./state-file.ts";
+import { isNumber, isText, mapOf, optional, shaped } from "./state-shape.ts";
 import { createHash, randomBytes } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { dirname } from "node:path";
 
-/** What a person may say about the server's sign-in when it cannot register navvied by itself. */
 export interface OAuthClient { clientId?: string; clientSecret?: string; scope?: string }
 
-interface Saved { access: string; refresh?: string; /** In ms since the epoch. */ expires?: number; clientId: string; clientSecret?: string; tokenEndpoint: string }
+interface Saved { access: string; refresh?: string; expires?: number; clientId: string; clientSecret?: string; tokenEndpoint: string }
+
+const isSignIns = mapOf(shaped({ access: isText, refresh: optional(isText), expires: optional(isNumber), clientId: isText, clientSecret: optional(isText), tokenEndpoint: isText }));
 
 const STEP_MS = 15_000;
 const SIGNIN_MS = 5 * 60_000;
 const SOON_MS = 60_000;
 
-/** The tokens of every server, by the server's address, in one file that only this user can read. */
 export class OAuthStore {
   constructor(private readonly file: string) {}
 
   #all(): Record<string, Saved> {
-    try { const v = JSON.parse(readFileSync(this.file, "utf8")) as unknown; return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, Saved>) : {}; } catch { return {}; }
+    return readState<Record<string, Saved>>(this.file, isSignIns) ?? {};
   }
 
   get(url: string): Saved | undefined { return this.#all()[url]; }
 
   set(url: string, saved: Saved | undefined): void {
-    const all = this.#all();
-    if (saved) all[url] = saved; else delete all[url];
-    mkdirSync(dirname(this.file), { recursive: true, mode: 0o700 });
-    writeFileSync(`${this.file}.new`, JSON.stringify(all), { mode: 0o600 });
-    renameSync(`${this.file}.new`, this.file);
+    lockedChange(this.file, () => {
+      const all = this.#all();
+      if (saved) all[url] = saved; else delete all[url];
+      writeAtomically(this.file, JSON.stringify(all));
+    });
   }
 }
 
@@ -42,7 +36,6 @@ export class OAuthError extends Error {}
 const b64 = (bytes: Uint8Array): string => Buffer.from(bytes).toString("base64url");
 const isLoopback = (u: URL): boolean => u.hostname === "127.0.0.1" || u.hostname === "localhost" || u.hostname === "[::1]";
 
-/** An address from the server's own answer, accepted only when a token can travel over it safely. */
 function safe(address: unknown, what: string): string {
   let u: URL;
   try { u = new URL(String(address)); } catch { throw new OAuthError(`the server gave a ${what} that is not an address`); }
@@ -61,7 +54,6 @@ async function getJson(url: string, signal: AbortSignal): Promise<Record<string,
 
 export interface Endpoints { authorize: string; token: string; register?: string }
 
-/** Where to sign in: the server names it (`WWW-Authenticate`, then the well-known documents), and a server that names nothing gets the usual paths on its own address. */
 export async function discover(serverUrl: string, challenge: string | null | undefined, signal: AbortSignal): Promise<Endpoints> {
   const server = new URL(serverUrl);
   const path = server.pathname.replace(/\/$/, "");
@@ -82,7 +74,6 @@ export async function discover(serverUrl: string, challenge: string | null | und
   return { authorize: safe(`${issuer.origin}/authorize`, "sign-in address"), token: safe(`${issuer.origin}/token`, "token address"), register: safe(`${issuer.origin}/register`, "registration address") };
 }
 
-/** What the token address said, in words: the server's own `error` and `error_description`, never a token. */
 async function tokenCall(endpoint: string, form: Record<string, string>, signal: AbortSignal): Promise<{ access: string; refresh?: string; expires?: number }> {
   let res: Response;
   try { res = await fetch(endpoint, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" }, body: new URLSearchParams(form), signal: AbortSignal.any([signal, AbortSignal.timeout(STEP_MS)]) }); }
@@ -96,7 +87,6 @@ async function tokenCall(endpoint: string, form: Record<string, string>, signal:
   return { access: body.access_token, ...(typeof body.refresh_token === "string" ? { refresh: body.refresh_token } : {}), ...(typeof body.expires_in === "number" ? { expires: Date.now() + body.expires_in * 1000 } : {}) };
 }
 
-/** The browser comes back here with the answer. Only this computer can reach the address, and only a request that carries the right `state` counts. */
 async function loopback(state: string): Promise<{ redirect: string; code(signal: AbortSignal, ms: number): Promise<string>; close(): void }> {
   let settle!: { ok(code: string): void; fail(e: Error): void };
   const answer = new Promise<string>((ok, fail) => { settle = { ok, fail }; });
@@ -127,17 +117,13 @@ async function loopback(state: string): Promise<{ redirect: string; code(signal:
 export interface SignIn {
   url: string;
   store: OAuthStore;
-  /** The `WWW-Authenticate` header of the answer that asked for it, when there was one. */
   challenge?: string | null;
   client?: OAuthClient;
-  /** Opens the sign-in page: the host's job (a browser on this computer, or an address shown to the person). */
   open(address: string): void | Promise<void>;
   signal?: AbortSignal;
-  /** How long to wait for the person (a test makes it short). */
   waitMs?: number;
 }
 
-/** Signs in to one server. Resolves when the tokens are kept; rejects with the reason in words. */
 export async function signIn(o: SignIn): Promise<void> {
   const signal = o.signal ?? new AbortController().signal;
   const found = await discover(o.url, o.challenge, signal);
@@ -163,7 +149,6 @@ export async function signIn(o: SignIn): Promise<void> {
   } finally { back.close(); }
 }
 
-/** What a request to one server carries: the kept token, renewed when it is about to run out. */
 export class OAuthSession {
   #renewing: Promise<boolean> | undefined;
 
@@ -177,7 +162,6 @@ export class OAuthSession {
     return s ? `Bearer ${s.access}` : undefined;
   }
 
-  /** Asks for a new token with the one kept for that. False when there is none or the server will not give one: the person signs in again. */
   renew(): Promise<boolean> {
     this.#renewing ??= this.#renew().finally(() => { this.#renewing = undefined; });
     return this.#renewing;
@@ -191,7 +175,6 @@ export class OAuthSession {
       this.store.set(this.url, { ...s, ...got, refresh: got.refresh ?? s.refresh });
       return true;
     } catch (e) {
-      // A server that says the token is no good ends it; one that could not be reached keeps it for the next try.
       if (e instanceof OAuthError && e.message.startsWith("the server refused")) this.store.set(this.url, undefined);
       return false;
     }

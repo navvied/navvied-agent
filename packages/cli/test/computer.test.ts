@@ -1,13 +1,34 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { computerIdOf, computerRegistrationSigned } from "@navvied/protocol";
 import { computerName, connectThisComputer, disconnectThisComputer, relayUrlFor } from "../src/computer.ts";
-import { DeviceStore } from "../src/devices.ts";
+import { computerEventOf, followComputer, type ComputerEvent } from "../src/computer-events.ts";
+import { computerIdentity, savedComputerId } from "../src/computer-identity.ts";
+import { ACCOUNT, fakeAccount } from "./fake-account.ts";
+import { until } from "./helpers.ts";
 
-const account = { server: "https://navvied.test", token: "nv_t", email: "you@example.com" };
-const reply = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
-const store = () => new DeviceStore(join(mkdtempSync(join(tmpdir(), "computer-")), "devices.json"));
+const keyFile = (): string => join(mkdtempSync(join(tmpdir(), "computer-")), "computer-key.json");
+
+describe("the key of this computer", () => {
+  test("is made once, is the same for every program that asks at the same moment, names the computer, and only its owner can read it", async () => {
+    const file = keyFile();
+    const [a, b, c] = await Promise.all([computerIdentity(file), computerIdentity(file), computerIdentity(file)]);
+    expect([b.publicKey, c.publicKey]).toEqual([a.publicKey, a.publicKey]);
+    expect(a.id).toBe(await computerIdOf(a.publicKey));
+    expect((await computerIdentity(file)).publicKey).toBe(a.publicKey);
+    expect(savedComputerId(file)).toBe(a.id);
+    if (process.platform !== "win32") expect(statSync(file).mode & 0o777).toBe(0o600);
+  });
+  test("a damaged key file is reported and never replaced by a new key", async () => {
+    const file = keyFile();
+    writeFileSync(file, "{ half");
+    await expect(computerIdentity(file)).rejects.toThrow("damaged");
+    expect(readFileSync(file, "utf8")).toBe("{ half");
+    expect(savedComputerId(file)).toBeUndefined();
+  });
+});
 
 describe("this computer as one of the account's computers", () => {
   test("a Mac is called what its owner named it; a network name that is only an address is never used", () => {
@@ -19,35 +40,58 @@ describe("this computer as one of the account's computers", () => {
     expect(relayUrlFor("https://navvied.com/")).toBe("wss://navvied.com/relay/ws");
     expect(relayUrlFor("http://127.0.0.1:8803")).toBe("ws://127.0.0.1:8803/relay/ws");
   });
-  test("joining tells the account the name and a new secret, and keeps a device that needs no question; joining again keeps the same secret", async () => {
-    const devices = store();
-    const sent: { name: string; secret: string; auth: string }[] = [];
-    const send = (async (_url: string, init: RequestInit) => { sent.push({ ...JSON.parse(String(init.body)), auth: (init.headers as Record<string, string>).authorization }); return reply(201, { id: "11111111-1111-1111-1111-111111111111" }); }) as unknown as typeof fetch;
-    expect(await connectThisComputer(send, account, devices, "Zoe's laptop")).toBe(true);
-    const d = devices.list()[0]!;
-    expect(d).toMatchObject({ kind: "relay", label: "Zoe's laptop", account: "11111111-1111-1111-1111-111111111111" });
-    expect(d.pending).toBeUndefined();
-    expect(sent[0]).toMatchObject({ name: "Zoe's laptop", secret: d.secret, auth: "Bearer nv_t" });
-    expect(sent[0]!.secret).toHaveLength(43);
-    expect(await connectThisComputer(send, account, devices, "Zoe's laptop")).toBe(false);
-    expect(devices.list()).toHaveLength(1);
-    expect(sent[1]!.secret).toBe(sent[0]!.secret);
+  test("joining sends the name, the public key and a proof of the private one bound to this sign-in, and joining again is the same computer", async () => {
+    const file = keyFile(), account = fakeAccount();
+    const id = await connectThisComputer(account.send, ACCOUNT, file, "Zoe's laptop");
+    const identity = await computerIdentity(file);
+    expect(id).toBe(identity.id);
+    expect(await connectThisComputer(account.send, ACCOUNT, file, "Zoe's laptop")).toBe(id);
+    const sent = { name: "Zoe's laptop", key: identity.publicKey, proof: expect.any(String) };
+    expect(account.bodies).toEqual([sent, sent]);
+    for (const body of account.bodies) expect(await computerRegistrationSigned(identity.publicKey, body.proof as string, ACCOUNT.token)).toBe(true);
   });
-  test("a server that refuses leaves nothing behind", async () => {
-    const devices = store();
-    const send = (async () => reply(422, { error: { message: "An account can connect 10 computers. Remove one first.", type: "invalid" } })) as unknown as typeof fetch;
-    await expect(connectThisComputer(send, account, devices, "pc")).rejects.toThrow("10 computers");
-    expect(devices.list()).toEqual([]);
+  test("a server that refuses is told in its words, and one that no longer knows the sign-in says to sign in again", async () => {
+    const account = fakeAccount();
+    account.refuseConnect(422);
+    await expect(connectThisComputer(account.send, ACCOUNT, keyFile(), "pc")).rejects.toThrow("refused");
+    account.refuseConnect(401);
+    await expect(connectThisComputer(account.send, ACCOUNT, keyFile(), "pc")).rejects.toThrow("/login");
   });
-  test("leaving takes it off the account and forgets the device", async () => {
-    const devices = store();
-    const calls: string[] = [];
-    const send = (async (url: string, init: RequestInit) => { calls.push(`${init.method} ${new URL(url).pathname}`); return reply(init.method === "POST" ? 201 : 200, { id: "22222222-2222-2222-2222-222222222222" }); }) as unknown as typeof fetch;
-    await connectThisComputer(send, account, devices, "pc");
-    const forgotten: string[] = [];
-    await disconnectThisComputer(send, account, devices, (id) => { forgotten.push(id); devices.remove(id); });
-    expect(calls).toEqual(["POST /api/account/computers", "DELETE /api/account/computers/22222222-2222-2222-2222-222222222222"]);
-    expect(forgotten).toHaveLength(1);
-    expect(devices.list()).toEqual([]);
+  test("leaving removes this computer from the account, and does nothing for a computer that never joined", async () => {
+    const file = keyFile(), account = fakeAccount();
+    await disconnectThisComputer(account.send, ACCOUNT, file);
+    expect(account.calls).toEqual([]);
+    const id = await connectThisComputer(account.send, ACCOUNT, file, "pc");
+    await disconnectThisComputer(account.send, ACCOUNT, file);
+    expect(account.calls.at(-1)).toBe(`DELETE /api/account/computers/${id}`);
+  });
+});
+
+describe("following the account's devices", () => {
+  test("only whole, known events are taken; anything else is passed over", () => {
+    expect(computerEventOf(JSON.stringify({ t: "devices", devices: [{ key: "k", name: "n" }, { key: 1 }] }))).toEqual({ t: "devices", devices: [{ key: "k", name: "n" }] });
+    expect(computerEventOf(JSON.stringify({ t: "removed", key: "k" }))).toEqual({ t: "removed", key: "k" });
+    expect(computerEventOf(JSON.stringify({ t: "added", key: "k" }))).toBeUndefined();
+    expect(computerEventOf(JSON.stringify({ t: "something" }))).toBeUndefined();
+    expect(computerEventOf("not json")).toBeUndefined();
+  });
+  test("events arrive as they are pushed, a signed-out stream says so, and the answers 401 and 404 are told apart", async () => {
+    const account = fakeAccount([{ key: "k1", name: "One" }]);
+    const heard: ComputerEvent[] = [];
+    const following = followComputer(account.send, ACCOUNT, new AbortController().signal, (e) => heard.push(e));
+    await until(() => heard.length === 1);
+    account.push({ t: "added", key: "k2", name: "Two" });
+    account.push({ t: "signed-out" });
+    account.end();
+    expect(await following).toBe("signed-out");
+    expect(heard.map((e) => e.t)).toEqual(["devices", "added", "signed-out"]);
+    for (const [status, end] of [[401, "signed-out"], [404, "not-connected"], [500, "ended"]] as const) {
+      account.refuseEvents(status);
+      expect(await followComputer(account.send, ACCOUNT, new AbortController().signal, () => undefined)).toBe(end);
+    }
+  });
+  test("a stream that says nothing at all, not even its ping, is given up on", async () => {
+    const silent = (async (_: string, init: RequestInit) => new Response(new ReadableStream({ start(c) { init.signal!.addEventListener("abort", () => c.error(new Error("aborted"))); } }))) as unknown as typeof fetch;
+    expect(await followComputer(silent, ACCOUNT, new AbortController().signal, () => undefined, () => undefined, 30)).toBe("ended");
   });
 });

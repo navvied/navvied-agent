@@ -74,7 +74,7 @@ export class Renderer {
       case "usage": this.#lastUsage = { ctx: e.ctx, win: e.win }; return;
       case "retry": io.stderr.write(`${paint(c, "dim", retryLine(e))}\n`); return;
       case "notice": io.stderr.write(`${paint(c, "yellow", "note:")} ${e.msg}\n`); return;
-      case "error": io.stderr.write(`${paint(c, "red", "error:")} ${e.msg}\n`); return;
+      case "error": case "state.refused": io.stderr.write(`${paint(c, "red", "error:")} ${e.msg}\n`); return;
       case "checkpoints":
         io.stderr.write(e.items.length ? e.items.map((cp, i) => `  ${i + 1}  ${cp.id}  ${ago(cp.at)}  ${oneLine(cp.label, 70)}  (${cp.repos.join(", ")})`).join("\n") + "\n" : "no checkpoints yet\n");
         return;

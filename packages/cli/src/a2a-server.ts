@@ -1,22 +1,14 @@
-/**
- * Being asked by other agents (`navvied serve --a2a`): the Agent Card, and JSON-RPC calls (`message/send`, `message/stream`, `tasks/get`,
- * `tasks/cancel`) from agents that hold a token made on this computer. Off unless started. A peer has no authority here:
- *  - it is who its token says, never what a request says;
- *  - what it writes is framed as another agent's words before any model reads it;
- *  - it cannot choose a permission mode; the conversation runs in the mode the person set for peers (plan unless changed);
- *  - everything is bounded: request size, rate, tasks at once, conversations kept, turns per conversation, time per task, answer size.
- * Each peer has conversations of its own (a context is its own: another peer cannot name it), run by a `TaskRunner`.
- */
+import { failedRequest, type Report } from "./failed-request.ts";
+import { bearerOf } from "@navvied/protocol";
 import { A2A_ERR as ERR, CARD_PATH, CARD_PATH_LEGACY, FINAL_STATES, a2aNow, agentCard, newId, redact, rpcError, rpcResult, textMessage, textOf, untrusted, type Skill, type TaskState } from "@navvied/engine";
 import type { PromptFrom } from "@navvied/protocol";
 import type { A2aLimits } from "./a2a-config.ts";
 import type { PeerTokens } from "./a2a-tokens.ts";
 
-export interface RunJob { peer: string; context: string; /** Who is asking, for the screens: the name of the token and the label the sender gave itself (never the token). */ from: PromptFrom; /** Already framed as another agent's words. */ text: string; signal: AbortSignal; /** Words of the answer as they are written. */ progress(text: string): void }
+export interface RunJob { peer: string; context: string; from: PromptFrom; text: string; signal: AbortSignal; progress(text: string): void }
 export interface RunResult { state: "completed" | "failed"; text: string }
 export interface TaskRunner {
   run(job: RunJob): Promise<RunResult>;
-  /** The conversation is closed and forgotten. */
   drop(peer: string, context: string): void;
   close(): void;
 }
@@ -28,17 +20,15 @@ export interface A2aServerOptions {
   card: { name: string; description: string; version: string; skills: Skill[] };
   host: string;
   port: number;
-  /** What the card says this server is reached at (default: the address it listens on). */
   url?: string;
   now?: () => number;
-  /** One line per exchange for the person's record (no secret is in it). */
+  report?: Report;
   audit?: (line: { at: string; peer: string; task: string; what: "asked" | "answered" | "refused"; text: string }) => void;
 }
 
 export interface A2aServer {
   port: number;
   url: string;
-  /** One request exactly as a direct one: the relay's forwarder calls this with what it received and the address it came from (for the limit on wrong tokens). */
   handle(req: Request, address?: string): Promise<Response>;
   stop(): Promise<void>;
 }
@@ -47,7 +37,6 @@ interface Context { peer: string; id: string; turns: number; busy: boolean; last
 interface Rec {
   id: string; peer: string; context: string; state: TaskState; answer: string; created: number; finished?: number;
   abort: AbortController; done: Promise<void>; listen: Set<(event: object) => void>;
-  /** What was said so far, for a stream that is opened after the words began (bounded like an answer). */
   said: string[]; saidChars: number;
 }
 
@@ -55,7 +44,6 @@ const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
 const CONTEXT_ID = /^[\w.:-]{1,128}$/;
 const LABEL_CHARS = 64;
 
-/** Who is asking: `name` is the token's (trusted); `agent` is the label the sender wrote in `metadata.agent` (plain text, cut, no control characters), or the token's name when it wrote none. */
 function fromOf(peer: string, metadata: unknown): PromptFrom {
   const label = (metadata as { agent?: unknown } | null)?.agent;
   const clean = typeof label === "string" ? label.replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2066-\u2069]/g, " ").replace(/\s+/g, " ").trim().slice(0, LABEL_CHARS) : "";
@@ -75,7 +63,6 @@ export function startA2aServer(o: A2aServerOptions): A2aServer {
   const hits = new Map<string, number[]>();
   const loopbackOnly = LOOPBACK.has(o.host);
   const wrong = new Map<string, number[]>();
-  /** Wrong tokens from one address: after the limit in an hour, even a right one is turned away until the hour has passed. */
   const locked = (address: string): boolean => { const t = now(); const recent = (wrong.get(address) ?? []).filter((x) => t - x < 3_600_000); wrong.set(address, recent); return recent.length >= L.wrongPerHour; };
 
   const json = (body: unknown, status = 200, extra: Record<string, string> = {}): Response => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", "cache-control": "no-store", "x-content-type-options": "nosniff", ...extra } });
@@ -116,7 +103,6 @@ export function startA2aServer(o: A2aServerOptions): A2aServer {
     o.audit?.({ at: a2aNow(now()), peer: rec.peer, task: rec.id, what: "answered", text: answer.slice(0, 200) });
   };
 
-  /** A conversation for this peer to talk in: the one it named, or a new one, making room by letting the oldest idle one go. */
   const room = (peer: string, named: string | undefined): Context | number => {
     const had = named ? contexts.get(keyOf(peer, named)) : undefined;
     if (had) return had;
@@ -136,7 +122,6 @@ export function startA2aServer(o: A2aServerOptions): A2aServer {
     return ctx;
   };
 
-  /** Starts a task for the message in `params`, or says why not as `[code, words]`. */
   const start = (peer: string, params: unknown): Rec | [number, string] => {
     const message = (params as { message?: unknown } | null)?.message as { role?: unknown; parts?: unknown; contextId?: unknown; taskId?: unknown; metadata?: unknown } | undefined;
     if (!message || typeof message !== "object" || !Array.isArray(message.parts)) return [ERR.params, "send a message with parts: {\"message\": {\"role\": \"user\", \"parts\": [{\"kind\": \"text\", \"text\": \"...\"}]}}"];
@@ -173,17 +158,19 @@ export function startA2aServer(o: A2aServerOptions): A2aServer {
   const stream = (id: unknown, rec: Rec): Response => {
     const enc = new TextEncoder();
     let off = (): void => undefined;
+    let open = true;
     const body = new ReadableStream<Uint8Array>({
       start(c) {
-        const send = (event: object): void => { try { c.enqueue(enc.encode(`data: ${JSON.stringify(rpcResult(id, event))}\n\n`)); } catch { /* the reader has gone */ } };
-        const listener = (event: object): void => { send(event); if ((event as { final?: boolean }).final) { rec.listen.delete(listener); try { c.close(); } catch { /* closed */ } } };
+        const send = (event: object): void => { if (open) c.enqueue(enc.encode(`data: ${JSON.stringify(rpcResult(id, event))}\n\n`)); };
+        const close = (): void => { if (!open) return; open = false; c.close(); };
+        const listener = (event: object): void => { send(event); if ((event as { final?: boolean }).final) { rec.listen.delete(listener); close(); } };
         send(view(rec, false));
-        if (rec.finished !== undefined) { if (rec.answer) send({ kind: "artifact-update", taskId: rec.id, contextId: rec.context, artifact: { artifactId: `${rec.id}-answer`, name: "answer", parts: [{ kind: "text", text: rec.answer }] }, lastChunk: true }); send({ kind: "status-update", taskId: rec.id, contextId: rec.context, status: { state: rec.state, timestamp: a2aNow(rec.finished) }, final: true }); c.close(); return; }
+        if (rec.finished !== undefined) { if (rec.answer) send({ kind: "artifact-update", taskId: rec.id, contextId: rec.context, artifact: { artifactId: `${rec.id}-answer`, name: "answer", parts: [{ kind: "text", text: rec.answer }] }, lastChunk: true }); send({ kind: "status-update", taskId: rec.id, contextId: rec.context, status: { state: rec.state, timestamp: a2aNow(rec.finished) }, final: true }); close(); return; }
         for (const t of rec.said) send(words(rec, t));
         rec.listen.add(listener);
         off = () => rec.listen.delete(listener);
       },
-      cancel() { off(); },
+      cancel() { open = false; off(); },
     });
     return new Response(body, { headers: { "content-type": "text/event-stream", "cache-control": "no-store", "x-content-type-options": "nosniff" } });
   };
@@ -218,16 +205,20 @@ export function startA2aServer(o: A2aServerOptions): A2aServer {
     }
   };
 
+  const report = o.report ?? ((line: string) => { process.stderr.write(line); });
   const handle = async (req: Request, address = "local"): Promise<Response> => {
+    try { return await judged(req, address); } catch (failure) { return failedRequest(failure, req, report); }
+  };
+
+  const judged = async (req: Request, address: string): Promise<Response> => {
     {
       const url = new URL(req.url);
-      // A page in a browser can reach a loopback address by a name it controls: only the names of this computer are served there.
       if (loopbackOnly && !LOOPBACK.has(url.hostname)) return new Response("forbidden\n", { status: 403 });
       if (req.method === "GET" && (url.pathname === CARD_PATH || url.pathname === CARD_PATH_LEGACY)) return json(agentCard({ ...o.card, url: `${o.url ?? shown}/` }));
       if (req.method !== "POST" || !PATHS.has(url.pathname)) return new Response("not found\n", { status: 404 });
-      // Only a browser sends these, and a page must never be able to make this computer's agent work.
       if (req.headers.get("origin") !== null || (req.headers.get("sec-fetch-site") ?? "none") === "cross-site") return new Response("forbidden\n", { status: 403 });
-      const bearer = /^Bearer (.+)$/i.exec(req.headers.get("authorization") ?? "")?.[1]?.trim();
+      const header = req.headers.get("authorization");
+      const bearer = header !== null && /^Bearer\s+\S/.test(header) ? bearerOf(header) : "";
       if (locked(address)) return new Response("too many wrong tokens\n", { status: 429, headers: { "retry-after": "3600" } });
       const peer = bearer ? o.tokens.who(bearer) : undefined;
       if (!peer) { wrong.set(address, [...(wrong.get(address) ?? []), now()]); return new Response("unauthorised\n", { status: 401, headers: { "www-authenticate": "Bearer" } }); }

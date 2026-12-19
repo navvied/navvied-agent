@@ -1,8 +1,13 @@
 export * from "./types.ts";
-export { LIMITS, MAX_PROMPT_BYTES, MAX_SEALED_FRAME, isBaseAddress, validateCommand } from "./validate.ts";
+export * from "./device-words.ts";
+export { requestIdOf, withRequestId } from "./request-id.ts";
+export * from "./lasting-access.ts";
+export { LIMITS, MAX_PROMPT_BYTES, MAX_SEALED_FRAME, MOST_STOP_WAIT_S, isBaseAddress, validateCommand } from "./validate.ts";
 export { EventEncoder, LineSplitter, MAX_LINE, RecentIds, encodeCommand, parseCommand, parseEvent } from "./codec.ts";
-export { MOST_WATCHED, Opener, SECRET_BYTES, Sealer, fromBase64Url, hashProof, newSecret, pairingCode, pairingFrom, pairingLink, secretFromLink, toBase64Url, type Pairing, type Role } from "./secure-channel.ts";
+export { MOST_WATCHED, Opener, Sealer, fromBase64Url, toBase64Url, type Role, type SealedLink } from "./secure-channel.ts";
 export * from "./qr.ts";
 export { REFUSED, classifyFile, type DocumentExtension, type FileClass } from "./file-kind.ts";
 export * from "./schedule-when.ts";
 export { noWindowSaid, screenStepTitle } from "./screen-steps.ts";
+export { MOST_ADMITTED, pairingSigned, signPairing, answerLink, computerIdOf, computerRegistrationSigned, signComputerRegistration, deviceCode, exportIdentity, importIdentity, inviteFromLink, inviteLink, isPublicKey, keyHashOf, newIdentity, offerLink, relayHelloSigned, signRelayHello, type Identity, type RelayHello } from "./device-key.ts";
+export { bearerOf } from "./bearer.ts";

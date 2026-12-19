@@ -43,13 +43,19 @@ export WEBKIT_DISABLE_DMABUF_RENDERER=1 WEBKIT_DISABLE_COMPOSITING_MODE=1 GDK_BA
 "$APP" >"$WORK/app.out" 2>&1 & APP_PID=$!; pids+=("$APP_PID")
 ID=$(sed -n 's/.*"identifier": *"\([^"]*\)".*/\1/p' "$HERE/src-tauri/tauri.conf.json")
 LOG=$HOMEDIR/.local/share/$ID/logs/navvied.log
+# The engine records where it listens in its registry; the app's log must not be read for the port.
+REGISTRY=$HOMEDIR/.local/state/navvied/engine.json
 
 waitfor() { for _ in $(seq 1 160); do eval "$1" && return 0; sleep 0.25; done; return 1; }
 sidecar_pid() { pgrep -P "$APP_PID" -f "$(basename "$NAV")" | head -1; }
+recorded_pid() { sed -n 's/.*"pid": *\([0-9]*\).*/\1/p' "$REGISTRY" | head -1; }
 
 check "the app starts the program, with a model connected" waitfor 'SIDECAR=$(sidecar_pid); [ -n "$SIDECAR" ] && grep -q navvied-ready "$LOG" 2>/dev/null'
 [ -n "${SIDECAR:-}" ] || { echo "the program never started; app output:"; tail -5 "$WORK/app.out"; exit 1; }
-PORT=$(grep -o '"port":[0-9]*' "$LOG" | head -1 | cut -d: -f2)
+check "the engine writes its registry (engine.json)" waitfor '[ -s "$REGISTRY" ]'
+PORT=$(sed -n 's/.*"port": *\([0-9]*\).*/\1/p' "$REGISTRY" | head -1)
+[ -n "$PORT" ] || { echo "the registry names no port; registry:"; cat "$REGISTRY" 2>/dev/null; exit 1; }
+check "the registry names the program's own process" waitfor '[ "$(recorded_pid)" = "$SIDECAR" ]'
 
 code() { curl -s -H "Authorization: Bearer hidpi-check-canary-0123456789" -o /dev/null -w '%{http_code}' "$@"; }
 check "the sidecar answers /api/info with the token" [ "$(code "http://127.0.0.1:$PORT/api/info")" = 200 ]

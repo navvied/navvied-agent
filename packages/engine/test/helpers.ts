@@ -1,3 +1,4 @@
+import { TestDevices } from "./test-devices.ts";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -55,6 +56,7 @@ export class ScriptedProvider implements Provider {
 }
 
 export interface Rig {
+  devices: TestDevices;
   engine: Engine;
   provider: ScriptedProvider;
   events: EngineEvent[];
@@ -90,7 +92,8 @@ export function rig(script: (req: ModelRequest, n: number, dir: string) => Step,
   const events: EngineEvent[] = [];
   const provider = new ScriptedProvider((req, n) => script(req, n, dir));
   const waiting = new Set<() => void>();
-  const engine = new Engine({ provider, cwd: dir, window: 100_000, emit: (e) => { events.push(e); for (const check of waiting) check(); }, heartbeatMs: 0, ...opts });
+  const devices = new TestDevices();
+  const engine = new Engine({ provider, cwd: dir, window: 100_000, emit: (e) => { events.push(e); for (const check of waiting) check(); }, heartbeatMs: 0, originBook: devices.book, ...opts });
   const when = (pred: () => boolean): Promise<void> => new Promise((resolve) => {
     const check = (): void => { if (!pred()) return; waiting.delete(check); resolve(); };
     waiting.add(check);
@@ -105,7 +108,7 @@ export function rig(script: (req: ModelRequest, n: number, dir: string) => Step,
   };
   const of = <K extends EngineEvent["ev"]>(ev: K, from = 0) => events.slice(from).filter((e): e is Extract<EngineEvent, { ev: K }> => e.ev === ev);
   return {
-    engine, provider, events, dir, turn, of, when,
+    engine, provider, events, dir, turn, of, when, devices,
     send: (cmd) => engine.handle(cmd),
     text: (from = 0) => of("text", from).map((e) => e.text).join(""),
     // The folder is removed now when it can be; when a program of the engine still holds it (Windows), `cleanupAll` removes it once that has exited.

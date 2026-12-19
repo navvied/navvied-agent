@@ -9,6 +9,7 @@ packages/cli/test/accounts.test.ts
 packages/cli/test/known-effort.test.ts
 packages/cli/test/logins.test.ts
 packages/cli/test/presets.test.ts
+packages/cli/test/program-tools.test.ts
 packages/engine/src/agents.ts
 packages/engine/src/providers/messages-api.ts
 packages/engine/src/signin-program.ts
@@ -23,4 +24,5 @@ packages/stream-engine/src/codex-translate.ts
 packages/stream-engine/src/index.ts
 packages/stream-engine/test/codex-engine.test.ts
 packages/stream-engine/test/codex-translate.test.ts
+packages/stream-engine/test/fake-codex-lent.ts
 packages/stream-engine/test/program-env.test.ts

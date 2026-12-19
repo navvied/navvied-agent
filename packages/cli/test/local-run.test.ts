@@ -54,7 +54,7 @@ async function computer(o: { cloud?: false | "flag"; runtime?: boolean; model?: 
   const file = configPath(env);
   mkdirSync(dirname(file), { recursive: true });
   writeFileSync(file, JSON.stringify({ models: { m: { baseUrl: "http://127.0.0.1:1/v1", model: "x", window: 1000 }, ...(o.stale ? { "local-old": { local: { repo: REPO, file: FILE, window: 8192 }, model: "old" } } : {}) } }));
-  const hub = createHub({ json: false, yes: false, thinking: false, cwd: work, ...(o.cloud === "flag" ? { sandboxed: true } : {}) } as never, fakeIO({ env }).io, { probe: () => probe(o.memory), watch: false, import: false });
+  const hub = createHub({ json: false, yes: false, thinking: false, cwd: work, ...(o.cloud === "flag" ? { sandboxed: true } : {}) } as never, fakeIO({ env }).io, { engine: true, probe: () => probe(o.memory), watch: false, import: false });
   hubs.push(hub);
   const got: Ev[] = [];
   hub.attach({ send: (line) => { got.push(JSON.parse(String(line))); } }, 0);

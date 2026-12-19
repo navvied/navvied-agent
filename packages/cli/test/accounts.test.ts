@@ -17,7 +17,6 @@ afterAll(async () => { await Promise.all(hubs.map((h) => h.stop())); dirs.forEac
 const CLAUDE = "/bin/claude", CODEX = "/bin/codex";
 const SIGNED = JSON.stringify({ loggedIn: true, authMethod: "claude.ai", email: "me@example.com", subscriptionType: "max" });
 
-/** A computer with these programs, each answering what a real one answers to the two questions that are asked of it. */
 const system = (o: { claude?: boolean; codex?: boolean; claudeSigned?: boolean; codexSigned?: boolean; npm?: boolean } = {}) => fakeSystem({
   installed: { ...(o.claude ? { claude: CLAUDE } : {}), ...(o.codex ? { codex: CODEX } : {}), ...(o.npm ? { npm: "/bin/npm" } : {}) },
   runs: {
@@ -28,7 +27,6 @@ const system = (o: { claude?: boolean; codex?: boolean; claudeSigned?: boolean; 
   },
 });
 
-/** The installer of Claude as this computer runs it: the sh line, or the PowerShell line on Windows. */
 const CLAUDE_ARGV = process.platform === "win32" ? ["powershell", "-NoProfile", "-Command", CLAUDE_INSTALL.windows] : ["sh", "-c", CLAUDE_INSTALL.unix];
 const CLAUDE_RUN = CLAUDE_ARGV.join(" ");
 
@@ -166,7 +164,7 @@ describe("through the hub", () => {
     const hub = createHub({ json: false, yes: false, thinking: false, cwd: work } as never, fakeIO({ env, system: system({ codex: true, codexSigned: true }) }).io, { watch: false, import: false });
     hubs.push(hub);
     const got: { ev: string; items?: unknown[] }[] = [];
-    hub.attach({ send: (line) => { got.push(JSON.parse(String(line))); } }, 0);
+    hub.attach({ owner: true, send: (line) => { got.push(JSON.parse(String(line))); } }, 0);
     hub.command(JSON.stringify({ cmd: "accounts" }), () => undefined);
     await until(() => got.some((e) => e.ev === "accounts"));
     expect(got.find((e) => e.ev === "accounts")!.items).toEqual([{ id: "navvied", signedIn: true, email: "owner@example.com" }, { id: "claude-code", installed: false }, { id: "codex", installed: true, version: "0.9.1", signedIn: true }]);

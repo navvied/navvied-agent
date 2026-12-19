@@ -1,10 +1,10 @@
 #![allow(dead_code)]
+use navvied_desktop_core::engine::EngineCommand;
 use navvied_desktop_core::logs::Logger;
 use navvied_desktop_core::redact::Redactor;
-use navvied_desktop_core::spawn::OsSpawner;
-use navvied_desktop_core::supervisor::{Clock, Config, Event, Supervisor};
 use navvied_desktop_core::token::Token;
 use std::path::PathBuf;
+use std::process::Stdio;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
@@ -12,38 +12,11 @@ use std::time::{Duration, Instant};
 
 pub const FAKE: &str = env!("CARGO_BIN_EXE_fake-sidecar");
 
-/// Time that only moves when asked: a pause costs nothing and the one-minute window can be crossed on purpose.
-pub struct FakeClock {
-    now: Mutex<Duration>,
-    pub sleeps: Mutex<Vec<Duration>>,
-}
-
-impl FakeClock {
-    pub fn new() -> Arc<FakeClock> {
-        Arc::new(FakeClock { now: Mutex::new(Duration::ZERO), sleeps: Mutex::new(Vec::new()) })
-    }
-    pub fn advance(&self, d: Duration) {
-        *self.now.lock().unwrap() += d;
-    }
-}
-
-impl Clock for FakeClock {
-    fn now(&self) -> Duration {
-        *self.now.lock().unwrap()
-    }
-    fn sleep(&self, d: Duration) {
-        self.sleeps.lock().unwrap().push(d);
-        self.advance(d);
-        std::thread::sleep(Duration::from_millis(1));
-    }
-}
-
-pub struct Rig {
-    pub sup: Option<Supervisor>,
-    pub events: Receiver<Event>,
-    pub logger: Arc<Logger>,
-    pub token: Token,
-    pub clock: Arc<FakeClock>,
+pub fn free_port() -> u16 {
+    let l = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let p = l.local_addr().unwrap().port();
+    drop(l);
+    p
 }
 
 /// A fresh folder, never shared: two calls with the same `name` (as `real_navvied.rs`'s three tests all pass
@@ -59,64 +32,140 @@ pub fn temp_dir(name: &str) -> PathBuf {
     d
 }
 
+/// What the old supervisor `Config` was: enough to launch the engine and reach it. The supervisor is gone; the
+/// engine now carries its own key and port, and the test rig only needs to start the program and watch its ready line.
+pub struct Config {
+    pub program: PathBuf,
+    pub extra_env: Vec<(String, String)>,
+}
+
+impl Config {
+    pub fn new(program: PathBuf, _cwd: PathBuf, _token: Token) -> Config {
+        Config { program, extra_env: Vec::new() }
+    }
+}
+
 pub fn config(env: &[(&str, &str)]) -> Config {
     let mut cfg = Config::new(PathBuf::from(FAKE), std::env::temp_dir(), Token::generate().unwrap());
-    cfg.ready_timeout = Duration::from_secs(5);
-    cfg.stop_grace = Duration::from_millis(600);
     cfg.extra_env = env.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
     cfg
 }
 
-pub fn start_with(cfg: Config, log_file: Option<PathBuf>, on_each: impl Fn(&Event, &FakeClock) + Send + 'static) -> Rig {
-    let redactor = Arc::new(Redactor::new());
-    redactor.add(cfg.token.expose());
-    let logger = Arc::new(Logger::new(redactor, log_file));
-    let clock = FakeClock::new();
-    let (tx, events) = mpsc::channel();
-    let c2 = clock.clone();
-    let token = cfg.token.clone();
-    let sup = Supervisor::start(
-        cfg,
-        Arc::new(OsSpawner { logger: logger.clone() }),
-        clock.clone(),
-        logger.clone(),
-        Box::new(move |e| {
-            on_each(&e, &c2);
-            let _ = tx.send(e);
-        }),
-    );
-    Rig { sup: Some(sup), events, logger, token, clock }
+/// The engine as the app sees it: its port and its key, both taken from what the engine said and what it registered.
+pub struct Engine2 {
+    pub port: u16,
+    pub token: Token,
 }
 
-pub fn start(cfg: Config) -> Rig {
-    start_with(cfg, None, |_, _| {})
+pub struct Rig {
+    pub child: std::process::Child,
+    pub lines: Receiver<String>,
+    pub logger: Arc<Logger>,
+    pub token: Token,
+    port: Mutex<Option<u16>>,
 }
 
 impl Rig {
-    /// The next event of the kind `pick` accepts; anything else on the way is returned with it.
-    pub fn wait<T>(&self, pick: impl Fn(&Event) -> Option<T>) -> (T, Vec<Event>) {
+    /// The port the engine says it holds; waits for the line the same way the app does. Called again after `start`
+    /// (as the reaper test does), it answers from what the first call already heard.
+    pub fn running(&mut self) -> u16 {
+        if let Some(port) = *self.port.lock().unwrap_or_else(|e| e.into_inner()) {
+            return port;
+        }
+        let end = Instant::now() + Duration::from_secs(10);
         let mut seen = Vec::new();
-        let end = Instant::now() + Duration::from_secs(20);
         while Instant::now() < end {
-            if let Ok(e) = self.events.recv_timeout(Duration::from_millis(100)) {
-                if let Some(t) = pick(&e) {
-                    return (t, seen);
+            if let Ok(line) = self.lines.recv_timeout(Duration::from_millis(50)) {
+                seen.push(line.clone());
+                if let Some(port) = ready_port(&line) {
+                    *self.port.lock().unwrap_or_else(|e| e.into_inner()) = Some(port);
+                    return port;
                 }
-                seen.push(e);
             }
         }
-        panic!("the expected event never came; saw {seen:?}");
-    }
-
-    pub fn running(&self) -> u16 {
-        self.wait(|e| if let Event::Running { port, .. } = e { Some(*port) } else { None }).0
+        let _ = self.child.try_wait();
+        panic!("the engine never said it was ready; saw {seen:?}; child pid {}", self.child.id());
     }
 
     pub fn stop(&mut self) {
-        if let Some(s) = self.sup.take() {
-            s.stop();
+        // Closing its input is how the app ends the program; anything still alive after a grace is killed.
+        let _ = self.child.stdin.take();
+        let end = Instant::now() + Duration::from_secs(5);
+        loop {
+            if Instant::now() >= end {
+                let _ = self.child.kill();
+                break;
+            }
+            if let Ok(Some(_)) = self.child.try_wait() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
         }
+        let _ = self.child.wait();
     }
+}
+
+/// `port` out of a ready line: `navvied-ready {"port":N,...}`.
+fn ready_port(line: &str) -> Option<u16> {
+    let rest = line.strip_prefix("navvied-ready ")?;
+    let json: serde_json::Value = serde_json::from_str(rest).ok()?;
+    json.get("port")?.as_u64().map(|p| p as u16)
+}
+
+/// Starts the engine the way the app does and waits for it: the program runs, its key is generated, its port is
+/// free, and the rig is left watching its output until `stop`.
+pub fn start(cfg: Config) -> Rig {
+    start_with(cfg, None)
+}
+
+pub fn start_with(cfg: Config, log_file: Option<PathBuf>) -> Rig {
+    let redactor = Arc::new(Redactor::new());
+    let token = Token::generate().unwrap();
+    redactor.add(token.expose());
+    let logger = Arc::new(Logger::new(redactor, log_file));
+    let dir = temp_dir("engine");
+    let port = free_port();
+    let mut cmd = EngineCommand::new(cfg.program, dir);
+    cmd.args = vec!["serve".into(), "--http".into(), "--port".into(), port.to_string()];
+    cmd.env = cfg
+        .extra_env
+        .into_iter()
+        .chain([
+            ("NAVVIED_SERVE_TOKEN".to_owned(), token.expose().to_owned()),
+            ("NAVVIED_NO_UPDATE".to_owned(), "1".to_owned()),
+        ])
+        .collect();
+    let mut child_cmd = std::process::Command::new(&cmd.program);
+    child_cmd.args(&cmd.args).envs(cmd.env.iter().map(|(k, v)| (k, v))).current_dir(&cmd.cwd);
+    navvied_desktop_core::tree::Tree::prepare(&mut child_cmd);
+    let mut child = child_cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap_or_else(|why| panic!("the engine would not start: {why}"));
+    let (tx, lines) = mpsc::channel();
+    let mut streams: Vec<Box<dyn std::io::Read + Send>> = Vec::with_capacity(2);
+    if let Some(s) = child.stdout.take() { streams.push(Box::new(s)); }
+    if let Some(s) = child.stderr.take() { streams.push(Box::new(s)); }
+    for stream in streams {
+        let tx = tx.clone();
+        let log = logger.clone();
+        std::thread::spawn(move || {
+            use std::io::{BufRead, BufReader};
+            for line in BufReader::new(stream).lines().map_while(Result::ok) {
+                log.log("engine", &line);
+                if tx.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+    }
+    drop(tx);
+    let mut rig = Rig { child, lines, logger, token: token.clone(), port: Mutex::new(None) };
+    let said = rig.running();
+    assert_eq!(said, port, "the engine holds another port than the one offered");
+    rig
 }
 
 pub fn alive(pid: u32) -> bool {

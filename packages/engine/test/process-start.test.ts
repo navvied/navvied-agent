@@ -44,7 +44,7 @@ describe("programs are started through one door", () => {
   });
 
   test("only navvied starting itself is handed this program's whole environment", () => {
-    expect(productFiles().filter((f) => textOf(f).includes("forNavvied(")).sort()).toEqual(["cli/src/schedule-run.ts", ONE_DOOR].sort());
+    expect(productFiles().filter((f) => textOf(f).includes("forNavvied(")).sort()).toEqual(["cli/src/reach-engine.ts", ONE_DOOR].sort());
   });
 
   test("a whole process environment is not accepted as an addition: the type check refuses it", () => {

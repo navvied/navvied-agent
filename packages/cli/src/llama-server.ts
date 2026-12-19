@@ -1,5 +1,6 @@
+import { writeAtomically } from "@navvied/engine";
 import { spawn, type ChildEnv, type ChildProcess } from "@navvied/engine";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync } from "node:fs";
 import { dirname } from "node:path";
 
 export interface ServerInput {
@@ -19,6 +20,7 @@ export interface ServerInput {
   env?: ChildEnv;
   /** Where a note of the process is kept so that one left by a crash can be found. */
   pidFile: string;
+  signal?: AbortSignal;
 }
 
 export interface RunningServer { pid: number; port: number; url: string; stop(): Promise<void>; exited: Promise<void> }
@@ -67,7 +69,7 @@ export async function startServer(i: ServerInput): Promise<RunningServer | { err
   const exited = new Promise<void>((resolve) => { child.once("exit", () => { rmSync(i.pidFile, { force: true }); resolve(); }); });
   mkdirSync(dirname(i.pidFile), { recursive: true });
   const startedAt = Date.now();
-  writeFileSync(i.pidFile, JSON.stringify({ pid: child.pid, binary: i.binary, port, startedAt } satisfies Note));
+  writeAtomically(i.pidFile, JSON.stringify({ pid: child.pid, binary: i.binary, port, startedAt } satisfies Note), { durable: false });
 
   // Whatever ends this program ends the server with it: its normal end, a polite signal when nothing else handles it. (A kill that cannot be caught is found by the note, at the next start.)
   const killNow = (): void => { try { child.kill("SIGKILL"); } catch { /* gone */ } };
@@ -85,16 +87,21 @@ export async function startServer(i: ServerInput): Promise<RunningServer | { err
   };
 
   let timer: ReturnType<typeof setTimeout> | undefined;
+  const givenUp = new Promise<{ stopped: true }>((resolve) => {
+    if (i.signal?.aborted) resolve({ stopped: true }); else i.signal?.addEventListener("abort", () => resolve({ stopped: true }), { once: true });
+  });
   const result = await Promise.race([
+    givenUp,
     listening.then((p) => ({ port: p } as const)),
     exited.then(() => ({ died: true } as const)),
     new Promise<{ late: true }>((r) => { timer = setTimeout(() => r({ late: true }), i.loadMs ?? 600_000); }),
   ]);
   clearTimeout(timer);
-  if ("port" in result) writeFileSync(i.pidFile, JSON.stringify({ pid: child.pid, binary: i.binary, port: result.port, startedAt } satisfies Note));
+  if ("port" in result) writeAtomically(i.pidFile, JSON.stringify({ pid: child.pid, binary: i.binary, port: result.port, startedAt } satisfies Note), { durable: false });
   if ("port" in result) return { pid: child.pid, port: result.port, url: `http://127.0.0.1:${result.port}`, stop, exited };
   await stop();
   const said = tail.filter((l) => /\b(error|failed|cannot|unable|invalid|out of memory|exceeds)\b/i.test(l)).slice(-2).map((l) => l.replace(/^\S+\s+[A-Z]\s+/, "").replace(/\s+/g, " ")).join(" ");
+  if ("stopped" in result) return { error: "The model was stopped while it loaded." };
   return { error: "late" in result ? "The model took too long to load." : `The model did not start${said ? `: ${said}` : "."}` };
 }
 

@@ -22,27 +22,29 @@ beforeAll(async () => {
 });
 afterAll(async () => { await server.stop(); mock.stop(); dirs.forEach(remove); });
 
+const own = (path: string): Promise<Response> => fetch(`${base}${path}`, { headers: { authorization: `Bearer ${server.token}` } });
+
 describe("serve --http without --web serves the built-in front-end", () => {
   test("the page and its script come from inside the program", async () => {
-    const page = await fetch(`${base}/`);
+    const page = await own(`/`);
     expect(page.status).toBe(200);
     expect(page.headers.get("content-type")).toContain("text/html");
     expect(page.headers.get("content-security-policy")).toContain("default-src 'self'");
     expect(await page.text()).toContain('<div id="root">');
 
-    const script = await fetch(`${base}/main.js`);
+    const script = await own(`/main.js`);
     expect(script.status).toBe(200);
     expect(script.headers.get("content-type")).toContain("text/javascript");
     expect((await script.text()).length).toBeGreaterThan(10_000);
 
-    const css = await fetch(`${base}/styles.css`);
+    const css = await own(`/styles.css`);
     expect(css.headers.get("content-type")).toContain("text/css");
-    expect((await fetch(`${base}/manifest.webmanifest`)).headers.get("content-type")).toContain("application/manifest+json");
+    expect((await own(`/manifest.webmanifest`)).headers.get("content-type")).toContain("application/manifest+json");
   });
 
   test("every built-in file is reachable and typed", async () => {
     for (const path of Object.keys(WEB_ASSETS)) {
-      const res = await fetch(`${base}${path}`);
+      const res = await own(path);
       expect(res.status).toBe(200);
       const text = WEB_ASSETS[path] as string;
       // a picture is kept as base64 text in the embedded copy and sent as its bytes
@@ -52,36 +54,36 @@ describe("serve --http without --web serves the built-in front-end", () => {
   });
 
   test("the app can be installed: PNG icons of the sizes browsers ask for, as real PNG files, listed in the manifest, with the iPhone home-screen icon", async () => {
-    const manifest = (await (await fetch(`${base}/manifest.webmanifest`)).json()) as { icons: { src: string; sizes: string; type: string; purpose: string }[] };
+    const manifest = (await (await own(`/manifest.webmanifest`)).json()) as { icons: { src: string; sizes: string; type: string; purpose: string }[] };
     const png = manifest.icons.filter((i) => i.type === "image/png");
     expect(png.some((i) => i.sizes === "192x192" && i.purpose === "any")).toBe(true);
     expect(png.some((i) => i.sizes === "512x512" && i.purpose === "any")).toBe(true);
     expect(png.some((i) => i.sizes === "512x512" && i.purpose === "maskable")).toBe(true);
     for (const src of [...png.map((i) => i.src), "/apple-touch-icon.png"]) {
-      const res = await fetch(`${base}${src}`);
+      const res = await own(src);
       expect(res.headers.get("content-type")).toBe("image/png");
       const bytes = new Uint8Array(await res.arrayBuffer());
       expect([...bytes.slice(0, 8)]).toEqual([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
     }
-    expect(await (await fetch(`${base}/`)).text()).toContain('<link rel="apple-touch-icon" href="/apple-touch-icon.png">');
-    const sw = await (await fetch(`${base}/sw.js`)).text();
+    expect(await (await own(`/`)).text()).toContain('<link rel="apple-touch-icon" href="/apple-touch-icon.png">');
+    const sw = await (await own(`/sw.js`)).text();
     for (const src of ["/icon-192.png", "/icon-512.png", "/apple-touch-icon.png"]) expect(sw).toContain(`"${src}"`);
   });
 
   test("the service worker is never cached by the browser, and the app routes fall back to the page", async () => {
-    expect((await fetch(`${base}/sw.js`)).headers.get("cache-control")).toBe("no-cache");
-    const route = await fetch(`${base}/some/route`);
+    expect((await own(`/sw.js`)).headers.get("cache-control")).toBe("no-cache");
+    const route = await own(`/some/route`);
     expect(route.status).toBe(200);
     expect(await route.text()).toContain('<div id="root">');
   });
 
   test("unknown files and odd paths are not found, never served from disk", async () => {
-    expect((await fetch(`${base}/nope.js`)).status).toBe(404);
-    expect((await fetch(`${base}/..%2f..%2fpackage.json`)).status).toBe(404);
-    expect(await (await fetch(`${base}/%2e%2e/%2e%2e/etc/passwd`)).text()).not.toContain("root:");
-    expect((await fetch(`${base}/__proto__`)).status).toBe(200);
-    expect((await fetch(`${base}/constructor.js`)).status).toBe(404);
-    expect((await fetch(`${base}/%zz`)).status).toBe(400);
+    expect((await own(`/nope.js`)).status).toBe(404);
+    expect((await own(`/..%2f..%2fpackage.json`)).status).toBe(404);
+    expect(await (await own(`/%2e%2e/%2e%2e/etc/passwd`)).text()).not.toContain("root:");
+    expect((await own(`/__proto__`)).status).toBe(200);
+    expect((await own(`/constructor.js`)).status).toBe(404);
+    expect((await own(`/%zz`)).status).toBe(400);
   });
 
   test("the built-in files do not expose the socket or the info route without the token", async () => {

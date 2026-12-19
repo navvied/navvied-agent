@@ -10,7 +10,6 @@ export interface TuiOptions {
   input: NodeJS.ReadStream;
   output: NodeJS.WriteStream;
   color: boolean;
-  /** Mouse reporting lets the wheel scroll the conversation; selecting text then needs a modifier key. */
   mouse: boolean;
 }
 
@@ -28,18 +27,12 @@ const MOUSE_ON = "\u001b[?1000h\u001b[?1006h";
 const MOUSE_OFF = "\u001b[?1006l\u001b[?1000l";
 const WHEEL_ROWS = 3;
 
-/** The top rule while scrolled back: it says how to return and fills the rest of the row. */
 function scrolledRule(cols: number, color: boolean): string {
   const lead = `${paint(color, "faint", "── ")}${keyHints([["PageDown", "newer output"], ["Esc", "back to the latest"]], color)} `;
   return `${lead}${paint(color, "faint", "─".repeat(Math.max(0, cols - visibleWidth(lead))))}`;
 }
 const PALETTE_ROWS = 10;
 
-/**
- * The whole-screen interface: the conversation fills the window and scrolls inside it, the prompt sits between two
- * rules at the bottom with a status line under it, and menus open over the conversation. It uses the terminal's
- * alternate screen, so the shell's history never shows and is back untouched when the program ends.
- */
 export class Tui {
   readonly transcript = new Transcript();
   readonly #o: TuiOptions;
@@ -101,7 +94,6 @@ export class Tui {
     this.#end();
   }
 
-  /** Add output to the conversation. */
   write(text: string): void {
     const before = this.#back > 0 ? this.transcript.totalRows(this.cols) : 0;
     this.transcript.write(text);
@@ -109,8 +101,6 @@ export class Tui {
     this.#schedule();
   }
 
-  /** Empty the conversation, for a fresh welcome screen. */
-  /** Show these lines under the conversation until they are replaced; an empty list takes them away. */
   setLive(lines: readonly string[]): void { this.transcript.setLive(lines); this.#schedule(); }
 
   clearConversation(): void { this.transcript.clear(); this.#back = 0; this.#schedule(); }
@@ -133,7 +123,6 @@ export class Tui {
 
   onInterrupt(handler: () => void): () => void { this.#interrupts.add(handler); return () => { this.#interrupts.delete(handler); }; }
 
-  /** Lines the person submits, in order. Ends when the input closes. */
   lines(): AsyncIterable<string> {
     return {
       [Symbol.asyncIterator]: () => ({
@@ -146,9 +135,16 @@ export class Tui {
     };
   }
 
-  choose(title: string, items: Choice[], initial = 0, frame: Frame = {}, watch?: Watch): Promise<number | "back" | undefined> {
+  choose(title: string, items: Choice[], initial = 0, frame: Frame = {}, watch?: Watch, closed?: AbortSignal): Promise<number | "back" | undefined> {
     return new Promise((resolve) => {
-      const modal: Modal & { kind: "menu" } = { kind: "menu", menu: new Menu(title, items, initial, this.#o.color, frame), done: (value: number | "back" | undefined) => { clearInterval(modal.timer); resolve(value); } };
+      if (closed?.aborted) { resolve(undefined); return; }
+      const modal: Modal & { kind: "menu" } = { kind: "menu", menu: new Menu(title, items, initial, this.#o.color, frame), done: (value: number | "back" | undefined) => { clearInterval(modal.timer); closed?.removeEventListener("abort", close); resolve(value); } };
+      const close = (): void => {
+        if (this.#modal === modal) this.#modal = undefined;
+        modal.done(undefined);
+        this.#schedule();
+      };
+      closed?.addEventListener("abort", close, { once: true });
       this.#modal = modal;
       if (watch) {
         let busy = false;
@@ -167,7 +163,6 @@ export class Tui {
     });
   }
 
-  /** A hidden field for a pasted key. */
   secret(title: string, frame: Frame = {}): Promise<string | "back" | undefined> {
     return new Promise((done) => {
       this.#modal = { kind: "secret", secret: new Secret(title, this.#o.color, false, "", frame), done };
@@ -175,7 +170,6 @@ export class Tui {
     });
   }
 
-  /** A visible field for a short answer; `initial` is offered and can be edited. */
   text(title: string, initial = "", frame: Frame = {}): Promise<string | "back" | undefined> {
     return new Promise((done) => {
       this.#modal = { kind: "secret", secret: new Secret(title, this.#o.color, true, initial, frame), done };
@@ -183,7 +177,6 @@ export class Tui {
     });
   }
 
-  /** A screen that waits for `task` while showing its progress. Esc cancels it, Left goes back; the task is told to stop. */
   work<T>(title: string, frame: Frame, task: (context: WorkContext) => Promise<T>): Promise<T | "back" | undefined> {
     return new Promise((resolve, reject) => {
       const controller = new AbortController();
@@ -197,7 +190,6 @@ export class Tui {
     });
   }
 
-  /** A full-screen, read-only page of text that follows the end while it grows; arrows, PageUp/PageDown, Home and End scroll; Esc, q, Enter or Ctrl+O close it. */
   view(title: string, source: () => string[]): Promise<void> {
     if (this.#modal) return Promise.resolve();
     return new Promise((resolve) => {
@@ -210,7 +202,6 @@ export class Tui {
 
   #viewRows(modal: Modal & { kind: "view" }): { rows: string[]; top: number; room: number; total: number } {
     const lines = modal.source().flatMap((l) => wrap(l, Math.max(20, this.cols - 4)));
-    // The page gets the rows above the input box, less the blank line before it, the title, and the blank line and key hints after the text.
     const room = Math.max(3, viewportRows(this.rows, this.#layout().rows.length) - 5);
     const last = Math.max(0, lines.length - room);
     const top = modal.at === "end" ? last : Math.min(modal.at, last);
@@ -344,7 +335,6 @@ export class Tui {
     return found;
   }
 
-  /** Arrow, Tab, Enter and Escape belong to the list of suggestions while one is open. */
   #suggestionKey(key: Key): boolean {
     const open = this.#suggestions();
     if (!open || key.kind !== "key") return false;

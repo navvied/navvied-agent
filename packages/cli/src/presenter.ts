@@ -24,17 +24,14 @@ const MAX_GROUP_SHOWN = 8;
 const MAX_PLAN_SHOWN = 8;
 const SEP = "   ";
 
-/**
- * What the engine says when a model fails to answer is written for a log, not for a person ("the model endpoint answered 401",
- * a raw "fetch failed"). This turns the shapes navvied knows about into a plain sentence with something to do next; anything
- * else is shown as it came, with its first letter capitalised, so it still reads as a sentence.
- */
+const STARTS_WITH_A_FILE_NAME = /^[\w-]+(\.[\w-]+)+(?=\s)/;
+
 export function plainModelError(msg: string): string {
   if (/fetch failed|ECONNREFUSED|ECONNRESET|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|network/i.test(msg)) return "Could not reach the model. Check that it is running, and your internet connection.";
   if (/answered 401|answered 403/.test(msg)) return "The model did not accept the key it was given. Check it, or run /model to connect a different one.";
   if (/answered 5\d\d/.test(msg)) return "The model did not answer properly just now. Try again in a moment.";
   if (/returned an empty answer/.test(msg)) return "The model sent back nothing. Try again, or run /model to choose another one.";
-  return msg ? msg.charAt(0).toUpperCase() + msg.slice(1) : msg;
+  return msg && !STARTS_WITH_A_FILE_NAME.test(msg) ? msg.charAt(0).toUpperCase() + msg.slice(1) : msg;
 }
 
 /** What the engine made of a picture or a file attached to the message, one line each; a picture is only ever a count. */
@@ -165,7 +162,7 @@ export class Presenter {
       case "hook": { const line = hookLine(e); if (line) this.#stepLine(line); return; }
       case "browser": { const line = browserLine(e); if (line) this.#stepLine(line); return; }
       case "notice": this.#settle(); this.#closeWork(); this.#line(`  ${this.#warn("!")} ${e.msg}`); return;
-      case "error": this.#settle(); this.#closeWork(); this.#line(`  ${this.#bad("✗")} ${paint(this.io.color, "bold", plainModelError(e.msg))}`); return;
+      case "error": case "state.refused": this.#settle(); this.#closeWork(); this.#line(`  ${this.#bad("✗")} ${paint(this.io.color, "bold", plainModelError(e.msg))}`); return;
       case "done": return this.#done(e.stop);
       default: this.#settle(); this.fallback.handle(e);
     }

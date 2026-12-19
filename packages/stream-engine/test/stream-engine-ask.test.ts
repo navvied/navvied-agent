@@ -1,4 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test";
+import { TestDevices } from "../../engine/test/test-devices.ts";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -18,7 +19,8 @@ type Approval = Extract<EngineEvent, { ev: "approval" }>;
 function rig(guard = `bun "${STUB}"`) {
   const dir = mkdtempSync(join(tmpdir(), "navvied-ask-")); dirs.push(dir);
   const events: EngineEvent[] = [];
-  const engine = new StreamEngine({ command: "bun", args: [FAKE], cwd: dir, window: 100_000, emit: (e) => events.push(e), heartbeatMs: 0, guard });
+  const devices = new TestDevices();
+  const engine = new StreamEngine({ command: "bun", args: [FAKE], cwd: dir, window: 100_000, originBook: devices.book, emit: (e) => events.push(e), heartbeatMs: 0, guard });
   const approvals = (): Approval[] => events.filter((e): e is Approval => e.ev === "approval");
   const results = (): string[] => events.filter((e): e is Tool => e.ev === "tool" && e.status !== "running").map((e) => e.output ?? "");
   const send = (command: string, mode: PermMode, before = ""): void => { engine.handle({ cmd: "prompt", text: `${before}run bash: ${command}`, mode } as Command); };
@@ -27,7 +29,7 @@ function rig(guard = `bun "${STUB}"`) {
     await until(() => n > 0);
     engine.handle({ cmd: "approve", id: approvals().at(-1)!.id, optionId, ...(input !== undefined ? { input } : {}) });
   };
-  return { engine, events, approvals, results, send, answer };
+  return { devices, engine, events, approvals, results, send, answer };
 }
 const until = async (pred: () => boolean, ms = 8000): Promise<void> => { const end = Date.now() + ms; while (!pred()) { if (Date.now() > end) throw new Error("condition not met"); await new Promise((r) => setTimeout(r, 15)); } };
 
@@ -254,5 +256,40 @@ describe("the channel fails closed", () => {
     const answer = await askEngine(server.listen(), call);
     expect(answer.code).toBe(2);
     server.close();
+  });
+});
+
+describe("a device revoked while the guard is still being looked at", () => {
+  test("its message is never handed to the program", async () => {
+    const r = rig();
+    r.engine.handle({ cmd: "prompt", text: "from the phone", qid: "a" }, "phone");
+    r.devices.remove("phone");
+    await r.engine.idle();
+    expect(r.events.some((e) => e.ev === "queued" || e.ev === "taken")).toBe(false);
+    expect(r.events.filter((e) => e.ev === "done")).toEqual([{ ev: "done", stop: "cancelled" }]);
+    r.engine.close();
+  });
+});
+
+describe("a removal the program engine has not been told of yet", () => {
+  test("is refused at the message, at the guard and at the answer", async () => {
+    const r = rig();
+    r.send("npm test", "auto");
+    await r.engine.idle();
+    r.engine.handle({ cmd: "prompt", text: "run bash: echo from-the-phone", mode: "auto" } as Command, "phone");
+    r.devices.removeUnheard("phone");
+    await r.engine.idle();
+    expect(r.results().join("")).not.toContain("ran: echo from-the-phone");
+    const before = r.events.length;
+    r.engine.handle({ cmd: "prompt", text: "run bash: echo late", mode: "auto" } as Command, "phone");
+    await r.engine.idle();
+    expect(r.events).toHaveLength(before);
+    r.send("echo mine", "ask");
+    await until(() => r.approvals().length === 1);
+    r.engine.handle({ cmd: "approve", id: r.approvals()[0]!.id, optionId: "deny" }, "phone");
+    r.engine.handle({ cmd: "approve", id: r.approvals()[0]!.id, optionId: "allow" });
+    await r.engine.idle();
+    expect(r.results().join("")).toContain("ran: echo mine");
+    r.engine.close();
   });
 });

@@ -1,19 +1,19 @@
-/**
- * The engine: one conversation, one agent loop. It receives protocol commands and emits protocol events; everything it needs
- * from the outside (model provider, session store, tools, clock) is passed in, so a whole run can be tested against a script.
- */
+import { OriginBook, OriginWork, joinedOrigins, originsOf } from "./origins.ts";
+import { NotSaved } from "./file-lock.ts";
 import { RetryProvider, type RetryOptions } from "./providers/retry.ts";
 import { historyOf } from "./store.ts";
 import { dirname, join, relative, resolve } from "node:path";
 import { REFUSED, RecentIds, type McpPromptInfo, type ApprovalOption, type Command, type Effort, type EngineEvent, type FileNote, type ModelInfo, type PermMode, type PictureInfo, type PlanEntry, type QuestionItem, type PromptCommand, type SessionKind, type ScreenAsk, type UploadAsk, type PromptFrom, type ScreenOutcome, type StopReason, type ToolOutcome, type TurnTokens } from "@navvied/protocol";
-import { ALLOW, ALLOW_ALWAYS, ApprovalBroker, EDIT, approvalOptions, type ApprovalAnswer } from "./approvals.ts";
+import { ALLOW, ALLOW_ALWAYS, DENY, EDIT, approvalOptions, type ApprovalAnswer } from "./approvals.ts";
 import type { Checkpoint, Checkpoints } from "./checkpoints.ts";
-import type { AgentEngine } from "./contract.ts";
+import type { AgentEngine, LentResult, LentSpec, LentTools } from "./contract.ts";
+import { ConversationGate } from "./gate.ts";
 import { KEEP_TAIL, compactMessages, estimateTokens, shouldCompact } from "./context.ts";
 import { parseLenient } from "./lenient-json.ts";
 import type { HookSaid, Hooks, PreVerdict } from "./hooks.ts";
 import type { McpBrowse } from "./mcp-tools.ts";
 import { keep, pendingEvent, type MemoryPaths } from "./memory.ts";
+import { STATE_WORDS } from "./state-words.ts";
 import type { MediaFile, MediaShelf } from "./media/shelf.ts";
 import { extractByModel, extractByRules, type Proposal } from "./memory-extract.ts";
 import { approvalChange } from "./approval-change.ts";
@@ -133,7 +133,9 @@ export interface EngineOptions {
   recall?: Recall;
   /** Where the Schedule tool keeps its jobs; without it the tool is not offered. */
   schedule?: ScheduleBackend;
-  /** What drives this computer's screen: given when computer use is on, and only then is the `computer` tool there. A function is asked once at the start of each turn, so the switch the person flips applies to the open conversation: the tool is offered from the next turn while it answers a helper, and not while it answers nothing. */
+  originBook?: OriginBook;
+  bornOf?: readonly string[];
+  gate?: ConversationGate;
   computer?: ComputerHelper | (() => ComputerHelper | undefined);
   /** Where each tool keeps what it makes (the pictures of the Browser tool): a folder under the program's own, by the tool's name. Without it nothing is kept. */
   toolFolder?: (tool: string) => string;
@@ -193,8 +195,7 @@ export interface EngineOptions {
   model?: ModelInfo;
 }
 
-/** `attached` is what the model is told about the files, `parts` the pictures and PDFs that go with it, `files` what the person's window is told. */
-interface Queued { qid?: string; text: string; images: NonNullable<PromptCommand["images"]>; attached?: string; parts?: Part[]; files?: FileNote[]; from?: PromptFrom }
+interface Queued { qid?: string; text: string; images: NonNullable<PromptCommand["images"]>; attached?: string; parts?: Part[]; files?: FileNote[]; from?: PromptFrom; grants?: readonly string[] }
 
 /** `{"path": "...", "limit": 0}`: what a call to a tool looks like, from its parameter schema. */
 function exampleArguments(schema: Record<string, unknown>): string {
@@ -228,6 +229,7 @@ const LIVE_MOST = 200_000;
 const HELPER_STEPS = 25;
 const HELPER_PARALLEL = 4;
 const HELPER_SECONDS = 600;
+const NOT_FOR_PROGRAMS = new Set([AGENT_TOOL_NAME]);
 /** What every helper is told about its answer: the one who asked reads only that. */
 const HELPER_RULE = "Answer with what you found, with file paths and line numbers. No preamble and no list of what you did.";
 /** Tools a helper never has: it cannot ask the person, keep a list of its own or start helpers. */
@@ -270,7 +272,7 @@ function attempt<T>(fn: () => T): T | undefined {
   try { return fn(); } catch { return undefined; }
 }
 
-export class Engine implements AgentEngine {
+export class Engine implements AgentEngine, LentTools {
   sessionId: string;
   readonly #o: Required<Pick<EngineOptions, "provider" | "cwd" | "window" | "emit" | "maxSteps" | "allowPrivateNetwork">> & EngineOptions;
   readonly #tools: Tool[];
@@ -292,7 +294,8 @@ export class Engine implements AgentEngine {
   #loading: Promise<void>[] = [];
   /** The connected programs, for the prompts a person may pick. */
   readonly #connections: (McpPrompts & Partial<McpBrowse>)[] = [];
-  readonly #approvals = new ApprovalBroker();
+  readonly #gate: ConversationGate;
+  #programWrites: Promise<unknown> = Promise.resolve();
   readonly #questions = new QuestionBroker();
   /** What the connected programs may ask of the model and of the person (see mcp-host.ts). */
   readonly #mcpAnswers: McpAnswers;
@@ -322,9 +325,6 @@ export class Engine implements AgentEngine {
   /** A model chosen while a turn was being answered: it is used from the next one. */
   #wantModel: string | undefined;
   #messages: Message[] = [];
-  #mode: PermMode = "auto";
-  /** Text from the web has come into this turn: what the agent saves from here on is marked as such. */
-  readonly #outside = new Outside();
   readonly #codeOffer: CodeOffer;
   get #kind(): SessionKind { return this.#o.kind ?? "agent"; }
   #effort: Effort | undefined;
@@ -365,8 +365,8 @@ export class Engine implements AgentEngine {
   /** The last turn was started by a stop hook asking for another round. */
   #stopHooked = false;
   #cancelled = false;
-  /** Kinds of action the person said not to ask about again, until this engine closes. */
-  readonly #allowed = new Set<string>();
+  readonly #origins: OriginWork;
+  #keepsQueue = false;
   readonly #jobs: Jobs;
   readonly #sandbox: Sandbox;
   /** Turns started by the news of a command since the person last wrote, and when the last began. */
@@ -424,7 +424,9 @@ export class Engine implements AgentEngine {
     this.#tools = profileTools(opts.kind ?? "agent", [...(opts.tools ?? defaultTools({ applyPatch: opts.applyPatch })), ...(opts.computer !== undefined && !opts.tools?.some((t) => t.name === COMPUTER_TOOL) ? [computer] : [])], { sandboxed: opts.sandboxed === true }).map((t) => (t.name === AGENT_TOOL_NAME && opts.agents?.length ? agentTool(opts.agents) : t));
     if (opts.peers?.names.length && (opts.kind ?? "agent") === "agent") this.#tools.push(askAgentTool(opts.peers.names));
     this.sessionId = opts.sessionId ?? crypto.randomUUID();
-    this.#jobs = new Jobs((e) => this.#emit(e), Date.now, { session: this.sessionId, ...(opts.jobsDir ? { dir: opts.jobsDir } : {}), env: () => ChildEnv.scrubbed(process.env, opts.env), onNews: () => this.#wakeNow(), ...(opts.wake ? { wake: true } : {}) });
+    this.#origins = new OriginWork(opts.originBook ?? new OriginBook(), () => this.#refuseRemoved(), opts.bornOf);
+    this.#gate = opts.gate ?? new ConversationGate(this.#origins.book);
+    this.#jobs = new Jobs((e) => this.#emit(e), Date.now, { session: this.sessionId, ...(opts.jobsDir ? { dir: opts.jobsDir } : {}), env: () => ChildEnv.scrubbed(process.env, opts.env), onNews: () => this.#wakeNow(), ...(opts.wake ? { wake: true } : {}), origins: { atWork: () => this.#origins.current(), allows: (of) => this.#origins.book.allows(of), hold: (of) => this.#origins.hold(of) } });
     this.#sandbox = new Sandbox({ home: this.#paths.home!, setting: () => ({ ...DEFAULT_SETTING, ...opts.confinement?.setting?.() }), extra: () => [this.#attachmentDir(), ...(opts.jobsDir ? [opts.jobsDir] : [])], ...(opts.confinement?.hide ? { hide: opts.confinement.hide } : {}), ...(opts.sandboxed ? { nested: true } : {}) });
     if (opts.sessionId && opts.store) { this.#messages = opts.store.load(opts.sessionId) ?? []; this.#restoreTodos(); }
     const every = opts.heartbeatMs ?? 15_000;
@@ -432,20 +434,19 @@ export class Engine implements AgentEngine {
       this.#heartbeat = setInterval(() => { if (this.#busy) this.#emit({ ev: "alive" }); }, every);
       this.#heartbeat.unref?.();
     }
-    this.#emit({ ev: "session", id: this.sessionId });
+    if (!opts.gate) this.#emit({ ev: "session", id: this.sessionId });
     this.#jobs.recover();
-    this.#announce();
+    if (!opts.gate) this.#announce();
     if (this.#messages.length) this.#emit({ ev: "usage", ctx: estimateTokens(this.#messages), win: this.#window, out: 0 });
   }
 
-  /** Feed one command. Returns at once; work continues in the background (see {@link idle}). */
-  handle(cmd: Command): void {
+  handle(cmd: Command, grant?: string): void {
     switch (cmd.cmd) {
-      case "prompt": return this.#prompt(cmd);
+      case "prompt": return this.#prompt(cmd, originsOf(grant));
       case "cancel": return this.#cancel();
       case "job.stop": if (!this.#jobs.stop(cmd.id)) this.#background.get(cmd.id)?.abort(); return;
-      case "approve": this.#approvals.answer(cmd.id, cmd.optionId, cmd.input, cmd.unasked); return;
-      case "answer": return this.#answered(cmd.id, cmd.answers);
+      case "approve": if (this.#takesPartInTheTurn(grant)) this.#gate.approvals.answer(cmd.id, cmd.optionId, cmd.input, cmd.unasked, grant); return;
+      case "answer": if (this.#takesPartInTheTurn(grant)) this.#answered(cmd.id, cmd.answers, originsOf(grant)); return;
       case "compact": return this.#compactCommand();
       case "model": return this.#useModel(cmd.id);
       case "effort": return this.#setEffort(cmd.level);
@@ -454,7 +455,7 @@ export class Engine implements AgentEngine {
       case "checkpoints": return this.#listCheckpoints();
       case "restore": return this.#restore(cmd.id, cmd.preview === true);
       case "mcp.prompts": void this.#mcpPrompts(); return;
-      case "mcp.prompt": void this.#mcpPrompt(cmd); return;
+      case "mcp.prompt": void this.#mcpPrompt(cmd, originsOf(grant)); return;
       case "mcp.resources": void this.#mcpResources(cmd.server); return;
       case "mcp.resource": void this.#mcpResource(cmd.server, cmd.uri); return;
       case "mcp.tools": void this.#mcpTools(cmd.query, cmd.server); return;
@@ -493,13 +494,22 @@ export class Engine implements AgentEngine {
     this.#emit({ ev: "mcp.tools", query: query ?? "", items: got.flatMap((g) => g?.items ?? []).slice(0, 50), total: got.reduce((n, g) => n + (g?.total ?? 0), 0) });
   }
 
-  /** A prompt of a connected program, run as the person's own request. */
-  async #mcpPrompt(cmd: Extract<Command, { cmd: "mcp.prompt" }>): Promise<void> {
+  get #mode(): PermMode { return this.#gate.mode.current; }
+
+  set #mode(next: PermMode) { this.#gate.mode.choose(next, this.#origins.current()); }
+
+  #takesPartInTheTurn(grant: string | undefined): boolean {
+    if (!this.#origins.book.allows(originsOf(grant))) return false;
+    if (this.#busy) this.#origins.atWorkOn(originsOf(grant));
+    return true;
+  }
+
+  async #mcpPrompt(cmd: Extract<Command, { cmd: "mcp.prompt" }>, grants: readonly string[]): Promise<void> {
     await Promise.all(this.#loading.splice(0));
     const offers = await Promise.all(this.#connections.map(async (c) => ((await c.prompts().catch(() => [])).some((p) => p.server === cmd.server && p.name === cmd.name) ? c : undefined)));
     const from = offers.find((c) => c !== undefined);
     if (!from) { this.#emit({ ev: "error", msg: `No connected program "${cmd.server}" has a prompt "${cmd.name}".` }); return; }
-    try { this.#prompt({ cmd: "prompt", text: await from.prompt(cmd.server, cmd.name, cmd.args ?? {}, this.#closing.signal) }); }
+    try { this.#prompt({ cmd: "prompt", text: await from.prompt(cmd.server, cmd.name, cmd.args ?? {}, this.#closing.signal) }, grants); }
     catch (e) { this.#emit({ ev: "error", msg: `The prompt "${cmd.name}" could not be fetched: ${e instanceof Error ? e.message : String(e)}` }); }
   }
 
@@ -525,7 +535,67 @@ export class Engine implements AgentEngine {
     }, () => undefined));
   }
 
+  programHeard(text: string, origins: readonly string[]): void {
+    const begins = !this.#busy;
+    if (begins) {
+      this.#busy = true;
+      this.#cancelled = false;
+      this.#abort = new AbortController();
+      this.#origins.turnBegins();
+      this.#computer = this.#askComputer();
+    } else this.#gate.outside.say(text);
+    this.#take({ text, images: [], grants: origins }, begins);
+  }
+
+  programWorksFor(origins: readonly string[]): void {
+    this.#origins.atWorkOn(origins);
+  }
+
+  programTurnEnded(): void {
+    if (!this.#busy) return;
+    this.#abort.abort();
+    this.#questions.closeAll();
+    this.#busy = false;
+    this.#origins.turnBegins();
+  }
+
+  #lentNow(): Tool[] {
+    return this.#on.filter((t) => !NOT_FOR_PROGRAMS.has(t.name) && this.#usable(t));
+  }
+
+  async programTools(): Promise<LentSpec[]> {
+    await Promise.all(this.#loading);
+    await this.#o.media?.refresh();
+    return this.#lentNow().map(({ name, description, parameters, readOnly }) => ({ name, description, parameters, readOnly }));
+  }
+
+  async programCall(name: string, args: Record<string, unknown>, gone: AbortSignal): Promise<LentResult> {
+    await Promise.all(this.#loading);
+    const offered = this.#lentNow();
+    if (offered.find((t) => t.name === name)?.readOnly) return this.#lentCall(name, args, offered, gone);
+    const result = this.#programWrites.then(() => this.#lentCall(name, args, offered, gone));
+    this.#programWrites = result.catch(() => undefined);
+    return result;
+  }
+
+  async #lentCall(name: string, args: Record<string, unknown>, offered: Tool[], gone: AbortSignal): Promise<LentResult> {
+    if (!this.#busy || this.#cancelled || gone.aborted) return { text: "[interrupted]", images: [], failed: true };
+    const call: ToolCall = { id: `lent_${crypto.randomUUID()}`, name, arguments: JSON.stringify(args) };
+    let failed = true;
+    const output = await this.#runTool(call, offered, { ended: (how) => { failed = how; } }, gone);
+    const images = this.#pictures.filter((p) => p.call === call.id).flatMap((p) => (p.part.type === "image" ? [p.part] : []));
+    this.#pictures = this.#pictures.filter((p) => p.call !== call.id);
+    this.#messages.push({ role: "assistant", toolCalls: [call] }, { role: "tool", toolCallId: call.id, content: this.#notes.get(call.id) ?? output });
+    this.#notes.delete(call.id);
+    this.#kinds.delete(call.id);
+    const news = this.#jobs.news();
+    this.#jobs.told(news.map((n) => n.id));
+    return { text: [output, ...news.flatMap(jobLines)].join("\n"), images, failed };
+  }
+
   /** Until the turn has ended and no background helper is still working: a helper's answer arrives as a turn of its own, so that turn is waited for too. A cancelled turn does not wait for them. */
+  get busy(): boolean { return this.#busy; }
+
   async idle(): Promise<void> {
     for (;;) {
       await this.#running;
@@ -552,18 +622,25 @@ export class Engine implements AgentEngine {
     this.#jobs.close();
     this.#sandbox.close();
     forget(this.#shell);
+    this.#origins.release();
     for (const dispose of this.#disposers.splice(0)) attempt(dispose);
     for (const kept of this.#kept.values()) attempt(() => kept.close());
     this.#kept.clear();
     if (this.#heartbeat) clearInterval(this.#heartbeat);
   }
 
-  #prompt(cmd: PromptCommand): void {
+  #prompt(cmd: PromptCommand, from: readonly string[] = []): void {
+    const grants = this.#origins.bornWith(from);
+    if (!this.#origins.book.allows(grants)) {
+      if (this.#o.bornOf?.length) this.#emit({ ev: "done", stop: "cancelled" });
+      return;
+    }
+    this.#origins.hold(grants);
     if (cmd.qid && !this.#qids.isNew(cmd.qid)) return;
     this.#wakes = 0;
-    if (cmd.mode && this.#kind === "agent") this.#mode = cmd.mode;
+    if (cmd.mode && this.#kind === "agent") this.#gate.mode.choose(cmd.mode, grants);
     if (cmd.effort) this.#effort = cmd.effort;
-    const item: Queued = { text: cmd.text, images: cmd.images ?? [], ...(cmd.qid ? { qid: cmd.qid } : {}), ...(cmd.from ? { from: cmd.from } : {}) };
+    const item: Queued = { text: cmd.text, images: cmd.images ?? [], ...(cmd.qid ? { qid: cmd.qid } : {}), ...(cmd.from ? { from: cmd.from } : {}), ...(grants.length ? { grants } : {}) };
     this.#attach(item, cmd);
     if (this.#busy) { this.#queue.push(item); if (item.qid) this.#emit({ ev: "queued", qid: item.qid, text: item.text, ...(item.images.length ? { images: item.images.length } : {}), ...(item.files?.length ? { files: item.files } : {}), ...(item.from ? { from: item.from } : {}) }); return; }
     this.#busy = true;
@@ -651,7 +728,6 @@ export class Engine implements AgentEngine {
     })();
   }
 
-  /** Messages that were waiting and will not run (the turn was cancelled or failed): every window is told, so none stays on the screen as waiting for ever. */
   #dropQueue(): void {
     const qids = this.#queue.flatMap((q) => (q.qid ? [q.qid] : []));
     this.#queue.length = 0;
@@ -660,10 +736,27 @@ export class Engine implements AgentEngine {
 
   #cancel(): void {
     if (!this.#busy) return;
-    this.#cancelled = true;
+    this.#keepsQueue = false;
     this.#dropQueue();
+    this.#halt();
+  }
+
+  #refuseRemoved(): void {
+    const waiting = this.#queue.filter((q) => !this.#origins.book.allows(q.grants ?? []));
+    if (waiting.length) this.#queue.splice(0, this.#queue.length, ...this.#queue.filter((q) => !waiting.includes(q)));
+    const qids = waiting.flatMap((q) => (q.qid ? [q.qid] : []));
+    if (qids.length) this.#emit({ ev: "dropped", qids });
+    if (!this.#origins.allowedNow()) {
+      this.#keepsQueue = true;
+      this.#halt();
+    }
+    this.#jobs.stopRevoked();
+  }
+
+  #halt(): void {
+    this.#cancelled = true;
     this.#abort.abort();
-    this.#approvals.denyAll();
+    this.#gate.approvals.denyAll();
     this.#questions.closeAll();
   }
 
@@ -742,6 +835,14 @@ export class Engine implements AgentEngine {
     this.#exclusive(async () => ((await this.#compact(true)) ? "compacted" : "error"));
   }
 
+  #keptForUndo<T>(keep: () => T): T | undefined {
+    try { return keep(); } catch (error) {
+      if (!(error instanceof NotSaved)) process.emitWarning(`an undo point could not be kept: ${error instanceof Error ? error.message : String(error)}`);
+      this.#emit({ ev: "notice", msg: `No undo point was kept for this message.${error instanceof NotSaved ? ` ${error.message}` : ""}` });
+      return undefined;
+    }
+  }
+
   #listCheckpoints(): void {
     const store = this.#o.checkpoints;
     if (!store) { this.#emit({ ev: "error", msg: "Checkpoints are not enabled for this session." }); return; }
@@ -769,6 +870,7 @@ export class Engine implements AgentEngine {
     const saved = this.#o.store?.load(id);
     if (!saved) { this.#emit({ ev: "error", msg: "That session was not found." }); return; }
     this.#messages = saved;
+    this.#learnedTo = 0;
     this.#offered.clear();
     this.#restoreTodos();
     this.sessionId = id;
@@ -778,12 +880,15 @@ export class Engine implements AgentEngine {
 
   async #turn(first: Queued): Promise<void> {
     this.#cancelled = false;
+    this.#keepsQueue = false;
+    this.#origins.turnBegins();
     this.#abort = new AbortController();
     this.#computer = this.#askComputer();
     let stop: StopReason = "end_turn";
     try {
       let next: Queued | undefined = first;
       while (next) {
+        this.#origins.atWorkOn(next.grants);
         if (this.#o.hooks?.prompt) {
           const verdict = await this.#o.hooks.prompt({ text: next.text, first: !this.#hooked }, this.#abort.signal).catch(() => ({ notes: [] as string[], block: undefined, context: undefined }));
           this.#hooked = true;
@@ -800,7 +905,7 @@ export class Engine implements AgentEngine {
         await this.#steps();
         this.#save();
         if (this.#cancelled) break;
-        next = this.#queue.shift(); // sent too late to steer into the turn: it runs as its own
+        next = this.#queue.shift();
       }
       if (this.#cancelled) stop = "cancelled";
     } catch (e) {
@@ -812,29 +917,22 @@ export class Engine implements AgentEngine {
       }
       this.#save();
     } finally {
-      // A model chosen during this turn takes effect now, so the next message finds it in use.
-      try { await this.#applyWantedModel(); } catch { /* the model stays as it was */ }
-      // That may have taken a while (a long conversation is summarised first), and a prompt sent meanwhile was queued: after a turn that
-      // ended well it runs as the next turn. After a cancel or an error it is dropped, and every window is told: the person stopped it, or the turn failed.
+      try { await this.#applyWantedModel(); } catch (e) { this.#emit({ ev: "notice", msg: `The model could not be changed: ${e instanceof Error ? e.message : String(e)}` }); }
       if (stop === "end_turn") await this.#learn();
-      // A stop hook may ask for one more round (never twice in a row: it is told when it already did).
       const ended = this.#o.hooks ? await this.#o.hooks.stop({ reason: stop, active: this.#stopHooked }).catch((): { notes: string[]; block?: string; said?: HookSaid[] } => ({ notes: [] })) : undefined;
       for (const note of ended?.notes ?? []) this.#emit({ ev: "notice", msg: note });
       this.#hookSaid(ended?.said);
-      const again: Queued | undefined = ended?.block && stop === "end_turn" && !this.#stopHooked && !this.#closing.signal.aborted ? { text: `[A hook asks you to continue]\n${ended.block}`, images: [] } : undefined;
+      const behind = this.#origins.current();
+      const again: Queued | undefined = ended?.block && stop === "end_turn" && !this.#stopHooked && !this.#closing.signal.aborted && this.#origins.book.allows(behind) ? { text: `[A hook asks you to continue]\n${ended.block}`, images: [], grants: behind } : undefined;
       this.#stopHooked = again !== undefined;
-      const rest = stop === "end_turn" ? this.#queue.shift() ?? again ?? this.#woken() : undefined;
+      const rest = stop === "end_turn" ? this.#queue.shift() ?? again ?? this.#woken() : this.#keepsQueue && stop === "cancelled" ? this.#queue.shift() : undefined;
+      this.#origins.turnBegins();
       if (!rest) { this.#busy = false; this.#dropQueue(); }
       this.#emit({ ev: "done", stop });
       if (rest) { this.#running = this.#turn(rest); await this.#running; }
     }
   }
 
-  /**
-   * A command ended, or printed what it was asked to watch for, and nobody is writing: the news starts a turn, so the model acts on it now and the person does not have to
-   * ask. Never while a turn runs (the next request of that turn carries the news), never more than `MOST_WAKES` times without the person writing, and never twice within
-   * `wakeGapMs`: what is waiting then waits for the gap to pass.
-   */
   #woken(): Queued | undefined {
     if (!this.#o.wake || this.#closing.signal.aborted) return undefined;
     const news = this.#jobs.news().filter((n) => n.wake);
@@ -844,7 +942,7 @@ export class Engine implements AgentEngine {
     this.#wakes++;
     this.#wokeAt = Date.now();
     this.#jobs.told(news.map((n) => n.id));
-    return { text: wakeText(news, (id) => this.#jobs.tail(id)), images: [], qid: crypto.randomUUID() };
+    return { text: wakeText(news, (id) => this.#jobs.tail(id)), images: [], qid: crypto.randomUUID(), grants: this.#jobs.originsBehind(news.map((n) => n.id)) };
   }
 
   #wakeNow(): void {
@@ -857,13 +955,19 @@ export class Engine implements AgentEngine {
 
   #take(q: Queued, startsTurn = false): void {
     for (const v of secretsIn(q.text)) this.#typed.add(v);
-    if (startsTurn) { this.#codeOffer.begin(q.text); this.#asked = 0; this.#continued = false; this.#questioned = false; this.#questionEnd = "none"; this.#sinceAnswer = 0; this.#mcpAnswers.newTurn(); this.#outside.reset(); this.#outside.say(q.text); if (this.#o.outside === true) this.#outside.note(""); this.#turnQid = q.qid; this.#turnTokens = { in: 0, out: 0, calls: 0 }; }
-    if (startsTurn && this.#kind === "agent") this.#checkpoint = attempt(() => this.#o.checkpoints?.begin(q.text || "Message", [this.#o.cwd, ...this.#written]));
+    if (startsTurn) { this.#codeOffer.begin(q.text); this.#asked = 0; this.#continued = false; this.#questioned = false; this.#questionEnd = "none"; this.#sinceAnswer = 0; this.#mcpAnswers.newTurn(); this.#gate.outside.reset(); this.#gate.outside.say(q.text); if (this.#o.outside === true) this.#gate.outside.note(""); this.#turnQid = q.qid; this.#turnTokens = { in: 0, out: 0, calls: 0 }; }
+    if (startsTurn && this.#kind === "agent") this.#checkpoint = this.#keptForUndo(() => this.#o.checkpoints?.begin(q.text || "Message", [this.#o.cwd, ...this.#written]));
     if (q.qid) {
       this.#emit({ ev: "user", qid: q.qid, text: q.text, ...(q.images.length ? { images: q.images.length } : {}), ...(q.files?.length ? { files: q.files } : {}), ...(q.from ? { from: q.from } : {}) });
       this.#emit({ ev: "taken", qid: q.qid });
     }
-    this.#messages.push({ role: "user", content: asParts(q) });
+    this.#origins.atWorkOn(q.grants);
+    const said: Message = { role: "user", content: asParts(q), ...this.#saidFrom(q.grants) };
+    this.#messages.push(said);
+  }
+
+  #saidFrom(origins: readonly string[] | undefined = this.#origins.current()): { origins?: string[] } {
+    return origins.length ? { origins: [...origins] } : {};
   }
 
   /**
@@ -887,7 +991,7 @@ export class Engine implements AgentEngine {
         else if (result.startsWith("Not kept yet")) waiting = true;
       }
       if (waiting) this.#emit(pendingEvent(paths!));
-    } catch { /* a note that fills itself is a convenience: it never ends a turn badly */ }
+    } catch (error) { process.emitWarning(STATE_WORDS.noteNotLearned(error instanceof Error ? error.message : String(error))); }
   }
 
   /** Whether the person's words are looked through for notes here at all. */
@@ -896,7 +1000,7 @@ export class Engine implements AgentEngine {
   /** What the person said since notes were last taken from it, message by message. */
   #unlearned(): { n: number; text: string }[] {
     const from = this.#learnedTo;
-    return this.#messages.flatMap((m, at) => (at < from || m.role !== "user" ? [] : [{ n: at + 1, text: (typeof m.content === "string" ? m.content : (m.content ?? []).map((p) => (p.type === "text" ? p.text : "")).join(" ")).split("\n\n[Added by the user's hook]")[0]! }])).filter((m) => m.text.trim());
+    return this.#messages.flatMap((m, at) => (at < from || m.role !== "user" || !this.#origins.book.allows(m.origins ?? []) ? [] : [{ n: at + 1, text: (typeof m.content === "string" ? m.content : (m.content ?? []).map((p) => (p.type === "text" ? p.text : "")).join(" ")).split("\n\n[Added by the user's hook]")[0]! }])).filter((m) => m.text.trim());
   }
 
   /** The notes the rules find in the person's words so far, for the model to know before it answers. */
@@ -921,6 +1025,15 @@ export class Engine implements AgentEngine {
     return undefined;
   }
 
+  #usable(t: Tool): boolean {
+    if (t.name === "Recall") return this.#o.recall !== undefined;
+    if (t.name === "Remember") return this.#o.memory !== undefined;
+    if (t.name === "SkillManage") return this.#o.skillBook !== undefined && this.#kind !== "chat";
+    if (t.name === "Schedule") return this.#o.schedule !== undefined;
+    if (t.name === COMPUTER_TOOL) return this.#computer !== undefined;
+    return t.name === "Browser" ? browserHere() : true;
+  }
+
   async #steps(): Promise<void> {
     if (this.#loading.length) await Promise.all(this.#loading.splice(0));
     await this.#o.media?.refresh();
@@ -939,8 +1052,7 @@ export class Engine implements AgentEngine {
       const news = this.#jobs.news();
       const finished = news.flatMap(jobLines);
       // Named only where they can work: earlier conversations, and skills the agent may change, exist only in some places.
-      const usable = (t: Tool): boolean => (t.name === "Recall" ? this.#o.recall !== undefined : t.name === "Remember" ? this.#o.memory !== undefined : t.name === "SkillManage" ? this.#o.skillBook !== undefined && this.#kind !== "chat" : t.name === "Schedule" ? this.#o.schedule !== undefined : t.name === COMPUTER_TOOL ? this.#computer !== undefined : t.name === "Browser" ? browserHere() : true);
-      const also = this.#on.filter((t) => EXTRA.has(t.name) && usable(t) && allowedNow(t) && !tools.some((o) => o.name === t.name)).map((t) => t.name);
+      const also = this.#on.filter((t) => EXTRA.has(t.name) && this.#usable(t) && allowedNow(t) && !tools.some((o) => o.name === t.name)).map((t) => t.name);
       try { await this.#o.prepare?.({ userText: this.#lastUserText() }); } catch { /* the notes fall back to words */ }
       const instructions = attempt(() => this.#o.instructions?.({ userText: this.#lastUserText() }));
       const written = new TextToolCalls(Object.fromEntries(tools.map((t) => [t.name, t.parameters as { properties?: Record<string, { type?: string }> }])), `text${this.#messages.length}_`);
@@ -988,7 +1100,7 @@ export class Engine implements AgentEngine {
         if (this.#mode === "plan" && reply.content.trim()) this.#emit({ ev: "plan_proposal", id: `plan${this.#messages.length}` });
         else {
           const note = this.#unfinishedTurn();
-          if (note) { this.#continued = true; this.#messages.push({ role: "user", content: note }); continue; }
+          if (note) { this.#continued = true; this.#messages.push({ role: "user", content: note, ...this.#saidFrom() }); continue; }
         }
         return;
       }
@@ -1029,20 +1141,19 @@ export class Engine implements AgentEngine {
       const last = this.#messages.at(-1);
       if (note && last?.role === "tool" && this.#mode !== "plan" && this.#on.some((t) => t.name === EXECUTE_CODE_TOOL)) last.content = `${last.content}\n${note}`;
       this.#showPictures();
-      // A message sent while the agent worked is folded in at this step boundary.
       const steer = this.#cancelled ? undefined : this.#queue.shift();
+      this.#origins.atWorkOn(steer?.grants);
       if (steer) this.#take(steer);
     }
     this.#emit({ ev: "error", msg: `Stopped after ${this.#o.maxSteps} steps. Send a message to continue.` });
   }
 
-  /** The person's answer to a question. One that already ended (nobody answered in time) reaches the model as a message from the person. */
-  #answered(id: string, answers: string[][]): void {
+  #answered(id: string, answers: string[][], grants: readonly string[]): void {
     if (this.#questions.answer(id, answers)) return;
     const late = this.#expired.get(id);
     if (!late) return;
     this.#expired.delete(id);
-    this.#prompt({ cmd: "prompt", text: `You asked, and the person has answered now:\n${answersText(late, answers)}` });
+    this.#prompt({ cmd: "prompt", text: `You asked, and the person has answered now:\n${answersText(late, answers)}` }, grants);
   }
 
   /** Tells the notification hooks that the agent waits for the person. */
@@ -1051,22 +1162,25 @@ export class Engine implements AgentEngine {
   }
 
   /** Asks the person to allow something: through this engine's own window, or, for a helper, through the engine that started it. */
-  #approve(ask: ApprovalAsk): Promise<ApprovalAnswer> {
-    if (this.#o.escalate) return this.#o.escalate(ask);
-    const { id, answer } = this.#approvals.open();
+  #approve(ask: ApprovalAsk, gone?: AbortSignal): Promise<ApprovalAnswer> {
+    if (this.#o.escalate) return this.#o.escalate(ask).then((given) => { this.#origins.atWorkOn(originsOf(given.by)); return given; });
+    const { id, answer } = this.#gate.approvals.open();
     this.#emit({ ev: "approval", id, ...ask });
     this.#notify("approval", ask.title);
-    return answer;
+    const withdrawn = (): void => { this.#gate.approvals.answer(id, DENY, undefined, true); };
+    gone?.addEventListener("abort", withdrawn, { once: true });
+    return answer.finally(() => gone?.removeEventListener("abort", withdrawn));
   }
 
   /** Whether a person can answer a question now. */
   #canAsk(): boolean { return !this.#o.noQuestions && !!attempt(() => this.#o.attended?.()); }
   /** The screen's helper asks before it uses an application: the person's answer is once, for the application, or no. Where nobody can be asked it is no. */
-  async #consent(ask: ScreenAsk, tool: string): Promise<"once" | "app" | "no"> {
+  async #consent(ask: ScreenAsk, tool: string, gone: AbortSignal): Promise<"once" | "app" | "no"> {
     if (this.#o.noQuestions && !this.#o.escalate) return "no";
     const lines = ask.lines.map((l) => this.#vault.hide(l).text);
-    const given = await this.#approve({ title: `Computer: ${ask.about} ${ask.app}`, options: approvalOptions(ask.app), tool, screen: { ...ask, lines } });
-    return given.optionId === ALLOW ? "once" : given.optionId === ALLOW_ALWAYS ? "app" : "no";
+    const given = await this.#approve({ title: `Computer: ${ask.about} ${ask.app}`, options: approvalOptions(ask.app), tool, screen: { ...ask, lines } }, gone);
+    if (given.optionId === ALLOW_ALWAYS) return given.by ? "once" : "app";
+    return given.optionId === ALLOW ? "once" : "no";
   }
 
   /** The Ask tool: the questions go to the person's window and wait; when nobody can answer, the model is told so and goes on. */
@@ -1088,7 +1202,7 @@ export class Engine implements AgentEngine {
     this.#emit({ ev: "question", id, questions, tool });
     this.#notify("question", questions[0]?.question ?? "The agent has a question");
     const wait = this.#o.askWaitMs ?? DEFAULT_ASK_WAIT_S * 1000;
-    const timer = wait > 0 ? setTimeout(() => { if (!tool.startsWith("mcp:")) this.#expired.set(id, questions); for (const old of [...this.#expired.keys()].slice(0, -20)) this.#expired.delete(old); this.#questions.close(id); }, wait) : undefined;
+    const timer = wait > 0 ? setTimeout(() => { if (!tool.startsWith("mcp:") && !this.#o.gate) this.#expired.set(id, questions); for (const old of [...this.#expired.keys()].slice(0, -20)) this.#expired.delete(old); this.#questions.close(id); }, wait) : undefined;
     const stop = (): void => this.#questions.close(id);
     signal.addEventListener("abort", stop, { once: true });
     try { return await answer; }
@@ -1134,7 +1248,7 @@ export class Engine implements AgentEngine {
     for (const own of [false, true]) {
       const group = all.filter((p) => this.#notes.has(p.call) === own);
       if (!group.length) continue;
-      const message: Message = { role: "user", content: [{ type: "text", text: "The picture from the tool result above:" }, ...group.map((p) => p.part)] };
+      const message: Message = { role: "user", content: [{ type: "text", text: "The picture from the tool result above:" }, ...group.map((p) => p.part)], ...this.#saidFrom() };
       this.#messages.push(message);
       if (own) { this.#keptOut.set(message, [...new Set(group.map((p) => this.#notes.get(p.call)!))].join(" ")); this.#keptKind.set(message, this.#kinds.get(group[0]!.call) ?? ""); }
     }
@@ -1171,23 +1285,16 @@ export class Engine implements AgentEngine {
     try { return await fn(); } finally { this.#helpersBusy--; this.#helperQueue.shift()?.(); }
   }
 
-  /** Asks the person for a helper, one question at a time, so two helpers never put two questions on the same screen. */
-  #relayApproval(ask: ApprovalAsk, parent: string): Promise<ApprovalAnswer> {
-    const asked = this.#relay.then(() => this.#approve({ ...ask, title: `A helper asks: ${ask.title}`, tool: `${parent}.${ask.tool}` }));
+  #relayApproval(ask: ApprovalAsk, parent: string, answeredBy: (origins: readonly string[]) => void): Promise<ApprovalAnswer> {
+    const asked = this.#relay.then(() => this.#approve({ ...ask, title: `A helper asks: ${ask.title}`, tool: `${parent}.${ask.tool}` })).then((given) => { answeredBy(originsOf(given.by)); return given; });
     this.#relay = asked.catch(() => undefined);
     return asked;
   }
 
-  /**
-   * A helper: a second engine with the same model and only the tools that read (or the tools of a helper the person defined). It
-   * has no conversation of its own to start from and no helpers of its own. In the foreground its steps are shown under the step
-   * that asked and the result is the answer; in the background the call returns at once and the result comes back as a message.
-   */
   async #delegate(parent: string, task: { description: string; prompt: string; agent?: string; background?: boolean }, signal: AbortSignal): Promise<string> {
     const def = task.agent ? this.#o.agents?.find((a) => a.name === task.agent) : undefined;
-    // A helper may change things only when the person's own definition names the tools and the conversation is in Auto mode; in Plan mode nothing may change.
     const writes = !!def?.tools && (this.#mode === "auto" || this.#mode === "bypass");
-    if (!task.background) return this.#inSlot(() => this.#helper(parent, task, def, writes, signal, true));
+    if (!task.background) return this.#inSlot(() => this.#helper(parent, task, def, writes, signal, true, (by) => this.#origins.atWorkOn(by)));
     if (writes && def?.isolation !== "worktree") return "Error: a helper that changes files works in the foreground, or in a copy of the project (isolation: worktree in its definition), never in the background beside you.";
     const most = this.#o.helperLimits?.parallel ?? HELPER_PARALLEL;
     if (this.#helpersBusy >= most) return `Error: ${most} helpers are already working. Wait for one to finish, or ask in the foreground.`;
@@ -1195,19 +1302,21 @@ export class Engine implements AgentEngine {
     const id = `helper${this.#nextHelper++}`;
     const own = new AbortController();
     this.#background.set(id, own);
-    // Where a finished background helper is told to the model: a message, as a turn's steering or a turn of its own. A wake-up for finished commands (jobs) would use the same place.
-    const handed: Promise<void> = this.#inSlot(() => this.#helper(parent, task, def, writes, own.signal, false), true).then((result) => {
+    this.#origins.helperStarted(id);
+    const worked = this.#inSlot(() => this.#helper(parent, task, def, writes, own.signal, false, (by) => this.#origins.helperJoined(id, by)), true);
+    const handed: Promise<void> = worked.catch((e: unknown) => `Error: the helper could not finish: ${e instanceof Error ? e.message : String(e)}`).then((result) => {
       this.#background.delete(id);
       this.#helpers.delete(handed);
-      if (this.#closing.signal.aborted) return;
+      const grants = this.#origins.helperEnded(id);
+      if (this.#closing.signal.aborted || !this.#origins.book.allows(grants)) return;
       this.#emit({ ev: "notice", msg: `A helper finished: ${task.description || task.prompt.slice(0, 60)}` });
-      this.#prompt({ cmd: "prompt", text: `[Helper ${id} finished: ${task.description || task.prompt.slice(0, 60)}]\n${result}` });
+      this.#prompt({ cmd: "prompt", text: `[Helper ${id} finished: ${task.description || task.prompt.slice(0, 60)}]\n${result}` }, grants);
     });
     this.#helpers.add(handed);
     return `Helper ${id} started in the background. Its answer arrives as a message when it ends; go on with other work.`;
   }
 
-  async #helper(parent: string, task: { description: string; prompt: string; agent?: string }, def: AgentDef | undefined, writes: boolean, signal: AbortSignal, shown: boolean): Promise<string> {
+  async #helper(parent: string, task: { description: string; prompt: string; agent?: string }, def: AgentDef | undefined, writes: boolean, signal: AbortSignal, shown: boolean, answeredBy: (origins: readonly string[]) => void): Promise<string> {
     let answer = "";
     let steps = 0;
     const limits = this.#o.helperLimits ?? {};
@@ -1219,9 +1328,9 @@ export class Engine implements AgentEngine {
     const timer = setTimeout(() => { late = true; own.abort(); }, (limits.seconds ?? HELPER_SECONDS) * 1000);
     const helper = new Engine({
       home: this.#paths.home!,
-      provider: this.#provider, cwd: copy?.dir ?? this.#o.cwd, window: this.#window, small: this.#small, heartbeatMs: 0, maxSteps: limits.steps ?? HELPER_STEPS,
+      provider: this.#provider, originBook: this.#origins.book, bornOf: this.#origins.current(), cwd: copy?.dir ?? this.#o.cwd, window: this.#window, small: this.#small, heartbeatMs: 0, maxSteps: limits.steps ?? HELPER_STEPS,
       allowPrivateNetwork: this.#o.allowPrivateNetwork, noQuestions: true,
-      ...(this.#o.noQuestions ? {} : { escalate: (ask: ApprovalAsk) => this.#relayApproval(ask, parent) }),
+      ...(this.#o.noQuestions ? {} : { escalate: (ask: ApprovalAsk) => this.#relayApproval(ask, parent, answeredBy) }),
       tools: allowed,
       ...(this.#o.rules ? { rules: this.#o.rules } : {}),
       ...(this.#o.hooks ? { hooks: this.#o.hooks } : {}),
@@ -1277,10 +1386,12 @@ export class Engine implements AgentEngine {
    * Runs one tool call through every check there is. `nested` is a call made by a tool that is itself a program (a script): it is shown
    * under that tool's step, tells its caller how it ended, and is not cut to the window, since the script decides what reaches the model.
    */
-  async #runTool(call: ToolCall, offered: Tool[], nested?: { parent: string; ended: (failed: boolean) => void }): Promise<string> {
+  async #runTool(call: ToolCall, offered: Tool[], nested?: { parent?: string; ended: (failed: boolean) => void }, gone?: AbortSignal): Promise<string> {
+    if (!this.#origins.allowedNow()) return "[interrupted]";
+    const signal = gone ? AbortSignal.any([this.#abort.signal, gone]) : this.#abort.signal;
     let t0 = Date.now();
     const emit = (e: EngineEvent): void => {
-      if (nested && e.ev === "tool") { if (e.status !== "running") nested.ended(e.status === "error"); this.#emit({ ...e, parent: nested.parent }); } else this.#emit(e);
+      if (nested && e.ev === "tool") { if (e.status !== "running") nested.ended(e.status === "error"); this.#emit(nested.parent ? { ...e, parent: nested.parent } : e); } else this.#emit(e);
     };
     const fail = (message: string, outcome?: ToolOutcome): string => { emit({ ev: "tool", id: call.id, name: call.name, status: "error", output: message, startedAt: t0, ms: Date.now() - t0, ...(outcome ? { outcome } : {}) }); return message; };
     const tool = this.#toolFor(call.name, offered);
@@ -1304,7 +1415,7 @@ export class Engine implements AgentEngine {
     // Hooks come before the mode is applied: one that changes the input is judged on the changed call, and one can only stop the call or ask about it, never let it past the mode.
     let hookAsk: string | undefined, hookContext: string | undefined;
     if (this.#o.hooks) {
-      const before = await this.#o.hooks.pre({ tool: tool.name, input: args }, this.#abort.signal).catch((): PreVerdict => ({ notes: [] }));
+      const before = await this.#o.hooks.pre({ tool: tool.name, input: args }, signal).catch((): PreVerdict => ({ notes: [] }));
       for (const note of before.notes) this.#emit({ ev: "notice", msg: note });
       this.#hookSaid(before.said, call.id, tool.name);
       if (before.block) return fail(`Blocked by a hook: ${before.block}`, "blocked");
@@ -1320,7 +1431,7 @@ export class Engine implements AgentEngine {
     }
 
     // What a mode means for this call is decided in one place for every engine.
-    const judgedByMode = judge({ mode: this.#mode, tool, args, cwd: this.#o.cwd, paths: this.#paths, rules: this.#o.rules, allowed: this.#allowed, knownUrl: (u) => this.#knownUrl(u), readable: this.#readable(), outside: this.#outside, secrets: () => this.#secrets(), held: () => this.#held() });
+    const judgedByMode = judge({ mode: this.#mode, tool, args, cwd: this.#o.cwd, paths: this.#paths, rules: this.#o.rules, allowed: this.#gate.allowed, knownUrl: (u) => this.#knownUrl(u), readable: this.#readable(), outside: this.#gate.outside, secrets: () => this.#secrets(), held: () => this.#held() });
     const judged: Judgement = hookAsk && judgedByMode.kind === "go" ? { kind: "ask", scope: approvalScope(tool.name, args, this.#o.cwd), strange: false } : judgedByMode;
     if (judged.kind === "stop") return fail(judged.message, "blocked");
     if (judged.kind === "ask") {
@@ -1332,8 +1443,8 @@ export class Engine implements AgentEngine {
         const upload = asked ? { ...asked, path: this.#vault.hide(asked.path).text } : undefined;
         // A command can be changed by the person before it is allowed.
         const editable = tool.name === "Bash" && typeof args.command === "string" ? this.#vault.hide(args.command).text : undefined;
-        const given = await this.#approve({ title: this.#vault.hide(withOrigin(strange ? `Open an address that was not in your request: ${String(args.url)}` : attempt(() => tool.title(args!)) ?? `Run ${tool.name}`, judged.copied)).text, options: approvalOptions(scope.phrase, editable), tool: call.id, ...(upload ? { upload } : {}), ...(change ? { change } : {}), ...(risk ? { risk: risk.reason } : hookAsk ? { risk: `A hook asks first: ${hookAsk}` } : {}) });
-        if (given.optionId === ALLOW_ALWAYS) for (const k of scope.keys ?? [scope.key]) this.#allowed.add(k);
+        const given = await this.#approve({ title: this.#vault.hide(withOrigin(strange ? `Open an address that was not in your request: ${String(args.url)}` : attempt(() => tool.title(args!)) ?? `Run ${tool.name}`, judged.copied)).text, options: approvalOptions(scope.phrase, editable), tool: call.id, ...(upload ? { upload } : {}), ...(change ? { change } : {}), ...(risk ? { risk: risk.reason } : hookAsk ? { risk: `A hook asks first: ${hookAsk}` } : {}) }, signal);
+        if (given.optionId === ALLOW_ALWAYS) for (const k of scope.keys ?? [scope.key]) this.#gate.allowed.allow(k, given.by);
         else if (given.optionId === EDIT && editable !== undefined && given.input?.trim()) {
           // What the person typed is held to the same limits as anything else, and shown as the step's new input.
           const typed = this.#vault.restore(given.input.trim());
@@ -1344,14 +1455,15 @@ export class Engine implements AgentEngine {
           const rule = this.#o.rules?.check(tool.name, args);
           if (rule?.kind === "deny") return fail(`Blocked by the permission rule ${rule.rule}.`, "blocked");
           emit({ ev: "tool", id: call.id, name: tool.name, status: "running", input: this.#shown(args) });
-        } else if (given.optionId !== ALLOW && given.optionId !== EDIT) {
+        } else if (signal.aborted) return fail("[interrupted]", "stopped");
+        else if (given.optionId !== ALLOW && given.optionId !== EDIT) {
           // A no may carry what the person wants instead: the model is told in their words (a secret they typed stays hidden), not only that it was refused.
           const said = given.input?.trim();
           return fail(said ? `Not run. The person said: ${this.#vault.hide(said).text}` : given.unasked ? "Not run: nobody could be asked, so it was refused." : "The user denied this action.", "denied");
         }
       }
     }
-    if (this.#abort.signal.aborted) return fail("[interrupted]", "stopped");
+    if (signal.aborted) return fail("[interrupted]", "stopped");
     if (!tool.readOnly) this.#beforeWrite(tool.name, args);
     // How long it took is how long it ran, not how long the person took to answer.
     t0 = Date.now();
@@ -1365,10 +1477,10 @@ export class Engine implements AgentEngine {
     let meta: { denied?: Denial; code?: number | null; truncated?: boolean; timedOut?: boolean; background?: boolean; cached?: boolean; screen?: ScreenOutcome; picture?: PictureInfo; media?: MediaFile } = {};
     let output: string;
     try {
-      this.#outside.record(tool.name, args, this.#o.cwd);
-      const execute = (unconfined?: true): Promise<string> => tool.run(this.#restored(tool.name, args), { cwd: this.#o.cwd, home: this.#paths.home!, ...(isConfined(this.#kind) || this.#o.outside ? { root: this.#o.cwd } : {}), signal: this.#abort.signal, emit: (e) => { if (e.ev === "plan") { this.#todos = e.entries; this.#sinceTodo = 0; } this.#emit(e.ev === "plan" ? { ...e, ...(this.#turnQid ? { qid: this.#turnQid } : {}), tool: call.id } : e.ev === "browser" ? { ...e, tool: call.id } : e); }, ask: (q, s) => this.#askPerson(q, s, call.id), live, report: (m) => { meta = { ...meta, ...m }; }, allowPrivateNetwork: this.#o.allowPrivateNetwork, window: this.#window, shell: this.#shell, jobs: this.#jobs, env: ChildEnv.scrubbed(process.env, this.#o.env), credentials: () => ({ secrets: this.#secrets(), origins: this.#named() }), ...(this.#o.backend ? { backend: this.#o.backend } : {}), ...(this.#o.recall ? { recall: this.#o.recall } : {}), ...(this.#o.peers ? { peers: this.#o.peers } : {}), ...(this.#o.schedule ? { schedule: this.#o.schedule } : {}), ...(this.#o.search ? { search: this.#o.search } : {}), ...(this.#o.toolFolder ? { folder: this.#o.toolFolder } : {}), ...(this.#computer ? { computer: this.#computer, consent: (ask: ScreenAsk) => this.#consent(ask, call.id) } : {}), outside: (text) => this.#outside.note(text), ...(this.#o.media ? { media: this.#o.media } : {}), ...(this.#o.webProxy ? { webProxy: this.#o.webProxy } : {}), ...(this.#o.skills ? { skills: this.#o.skills } : {}), ...(this.#o.memory ? { memory: this.#o.memory } : {}), helper: (task, signal) => this.#delegate(call.id, task, signal), files: this.#files, show: (p) => { this.#pictures.push({ part: p, call: call.id }); }, keepOut: (note, kind) => { this.#notes.set(call.id, note); this.#kinds.set(call.id, kind ?? ""); }, ...(this.#vision !== undefined ? { vision: this.#vision } : {}), mode: this.#mode, ...(this.#outside.seen ? { untrusted: true } : {}), ...(this.#o.skillBook ? { skillBook: this.#o.skillBook } : {}), ...(this.#o.skillApproval ? { skillApproval: this.#o.skillApproval } : {}), call: this.#within(call, offered), keep: (key, make) => { let v = this.#kept.get(key); if (!v) { v = make(); this.#kept.set(key, v); } return v as ReturnType<typeof make>; }, sandbox: this.#sandbox, ...(unconfined ? { unconfined } : {}) });
+      this.#gate.outside.record(tool.name, args, this.#o.cwd);
+      const execute = (unconfined?: true): Promise<string> => tool.run(this.#restored(tool.name, args), { cwd: this.#o.cwd, home: this.#paths.home!, ...(isConfined(this.#kind) || this.#o.outside ? { root: this.#o.cwd } : {}), signal: signal, emit: (e) => { if (e.ev === "plan") { this.#todos = e.entries; this.#sinceTodo = 0; } this.#emit(e.ev === "plan" ? { ...e, ...(this.#turnQid ? { qid: this.#turnQid } : {}), tool: call.id } : e.ev === "browser" ? { ...e, tool: call.id } : e); }, ask: (q, s) => this.#askPerson(q, s, call.id), live, report: (m) => { meta = { ...meta, ...m }; }, allowPrivateNetwork: this.#o.allowPrivateNetwork, window: this.#window, shell: this.#shell, jobs: this.#jobs, env: ChildEnv.scrubbed(process.env, this.#o.env), credentials: () => ({ secrets: this.#secrets(), origins: this.#named() }), ...(this.#o.backend ? { backend: this.#o.backend } : {}), ...(this.#o.recall ? { recall: this.#o.recall } : {}), ...(this.#o.peers ? { peers: this.#o.peers } : {}), ...(this.#o.schedule ? { schedule: this.#o.schedule, origins: this.#origins.current() } : {}), ...(this.#o.search ? { search: this.#o.search } : {}), ...(this.#o.toolFolder ? { folder: this.#o.toolFolder } : {}), ...(this.#computer ? { computer: this.#computer, consent: (ask: ScreenAsk) => this.#consent(ask, call.id, signal) } : {}), outside: (text) => this.#gate.outside.note(text), ...(this.#o.media ? { media: this.#o.media } : {}), ...(this.#o.webProxy ? { webProxy: this.#o.webProxy } : {}), ...(this.#o.skills ? { skills: this.#o.skills } : {}), ...(this.#o.memory ? { memory: this.#o.memory } : {}), helper: (task, signal) => this.#delegate(call.id, task, signal), files: this.#files, show: (p) => { this.#pictures.push({ part: p, call: call.id }); }, keepOut: (note, kind) => { this.#notes.set(call.id, note); this.#kinds.set(call.id, kind ?? ""); }, ...(this.#vision !== undefined ? { vision: this.#vision } : {}), mode: this.#mode, ...(this.#gate.outside.seen ? { untrusted: true } : {}), ...(this.#o.skillBook ? { skillBook: this.#o.skillBook } : {}), ...(this.#o.skillApproval ? { skillApproval: this.#o.skillApproval } : {}), call: this.#within(call, offered), keep: (key, make) => { let v = this.#kept.get(key); if (!v) { v = make(); this.#kept.set(key, v); } return v as ReturnType<typeof make>; }, sandbox: this.#sandbox, ...(unconfined ? { unconfined } : {}) });
       output = await execute();
-      if (meta.denied && tool.name === "Bash") { const { denied, ...rest } = meta; meta = rest; output = await this.#afterSandbox(call.id, args, denied, output, execute); }
+      if (meta.denied && tool.name === "Bash") { const { denied, ...rest } = meta; meta = rest; output = await this.#afterSandbox(call.id, args, denied, output, execute, signal); }
     } catch (e) { output = `Error: ${e instanceof Error ? e.message : String(e)}`; }
     clearTimeout(timer);
     flush();
@@ -1377,22 +1489,22 @@ export class Engine implements AgentEngine {
     else if (tool.name === COMPUTER_TOOL) output = this.#vault.hide(output).text;
     // A program that was given a secret the person typed (a password asked for in a form) may say it back; the model never reads it.
     else if (tool.fromOutside && this.#typed.size) output = this.#vault.hide(output, this.#secrets()).text;
-    if (tool.name === "Read" || tool.name === "Grep") this.#outside.read(output);
+    if (tool.name === "Read" || tool.name === "Grep") this.#gate.outside.read(output);
     const media = meta.media && !this.#notes.has(call.id) ? this.#o.shelf?.keep(meta.media) : undefined;
     const note = this.#notes.get(call.id);
-    if (!nested) output = withinBudget(tool.name, output, this.#window);
+    if (!nested?.parent) output = withinBudget(tool.name, output, this.#window);
     // Text somebody else wrote is framed here, once, whatever tool brought it; an error is the tool's own words.
     if (tool.fromOutside) {
       if (!output.startsWith("Error:")) output = untrusted(sourceOf(tool.name), output);
-      this.#outside.note(output);
+      this.#gate.outside.note(output);
     }
-    const stopped = this.#abort.signal.aborted || output.endsWith("[interrupted]");
+    const stopped = signal.aborted || output.endsWith("[interrupted]");
     const outcome: ToolOutcome | undefined = meta.timedOut ? "timeout" : stopped ? "stopped" : meta.background ? "background" : undefined;
     const failed = output.startsWith("Error:") || outcome === "timeout" || outcome === "stopped";
     if (tool.name === "Remember" && /^(Remembered|Replaced|Not kept yet|That is already remembered)/.test(output)) this.#keptByModel = true;
     emit({ ev: "tool", id: call.id, name: tool.name, status: failed ? "error" : "done", output: note ?? output, startedAt: t0, ms: Date.now() - t0, ...(meta.code !== undefined ? { code: meta.code } : {}), ...(meta.truncated ? { truncated: true as const } : {}), ...(meta.cached ? { cached: true as const } : {}), ...(meta.screen ? { screen: meta.screen } : {}), ...(meta.picture ? { picture: meta.picture } : {}), ...(media ? { media } : {}), ...(outcome ? { outcome } : {}) });
     if (this.#o.hooks) {
-      const after = await this.#o.hooks.post({ tool: tool.name, input: args, output: note ?? output }, this.#abort.signal).catch((): { notes: string[]; context?: string; said?: HookSaid[] } => ({ notes: [] }));
+      const after = await this.#o.hooks.post({ tool: tool.name, input: args, output: note ?? output }, signal).catch((): { notes: string[]; context?: string; said?: HookSaid[] } => ({ notes: [] }));
       for (const note of after.notes) this.#emit({ ev: "notice", msg: note });
       this.#hookSaid(after.said, call.id, tool.name);
       hookContext = [hookContext, after.context].filter(Boolean).join("\n") || undefined;
@@ -1413,6 +1525,8 @@ export class Engine implements AgentEngine {
       if (!next) { if (manual) this.#emit({ ev: "error", msg: "Nothing to compact yet — the conversation is still short." }); return false; }
       const open = unfinished(this.#todos);
       if (open && typeof next[0]?.content === "string") next[0] = { ...next[0], content: `${next[0].content}\n\n${open}` };
+      const summed = joinedOrigins(next[0]?.origins, ...this.#messages.filter((m) => !next.includes(m)).map((m) => m.origins));
+      if (next[0] && summed.length) next[0] = { ...next[0], origins: summed };
       this.#messages = next;
       this.#files.forgetShown();
       this.#lastContext = estimateTokens(next);
@@ -1429,7 +1543,7 @@ export class Engine implements AgentEngine {
     for (const file of changedPaths(tool, args)) {
       const target = resolve(this.#o.cwd, file);
       this.#written.add(target);
-      if (this.#checkpoint) attempt(() => this.#o.checkpoints?.add(this.#checkpoint!, target));
+      if (this.#checkpoint) this.#keptForUndo(() => this.#o.checkpoints?.add(this.#checkpoint!, target));
     }
   }
 
@@ -1487,15 +1601,15 @@ export class Engine implements AgentEngine {
    * or not at all (Plan; Auto when the path is inside what the sandbox allows, which would be a fault of the sandbox and not something to ask about).
    * It is judged again as a call of its own: what is never done and what a rule denies stays so. The model is told what happened, in every case.
    */
-  async #afterSandbox(id: string, args: Record<string, unknown>, d: Denial, first: string, execute: (unconfined: true) => Promise<string>): Promise<string> {
+  async #afterSandbox(id: string, args: Record<string, unknown>, d: Denial, first: string, execute: (unconfined: true) => Promise<string>, gone: AbortSignal): Promise<string> {
     const what = d.kind === "write" ? "write" : "open";
     const told = `the command was stopped by the sandbox: it tried to ${what} ${d.path}`;
-    const again = judge({ mode: this.#mode, tool: { name: "Bash", readOnly: false }, args, cwd: this.#o.cwd, paths: this.#paths, rules: this.#o.rules, allowed: this.#allowed, knownUrl: (u) => this.#knownUrl(u), outside: this.#outside });
+    const again = judge({ mode: this.#mode, tool: { name: "Bash", readOnly: false }, args, cwd: this.#o.cwd, paths: this.#paths, rules: this.#o.rules, allowed: this.#gate.allowed, knownUrl: (u) => this.#knownUrl(u), outside: this.#gate.outside });
     if (again.kind === "stop") return `${first}\n[${told}. It may not run outside it either. ${again.message}]`;
     const key = `sandbox:${dirname(d.path)}`;
     const away = relative(this.#o.cwd, d.path).startsWith("..");
     const bypass = this.#mode === "bypass";
-    let allowed = bypass || this.#allowed.has(key);
+    let allowed = bypass || this.#gate.allowed.has(key);
     if (!allowed) {
       const why = this.#mode === "plan" ? "Plan mode changes nothing, so it was not run outside the sandbox."
         : this.#mode === "auto" && !away ? "That place is inside what the sandbox allows, so this is a fault of the sandbox and nobody was asked. Try another way, or tell the person."
@@ -1504,8 +1618,8 @@ export class Engine implements AgentEngine {
       if (why) return `${first}\n[${told}. ${why}]`;
       const command = this.#vault.hide(String(args.command ?? "")).text;
       const change = approvalChange("Bash", { command });
-      const given = await this.#approve({ title: `Run outside the sandbox: ${command.slice(0, 300)}`, options: approvalOptions(`commands that ${what} ${dirname(d.path)} outside the sandbox`), tool: id, ...(change ? { change } : {}), risk: `The sandbox stopped it: it tried to ${what} ${d.path}.` });
-      if (given.optionId === ALLOW_ALWAYS) this.#allowed.add(key);
+      const given = await this.#approve({ title: `Run outside the sandbox: ${command.slice(0, 300)}`, options: approvalOptions(`commands that ${what} ${dirname(d.path)} outside the sandbox`), tool: id, ...(change ? { change } : {}), risk: `The sandbox stopped it: it tried to ${what} ${d.path}.` }, gone);
+      if (given.optionId === ALLOW_ALWAYS) this.#gate.allowed.allow(key, given.by);
       allowed = given.optionId === ALLOW || given.optionId === ALLOW_ALWAYS;
       if (!allowed) { const said = given.input?.trim(); return `${first}\n[${told}. ${given.unasked ? "Nobody could be asked to run it outside the sandbox, so it was refused" : "The person was asked to run it outside the sandbox and said no"}${said ? `: ${this.#vault.hide(said).text}` : ""}. Do not look for a way around it: use another place, or say what you could not do.]`; }
     }

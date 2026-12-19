@@ -131,7 +131,7 @@ describe("a chat and an agent on one computer", () => {
     const seen = Math.max(...got.map((e) => Number(e.seq ?? 0)));
     const later: Ev[] = [];
     hub.attach({ send: (line) => { later.push(JSON.parse(String(line))); } }, seen);
-    expect(later.map((e) => e.ev)).toEqual(["synced"]);
+    expect(later.map((e) => e.ev)).toEqual(["engine", "synced"]);
     await hub.stop();
   });
 
@@ -292,7 +292,7 @@ describe("a chat and an agent on one computer", () => {
     writeFileSync(configPath(env), JSON.stringify({ models: {}, folders: [other, "/nonexistent/place"] }));
     const hub = createHub({ json: false, yes: false, thinking: false, cwd: work } as never, fakeIO({ env }).io, { watch: false });
     const got: Ev[] = [];
-    hub.attach({ send: (line) => { got.push(JSON.parse(String(line))); } }, 0);
+    hub.attach({ owner: true, send: (line) => { got.push(JSON.parse(String(line))); } }, 0);
     const send = (cmd: object): void => hub.command(JSON.stringify(cmd), () => undefined);
     const folders = () => (got.filter((e) => e.ev === "caps" && e.kind === undefined).at(-1) as unknown as { folders: { id: string; name: string; path?: string; current?: boolean }[] }).folders;
     expect(folders().map((f) => f.path)).toEqual([realpathSync(work), other]);

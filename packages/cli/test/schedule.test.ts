@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { OriginBook } from "@navvied/engine";
 import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { matches, parseCron, dueSince } from "../src/cron.ts";
@@ -50,7 +51,7 @@ describe("schedules", () => {
 describe("the tasks that are kept", () => {
   test("adding, listing and removing; a bad schedule or an empty task is refused; and due ones are found", () => {
     const dir = tempDir(); dirs.push(dir);
-    const store = new ScheduleStore(join(dir, "s.json"));
+    const store = new ScheduleStore(join(dir, "s.json"), new OriginBook());
     const t0 = new Date(2026, 10, 16, 8, 30).getTime();
     expect(store.add({ cron: "nonsense", prompt: "x", cwd: dir })).toContain("five parts");
     expect(store.add({ cron: "0 9 * * *", prompt: "  ", cwd: dir })).toContain("what the task is");
@@ -83,7 +84,7 @@ describe("navvied schedule", () => {
   });
   test("run-due starts what is due as a real run in its own process, keeps what it said, and then nothing is due", async () => {
     const dir = tempDir(); dirs.push(dir);
-    const store = new ScheduleStore(schedulesPath(env(dir)));
+    const store = new ScheduleStore(schedulesPath(env(dir)), new OriginBook());
     // Due once, two minutes ago, and not again for an hour: "every minute" would be due a second time whenever the test happens to cross a minute.
     const job = store.add({ cron: `${new Date(Date.now() - 2 * 60_000).getMinutes()} * * * *`, prompt: "say hello", cwd: dir }, Date.now() - 5 * 60_000);
     if (typeof job === "string") throw new Error(job);

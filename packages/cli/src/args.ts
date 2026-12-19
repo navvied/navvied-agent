@@ -1,7 +1,7 @@
-import { EFFORTS, PERM_MODES, SESSION_KINDS, type Effort, type PermMode, type SessionKind } from "@navvied/protocol";
+import { EFFORTS, MOST_STOP_WAIT_S, PERM_MODES, SESSION_KINDS, type Effort, type PermMode, type SessionKind } from "@navvied/protocol";
 
-export type CommandName = "run" | "chat" | "serve" | "web" | "models" | "checkpoints" | "restore" | "init" | "update" | "doctor" | "help" | "version" | "guard" | "schedule" | "acp" | "plugin" | "a2a";
-const COMMANDS: readonly CommandName[] = ["run", "chat", "serve", "web", "models", "checkpoints", "restore", "init", "update", "doctor", "help", "version", "guard", "schedule", "acp", "plugin", "a2a"];
+export type CommandName = "run" | "chat" | "serve" | "web" | "models" | "checkpoints" | "restore" | "init" | "update" | "doctor" | "help" | "version" | "guard" | "schedule" | "acp" | "plugin" | "a2a" | "engine";
+const COMMANDS: readonly CommandName[] = ["run", "chat", "serve", "web", "models", "checkpoints", "restore", "init", "update", "doctor", "help", "version", "guard", "schedule", "acp", "plugin", "a2a", "engine"];
 
 export interface Options {
   mode?: PermMode;
@@ -43,8 +43,8 @@ export interface Options {
   site?: string;
   /** `serve --http`: print one line, `navvied-ready {"port":N}`, once listening, and nothing that holds the key. For a program that starts this one. */
   readyLine?: boolean;
-  /** `serve --http`: stop when standard input closes, so this program ends with the one that started it. */
-  exitWhenStdinCloses?: boolean;
+  whenIdle?: boolean;
+  waitSeconds?: number;
 }
 
 export type ParseResult =
@@ -53,8 +53,9 @@ export type ParseResult =
 
 const fail = (error: string): ParseResult => ({ ok: false, error });
 
-const VALUE_FLAGS = new Set(["mode", "model", "effort", "cwd", "session", "schema", "answers", "max-steps", "config", "port", "host", "web", "allow-origin", "site", "kind"]);
-const BOOLEAN_FLAGS = new Set(["last", "json", "yes", "thinking", "no-color", "color", "stdio", "http", "a2a", "help", "version", "ready-line", "exit-when-stdin-closes", "sandboxed"]);
+const VALUE_FLAGS = new Set(["mode", "model", "effort", "cwd", "session", "schema", "answers", "max-steps", "config", "port", "host", "web", "allow-origin", "site", "kind", "wait"]);
+const BOOLEAN_FLAGS = new Set(["when-idle", "last", "json", "yes", "thinking", "no-color", "color", "stdio", "http", "a2a", "help", "version", "ready-line", "sandboxed"]);
+const TAKE_WORDS: ReadonlySet<CommandName> = new Set(["run", "schedule", "plugin", "a2a", "chat", "restore", "update", "engine"]);
 const SHORT: Record<string, string> = { h: "help", v: "version", m: "model", y: "yes" };
 
 export function parseArgs(argv: readonly string[]): ParseResult {
@@ -89,7 +90,7 @@ export function parseArgs(argv: readonly string[]): ParseResult {
         case "help": help = true; break;
         case "version": version = true; break;
         case "ready-line": options.readyLine = true; break;
-        case "exit-when-stdin-closes": options.exitWhenStdinCloses = true; break;
+        case "when-idle": options.whenIdle = true; break;
         case "http": options.http = true; break;
         case "a2a": options.a2a = true; break;
         case "sandboxed": options.sandboxed = true; break;
@@ -113,6 +114,11 @@ export function parseArgs(argv: readonly string[]): ParseResult {
         const n = Number(value);
         if (!Number.isInteger(n) || n < 1) return fail("--max-steps must be a positive whole number");
         options.maxSteps = n; break;
+      }
+      case "wait": {
+        const seconds = Number(value);
+        if (!Number.isInteger(seconds) || seconds < 0 || seconds > MOST_STOP_WAIT_S) return fail(`--wait must be a whole number of seconds, at most ${MOST_STOP_WAIT_S}`);
+        options.waitSeconds = seconds; break;
       }
       case "model": options.model = value; break;
       case "kind":
@@ -147,6 +153,6 @@ export function parseArgs(argv: readonly string[]): ParseResult {
     command = "chat";
   }
   const text = positional.join(" ").trim();
-  if (command !== "run" && command !== "schedule" && command !== "plugin" && command !== "a2a" && command !== "chat" && command !== "restore" && command !== "update" && text) return fail(`"${command}" does not take arguments`);
+  if (text && !TAKE_WORDS.has(command)) return fail(`"${command}" does not take arguments`);
   return { ok: true, command, prompt: text || undefined, options };
 }

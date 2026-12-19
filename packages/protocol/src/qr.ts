@@ -1,11 +1,5 @@
-/**
- * A QR code for a short text, with no dependency: byte mode, versions 1 to 10 (up to 213 bytes at level M), the smallest version that holds the text.
- * Written for the pairing link of the relay (`https://<site>/#relay=<secret>`, about 70 bytes), so a phone can scan it instead of the link being typed.
- * Follows ISO/IEC 18004; `qr.test.ts` checks its structure, and what it makes was decoded with a real reader (jsQR) for texts of every length it accepts, at all four levels.
- */
-
 export type QrLevel = "L" | "M" | "Q" | "H";
-export interface Qr { size: number; version: number; /** Row by row; `true` is a dark module. */ modules: boolean[][] }
+export interface Qr { size: number; version: number; modules: boolean[][] }
 
 const ECC_PER_BLOCK: Record<QrLevel, number[]> = { L: [7, 10, 15, 20, 26, 18, 20, 24, 30, 18], M: [10, 16, 26, 18, 24, 16, 18, 22, 22, 26], Q: [13, 22, 18, 26, 18, 24, 18, 22, 20, 24], H: [17, 28, 22, 16, 22, 28, 26, 26, 24, 28] };
 const BLOCKS: Record<QrLevel, number[]> = { L: [1, 1, 1, 1, 1, 2, 2, 2, 2, 4], M: [1, 1, 1, 2, 2, 4, 4, 4, 5, 5], Q: [1, 1, 2, 2, 4, 4, 6, 6, 8, 8], H: [1, 1, 2, 4, 4, 4, 5, 6, 8, 8] };
@@ -19,7 +13,6 @@ const rawModules = (v: number): number => {
 };
 const dataCodewords = (v: number, l: QrLevel): number => Math.floor(rawModules(v) / 8) - (ECC_PER_BLOCK[l][v - 1] as number) * (BLOCKS[l][v - 1] as number);
 
-/** Multiplication in GF(256) with the QR polynomial 0x11D. */
 const mul = (x: number, y: number): number => {
   let z = 0;
   for (let i = 7; i >= 0; i--) { z = (z << 1) ^ ((z >>> 7) * 0x11d); z ^= ((y >>> i) & 1) * x; }
@@ -49,7 +42,6 @@ const remainder = (data: number[], div: number[]): number[] => {
 
 const utf8 = (s: string): number[] => [...new TextEncoder().encode(s)];
 
-/** The bytes of the message: mode, length, text, terminator and padding, to exactly the data capacity of the version. */
 function dataBits(bytes: number[], v: number, l: QrLevel): number[] {
   const bits: number[] = [];
   const put = (value: number, n: number): void => { for (let i = n - 1; i >= 0; i--) bits.push((value >>> i) & 1); };
@@ -65,7 +57,6 @@ function dataBits(bytes: number[], v: number, l: QrLevel): number[] {
   return out;
 }
 
-/** Splits into blocks, adds each block's error correction and interleaves them. */
 function codewords(data: number[], v: number, l: QrLevel): number[] {
   const nBlocks = BLOCKS[l][v - 1] as number, eccLen = ECC_PER_BLOCK[l][v - 1] as number;
   const raw = Math.floor(rawModules(v) / 8);
@@ -109,7 +100,6 @@ const maskOn = (mask: number, x: number, y: number): boolean => {
   }
 };
 
-/** How badly a pattern would scan: long runs, 2x2 blocks, and an uneven balance of dark and light. */
 function penalty(m: boolean[][]): number {
   const n = m.length;
   let score = 0;
@@ -128,7 +118,6 @@ function penalty(m: boolean[][]): number {
   return score;
 }
 
-/** Makes the code for `text`: the smallest version (1 to 10) that holds it at `level`. Throws when it does not fit. */
 export function encodeQr(text: string, level: QrLevel = "M"): Qr {
   const bytes = utf8(text);
   let version = 1;
@@ -181,7 +170,6 @@ export function encodeQr(text: string, level: QrLevel = "M"): Qr {
     for (let i = 0; i < 18; i++) { const on = ((bits >>> i) & 1) !== 0; const a = size - 11 + (i % 3), b = Math.floor(i / 3); set(a, b, on); set(b, a, on); }
   }
 
-  // the data, in two-column strips from the right, zigzagging up and down
   let i = 0;
   for (let right = size - 1; right >= 1; right -= 2) {
     if (right === 6) right = 5;
@@ -206,14 +194,12 @@ export function encodeQr(text: string, level: QrLevel = "M"): Qr {
   return { size, version, modules: best as boolean[][] };
 }
 
-/** The code as an SVG path (one square per dark module, in module units), to draw at any size. The quiet zone is the page's to leave. */
 export function qrPath(qr: Qr): string {
   let d = "";
   qr.modules.forEach((row, y) => row.forEach((on, x) => { if (on) d += `M${x} ${y}h1v1h-1z`; }));
   return d;
 }
 
-/** The code as text for a terminal: two rows of modules to a line with half blocks, with a quiet zone of two modules. Dark modules are drawn light when `inverted` (a dark terminal). */
 export function qrText(qr: Qr, inverted = true): string {
   const q = 2, n = qr.size + q * 2;
   const at = (x: number, y: number): boolean => (x >= q && y >= q && x < qr.size + q && y < qr.size + q ? (qr.modules[y - q]?.[x - q] ?? false) : false);

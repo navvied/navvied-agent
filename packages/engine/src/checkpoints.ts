@@ -1,5 +1,8 @@
+import { lockedChange, readState, removeState, writeAtomically } from "./state-file.ts";
+import { isNumber, isText, listOf, shaped } from "./state-shape.ts";
+import { STATE_WORDS } from "./state-words.ts";
 import { ChildEnv, bunSpawnSync } from "./process-start.ts";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import type { CheckpointInfo, RestoreEntry } from "@navvied/protocol";
@@ -7,7 +10,6 @@ import { gitEnv } from "./git-env.ts";
 
 export type Git = (cwd: string, args: string[], opts?: { env?: Record<string, string>; input?: string }) => { ok: boolean; out: string };
 
-/** A restore gives back the bytes the checkpoint took, so git converts no line endings (Git for Windows turns that on for every repository). */
 const EXACT = ["-c", "core.autocrlf=false", "-c", "core.safecrlf=false"];
 
 export const spawnGit: Git = (cwd, args, opts = {}) => {
@@ -30,26 +32,21 @@ export interface RepoSnapshot { root: string; commit: string }
 export interface Checkpoint { id: string; at: number; label: string; repos: RepoSnapshot[] }
 
 export interface CheckpointsOptions {
-  /** Where the index of checkpoints is kept (one JSON file per session). */
   dir: string;
   session: string;
   git?: Git;
   now?: () => number;
-  /** Checkpoints kept per session; older ones are dropped (default 40). */
   limit?: number;
 }
 
 const SAFE = /^[A-Za-z0-9_-]{1,80}$/;
 
-/** Takes away the record of one session's checkpoints (a deleted conversation keeps none). The snapshots themselves are git objects nothing points to any more, which git clears with the rest of its unused ones. */
+const isCheckpointList = listOf(shaped({ id: isText, at: isNumber, label: isText, repos: listOf(shaped({ root: isText, commit: isText })) }));
+
 export function forgetCheckpoints(dir: string, session: string): void {
-  if (SAFE.test(session)) rmSync(join(dir, `${session}.json`), { force: true });
+  if (SAFE.test(session)) removeState(join(dir, `${session}.json`));
 }
 
-/**
- * Git snapshots of the repositories an agent works in. A snapshot is a commit of the working tree (untracked files
- * included, ignored files not) built in a throw-away index, so the repository's own index, HEAD and files are never touched.
- */
 export class Checkpoints {
   readonly #git: Git;
   readonly #o: CheckpointsOptions;
@@ -60,7 +57,6 @@ export class Checkpoints {
     this.#git = opts.git ?? spawnGit;
   }
 
-  /** The repository root containing `path`, or null. */
   repoOf(path: string): string | null {
     if (!isAbsolute(path)) return null;
     let dir = resolve(path);
@@ -70,21 +66,23 @@ export class Checkpoints {
     return r.ok && r.out.trim() ? r.out.trim() : null;
   }
 
-  /** Start a checkpoint for the repositories behind `paths`. It is saved once it holds at least one repository. */
   begin(label: string, paths: readonly string[]): Checkpoint {
     const cp: Checkpoint = { id: `${(this.#o.now?.() ?? Date.now()).toString(36)}${Math.random().toString(36).slice(2, 6)}`, at: this.#o.now?.() ?? Date.now(), label: label.replace(/\s+/g, " ").trim().slice(0, 140), repos: [] };
     for (const p of paths) this.add(cp, p);
     return cp;
   }
 
-  /** Add the repository behind `path` to `cp` unless it is already in. Returns whether it was added. */
   add(cp: Checkpoint, path: string): boolean {
     const root = this.repoOf(path);
     if (!root || cp.repos.some((r) => r.root === root)) return false;
     const commit = this.#snapshot(root, cp.id);
     if (!commit) return false;
     cp.repos.push({ root, commit });
-    this.#save(cp);
+    try { this.#save(cp); } catch (error) {
+      cp.repos.pop();
+      if (!this.#git(root, ["update-ref", "-d", this.#ref(cp.id)]).ok) process.emitWarning(STATE_WORDS.referenceLeft(root));
+      throw error;
+    }
     return true;
   }
 
@@ -97,7 +95,6 @@ export class Checkpoints {
     return cp ? cp.repos.flatMap((r) => this.#diff(r).map(({ path, change }) => ({ repo: basename(r.root), path, change }))) : null;
   }
 
-  /** Put the code back as it was at `id`. The current state is saved first as a new checkpoint (returned as `undoId`). */
   restore(id: string): { changes: RestoreEntry[]; undoId: string | undefined; errors: string[] } | null {
     const cp = this.#load().find((c) => c.id === id);
     if (!cp) return null;
@@ -133,7 +130,6 @@ export class Checkpoints {
     return commit && this.#git(root, ["update-ref", this.#ref(id), commit]).ok ? commit : null;
   }
 
-  /** What restoring would do, comparing the snapshot with the working tree as it is now. */
   #diff(repo: RepoSnapshot): { path: string; change: RestoreEntry["change"] }[] {
     const now = this.#tree(repo.root);
     if (!now) return [];
@@ -166,20 +162,19 @@ export class Checkpoints {
   #file(): string { return join(this.#o.dir, `${this.#o.session}.json`); }
 
   #load(): Checkpoint[] {
-    try {
-      const data = JSON.parse(readFileSync(this.#file(), "utf8")) as Checkpoint[];
-      return Array.isArray(data) ? data : [];
-    } catch { return []; }
+    return readState<Checkpoint[]>(this.#file(), isCheckpointList) ?? [];
   }
 
   #save(cp: Checkpoint): void {
+    lockedChange(this.#file(), () => this.#keep(cp));
+  }
+
+  #keep(cp: Checkpoint): void {
     const all = this.#load().filter((c) => c.id !== cp.id);
     all.push(cp);
     const limit = this.#o.limit ?? 40;
-    for (const old of all.splice(0, Math.max(0, all.length - limit))) for (const r of old.repos) this.#git(r.root, ["update-ref", "-d", this.#ref(old.id)]);
-    mkdirSync(this.#o.dir, { recursive: true });
-    const tmp = `${this.#file()}.${process.pid}.tmp`;
-    writeFileSync(tmp, JSON.stringify(all));
-    renameSync(tmp, this.#file());
+    const dropped = all.splice(0, Math.max(0, all.length - limit));
+    writeAtomically(this.#file(), JSON.stringify(all), { durable: false });
+    for (const old of dropped) for (const r of old.repos) this.#git(r.root, ["update-ref", "-d", this.#ref(old.id)]);
   }
 }

@@ -1,10 +1,3 @@
-/**
- * `navvied serve --stdio`: run the engine as a protocol server on standard input/output, so another program (a web
- * server, an editor) can drive it. Standard output carries protocol lines only; diagnostics go to standard error.
- * It is the same hub as the one a page on this computer talks to, so an agent and a chat can both be open in one session:
- * a command says which it is for, and what each says carries its kind. What is said is also written down in the state folder
- * (one record per kind), so a host that keeps that folder (a hosted session) can list the conversations afterwards.
- */
 import { EventEncoder, LineSplitter } from "@navvied/protocol";
 import type { Options } from "../args.ts";
 import type { IO } from "../io.ts";
@@ -20,7 +13,7 @@ export async function serveCommand(options: Options, io: IO): Promise<number> {
     await hub.stop();
     return EXIT.usage;
   }
-  const host = hub.attach({ send: (line) => io.stdout.write(`${line}\n`) }, 0);
+  const host = hub.attach({ owner: true, send: (line) => io.stdout.write(`${line}\n`) }, 0);
 
   const splitter = new LineSplitter();
   const handleLine = (line: string): void => { host.command(line); };
@@ -32,7 +25,7 @@ export async function serveCommand(options: Options, io: IO): Promise<number> {
   }
   for (const line of splitter.flush()) handleLine(line);
 
-  await hub.stop(); // the host closed its end: let the running turns finish
+  await hub.stop();
   off();
   return EXIT.ok;
 }

@@ -1,11 +1,9 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { writeAtomically } from "@navvied/engine";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import type { ModelEntry } from "./config.ts";
 
-/** The navvied account this computer is signed in to: which server, and the token that stands for the person there. */
 export interface Account { server: string; token: string; email: string }
 
-/** One model of the account as the server lists it (see `GET /v1/models`). */
 export interface HostedModel {
   id: string;
   name: string;
@@ -18,20 +16,19 @@ export interface HostedModel {
   window: number;
   reasoning: "effort" | "none";
 }
-export interface HostedModels { default?: string; /** The free models only: how many tokens a day without an account. */ tokensPerDay?: number; models: HostedModel[] }
+export interface HostedModels { default?: string; tokensPerDay?: number; models: HostedModel[] }
 
 export const DEFAULT_SERVER = "https://navvied.com";
 export const HOSTED_PREFIX = "navvied-";
-/** The free models of navvied.com that a computer may use without an account: their own names, apart from the account's and the computer's. */
 export const GUEST_PREFIX = "navvied-free-";
 
 const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 
-function writePrivate(file: string, text: string): void {
-  mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(`${file}.new`, text, { mode: 0o600 });
-  chmodSync(`${file}.new`, 0o600);
-  renameSync(`${file}.new`, file);
+export function signInReplacing(file: string, ended: Account): Account | undefined {
+  const saved = readAccount(file);
+  if (saved && saved.token !== ended.token) return saved;
+  clearAccount(file);
+  return undefined;
 }
 
 export function readAccount(file: string): Account | undefined {
@@ -42,7 +39,7 @@ export function readAccount(file: string): Account | undefined {
   } catch { return undefined; }
 }
 
-export const writeAccount = (file: string, account: Account): void => writePrivate(file, `${JSON.stringify(account)}\n`);
+export const writeAccount = (file: string, account: Account): void => writeAtomically(file, `${JSON.stringify(account)}\n`);
 export const clearAccount = (file: string): void => rmSync(file, { force: true });
 
 export function readHostedModels(file: string): HostedModels | undefined {
@@ -53,10 +50,9 @@ export function readHostedModels(file: string): HostedModels | undefined {
   } catch { return undefined; }
 }
 
-export const writeHostedModels = (file: string, listing: HostedModels): void => writePrivate(file, `${JSON.stringify(listing)}\n`);
+export const writeHostedModels = (file: string, listing: HostedModels): void => writeAtomically(file, `${JSON.stringify(listing)}\n`);
 export const forgetHostedModels = (file: string): void => rmSync(file, { force: true });
 
-/** The models of the account as entries of the model list, so every screen treats them like any other model. The brand name is what the person sees; the real model stays on the server. */
 export function hostedEntries(account: Account, listing: HostedModels): Record<string, ModelEntry> {
   const entries: Record<string, ModelEntry> = {};
   for (const m of listing.models) {
@@ -75,7 +71,6 @@ export function hostedEntries(account: Account, listing: HostedModels): Record<s
   return entries;
 }
 
-/** The free models as entries of the model list: no key (the server tells a computer by its network address), a note on the daily limit, and only the usable ones are not locked. */
 export function guestEntries(server: string, listing: HostedModels & { tokensPerDay?: number }): Record<string, ModelEntry> {
   const entries: Record<string, ModelEntry> = {};
   const limit = listing.tokensPerDay ? ` Up to ${listing.tokensPerDay.toLocaleString("en-US")} tokens a day without an account.` : "";
@@ -94,10 +89,6 @@ export function guestEntries(server: string, listing: HostedModels & { tokensPer
   return entries;
 }
 
-/**
- * The id an entry has in navvied.com's catalogue, or nothing when it is not one of its models. Entries written by sign-in and by the
- * first-run choice carry it; a free-model entry saved before that existed is told by its name and its address, here and nowhere else.
- */
 export function catalogOf(name: string, entry: ModelEntry): string | undefined {
   if (entry.catalog) return entry.catalog;
   if (!name.startsWith(GUEST_PREFIX) || !entry.baseUrl) return undefined;

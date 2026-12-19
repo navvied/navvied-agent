@@ -1,4 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test";
+import { TestDevices } from "../../engine/test/test-devices.ts";
 import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,8 +15,9 @@ function rig(opts: Partial<StreamEngineOptions> = {}) {
   const dir = mkdtempSync(join(tmpdir(), "navvied-stream-")); dirs.push(dir);
   const log = join(dir, "argv.log");
   const events: EngineEvent[] = [];
+  const devices = new TestDevices();
   const engine = new StreamEngine({
-    command: "bun", args: [FAKE], cwd: dir, window: 100_000, emit: (e) => events.push(e), heartbeatMs: 0, env: { FAKE_ARGV_LOG: log }, ...opts,
+    command: "bun", args: [FAKE], cwd: dir, window: 100_000, originBook: devices.book, emit: (e) => events.push(e), heartbeatMs: 0, env: { FAKE_ARGV_LOG: log }, ...opts,
   });
   const starts = (): string[][] => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l) as string[]) : []);
   const turn = async (cmd: Command, ms = 10_000): Promise<EngineEvent[]> => {
@@ -25,7 +27,7 @@ function rig(opts: Partial<StreamEngineOptions> = {}) {
     return events.slice(from);
   };
   const of = <K extends EngineEvent["ev"]>(ev: K, from = 0) => events.slice(from).filter((e): e is Extract<EngineEvent, { ev: K }> => e.ev === ev);
-  return { engine, events, turn, of, starts, dir };
+  return { devices, engine, events, turn, of, starts, dir };
 }
 const say = (text: string, extra: Record<string, unknown> = {}): Command => ({ cmd: "prompt", text, ...extra } as Command);
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -267,6 +269,26 @@ describe("cancel and failure", () => {
     const t = await r.turn(say("hello"));
     expect(t.find((e) => e.ev === "error")).toMatchObject({ msg: expect.stringMatching(/Could not start "\/definitely\/not\/installed"/) });
     expect(t.at(-1)).toEqual({ ev: "done", stop: "error" });
+  });
+});
+
+describe("revoking what one device asked for", () => {
+  test("a turn that holds its message is stopped and a turn that does not goes on; the program, which may still be working for it, is started again", async () => {
+    const r = rig();
+    r.engine.handle(say("hello", { qid: "a" }), "phone");
+    await r.engine.idle();
+    r.engine.handle(say("be slow", { qid: "b" }));
+    await until(() => r.of("taken").some((e) => e.qid === "b"));
+    r.devices.remove("phone");
+    await r.engine.idle();
+    r.engine.handle(say("be slow", { qid: "c" }), "tablet");
+    await until(() => r.of("taken").some((e) => e.qid === "c"));
+    r.devices.remove("tablet");
+    await r.engine.idle();
+    expect(r.of("done").map((e) => e.stop)).toEqual(["end_turn", "end_turn", "cancelled"]);
+    await r.turn(say("hello"));
+    expect(r.starts()).toHaveLength(3);
+    r.engine.close();
   });
 });
 

@@ -1,76 +1,167 @@
-import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { ChildEnv, spawn } from "@navvied/engine";
-import { saidOf, scanPrompt } from "@navvied/engine";
-import { selfArgv } from "./create.ts";
-import { UNATTENDED, dueAt, type Job, type ScheduleStore } from "./schedules.ts";
+import { NotSaved, OriginWatch, STATE_WORDS, joinedOrigins, saidOf } from "@navvied/engine";
+import { dueAt, nextDue, type Job, type ScheduleStore } from "./schedules.ts";
 
-const LONGEST_MS = 30 * 60_000;
+const LOOK_AT_THE_CLOCK_MS = 60_000;
+const LIST = "";
 
-export interface Finished { job: Job; code: number | null; text: string; file: string; /** Stopped before it finished. */ cancelled?: true }
+export interface Finished { job: Job; code: number | null; text: string; file: string; notKept?: NotSaved; cancelled?: true }
 
-/** Runs one task as `navvied run` in a process of its own, and keeps what it said in a file. Nobody is asked anything: a task in `plan` mode only reads, one in `auto` mode is held to the permission rules. The prompt is scanned first, every time: a task whose prompt now carries an injection is not started. */
-export function runJob(job: Job, env: Record<string, string | undefined>, where: string, now: () => number = Date.now, signal?: AbortSignal): Promise<Finished> {
-  const [cmd, ...head] = selfArgv();
-  const args = [...head, "run", job.prompt, "--last", ...(job.kind === "chat" ? ["--kind", "chat"] : ["--mode", job.mode, "--cwd", job.cwd]), ...(job.mode === "auto" && job.kind !== "chat" ? ["--yes"] : [])];
-  return new Promise((done) => {
-    let text = "";
-    let cancelled = false;
-    const finish = (code: number | null): void => {
-      const dir = join(where, job.id);
-      const file = join(dir, `${new Date(now()).toISOString().replace(/[:.]/g, "-")}.txt`);
-      try { mkdirSync(dir, { recursive: true }); writeFileSync(file, `${job.prompt}\n\n--- exit ${code}\n${text.trim()}\n`); } catch { /* the result is still returned */ }
-      done({ job, code, text: text.trim(), file, ...(cancelled ? { cancelled: true as const } : {}) });
-    };
-    const found = scanPrompt(job.prompt);
-    if (found.length) { text = `Not started: the prompt has ${found.join(" and ")}.`; finish(null); return; }
-    const child = spawn(cmd!, args, { cwd: job.cwd, env: ChildEnv.forNavvied().with({ ...env, [UNATTENDED]: "1" }), stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
-    const timer = setTimeout(() => { text += "\n[stopped: it took longer than 30 minutes]"; child.kill(); }, LONGEST_MS);
-    const stop = (): void => { cancelled = true; text += "\n[stopped: it was cancelled]"; child.kill(); };
-    if (signal?.aborted) stop(); else signal?.addEventListener("abort", stop, { once: true });
-    const take = (d: Buffer): void => { text = (text + d.toString("utf8")).slice(0, 40_000); };
-    child.stdout.on("data", take);
-    child.stderr.on("data", take);
-    const end = (code: number | null): void => { clearTimeout(timer); signal?.removeEventListener("abort", stop); finish(code); };
-    child.on("error", (e) => { text += e.message; end(null); });
-    child.on("close", (code) => end(code));
-  });
+export type RunTask = (job: Job, signal: AbortSignal) => Promise<Finished>;
+
+export interface TaskDesk {
+  readonly store: ScheduleStore;
+  ask(job: Job, origins?: readonly string[]): Promise<true | string>;
+  askToStop(id: string): Promise<true | string>;
 }
 
-/**
- * The runs of this program: the one place that starts a task (the hub's timer, a person's screen, the Schedule tool). It remembers
- * which are going so none starts twice, can stop one, and writes the end of a run to the file of tasks.
- */
-export class JobRunner {
-  readonly #going = new Map<string, AbortController>();
+export interface RunnerOptions { run: RunTask; now?: () => number; changed?: () => void; refused?: (error: NotSaved) => void; ranDue?: (run: Finished) => void }
 
-  constructor(private readonly store: ScheduleStore, private readonly o: { env: Record<string, string | undefined>; where: string; run?: typeof runJob; now?: () => number; /** Said when a run starts and when it ends. */ changed?: () => void }) {}
+type Refusal = { refused: NotSaved };
+
+export interface DueRound { runs: Promise<Finished>[]; refused: NotSaved[] }
+
+interface Going { stop: AbortController; origins: readonly string[]; ended: Promise<Finished> | undefined }
+
+const unstarted = (job: Job) => (error: unknown): Finished => {
+  process.emitWarning(STATE_WORDS.taskNotRun(job.id, error instanceof Error ? error.message : String(error)));
+  return { job, code: null, text: "", file: "" };
+};
+
+export class JobRunner implements TaskDesk {
+  readonly #going = new Map<string, Going>();
+  readonly #refused = new Set<string>();
+  #watch: OriginWatch | undefined;
+  #timer: ReturnType<typeof setTimeout> | undefined;
+  #keepsTime = false;
+
+  constructor(readonly store: ScheduleStore, private readonly o: RunnerOptions) {}
 
   running(id: string): boolean { return this.#going.has(id); }
+  get busy(): boolean { return this.#going.size > 0; }
 
-  /** Starts the task now, or nothing when it is already going. The promise ends with the run. */
-  start(job: Job, due?: number): Promise<Finished> | undefined {
+  runningNow(): string[] { return [...this.#going.keys()]; }
+
+  keepTime(): void {
+    this.#keepsTime = true;
+    this.store.whenSaved(() => this.#arm());
+    this.#round();
+  }
+
+  start(job: Job, due?: number, startedFor: readonly string[] = []): Promise<Finished> | undefined {
     if (this.#going.has(job.id)) return undefined;
-    const now = this.o.now ?? Date.now, stop = new AbortController();
-    this.#going.set(job.id, stop);
-    this.store.markRun(job.id, now(), due);
+    const stop = new AbortController();
+    const began = this.#now();
+    if (!this.store.markRun(job.id, began, due)) return undefined;
+    const origins = joinedOrigins(job.origins, startedFor);
+    const going: Going = { stop, origins, ended: undefined };
+    this.#going.set(job.id, going);
+    if (origins.length) (this.#watch ??= new OriginWatch(this.store.originBook, () => this.#stopRefused())).hold(origins);
     this.o.changed?.();
-    return (this.o.run ?? runJob)(job, this.o.env, this.o.where, now, stop.signal)
-      .catch((): Finished => ({ job, code: null, text: "", file: "" }))
-      .then((f) => { this.store.finished(job.id, f.code, f.file || undefined, now(), f.cancelled === true, saidOf(f.text)); return f; })
-      .finally(() => { this.#going.delete(job.id); this.o.changed?.(); });
+    const ended = this.o.run(origins.length ? { ...job, origins } : job, stop.signal)
+      .catch(unstarted(job))
+      .then((f) => { this.#keepEnd(job.id, f, began); return f; })
+      .finally(() => { this.#going.delete(job.id); this.o.changed?.(); this.#arm(); });
+    going.ended = ended;
+    return ended;
   }
 
-  /** Stops the run that is going; false when none is. */
+  startDue(): DueRound {
+    const refused: NotSaved[] = [];
+    const tried = <T>(about: string, work: () => T): T | undefined => {
+      const attempt = this.#attempt(about, work);
+      if ("value" in attempt) return attempt.value;
+      refused.push(attempt.refused);
+      this.#tell(attempt.refused);
+      return undefined;
+    };
+    const due = tried(LIST, () => this.#dueNow()) ?? [];
+    const runs = due.flatMap(({ job, at }) => tried(job.id, () => this.start(job, at)) ?? []).map((run) => run.then((ended) => { this.o.ranDue?.(ended); return ended; }));
+    return { runs, refused };
+  }
+
+  async ask(job: Job, origins?: readonly string[]): Promise<true | string> {
+    return this.start(job, undefined, origins) ? true : "That job is already running.";
+  }
+
+  async askToStop(id: string): Promise<true | string> {
+    return this.cancel(id) ? true : "That job is not running here.";
+  }
+
   cancel(id: string): boolean {
-    const stop = this.#going.get(id);
-    stop?.abort();
-    return stop !== undefined;
+    const run = this.#going.get(id);
+    run?.stop.abort();
+    return run !== undefined;
   }
-}
 
-/** Starts every task whose time has come, each once, and says when each has finished. A task that was due while nothing ran starts now and is recorded as late. */
-export function startDue(store: ScheduleStore, env: Record<string, string | undefined>, where: string, finished: (f: Finished) => void, now: () => number = Date.now, runner = new JobRunner(store, { env, where, now })): Promise<Finished[]> {
-  const due = store.list().flatMap((j) => { const at = dueAt(j, now()); return at === undefined ? [] : [{ job: j, at }]; });
-  return Promise.all(due.flatMap((d) => { const run = runner.start(d.job, d.at); return run ? [run.then((f) => { finished(f); return f; })] : []; }));
+  async close(): Promise<void> {
+    this.#keepsTime = false;
+    clearTimeout(this.#timer);
+    const going = [...this.#going.values()];
+    for (const run of going) run.stop.abort();
+    await Promise.all(going.map((run) => run.ended));
+    this.#watch?.release();
+  }
+
+  #now(): number { return (this.o.now ?? Date.now)(); }
+
+  #tell(error: NotSaved): void {
+    (this.o.refused ?? ((e: NotSaved) => { process.emitWarning(`${e.message} (${e.path})`); }))(error);
+  }
+
+  #dueNow(): { job: Job; at: number }[] {
+    const now = this.#now();
+    this.store.closeLost((id) => this.#going.has(id));
+    return this.store.list().flatMap((job) => { const at = dueAt(job, now); return at === undefined ? [] : [{ job, at }]; });
+  }
+
+  #round(): void {
+    try { this.startDue(); } catch (error) {
+      process.emitWarning(`the due scheduled tasks could not be started (${error instanceof Error ? error.message : String(error)})`);
+    }
+    this.#arm();
+  }
+
+  #arm(): void {
+    clearTimeout(this.#timer);
+    if (!this.#keepsTime) return;
+    this.#timer = setTimeout(() => this.#round(), this.#untilTheNextRound());
+    this.#timer.unref?.();
+  }
+
+  #untilTheNextRound(): number {
+    if (this.#refused.has(LIST)) return LOOK_AT_THE_CLOCK_MS;
+    const now = this.#now();
+    let jobs: Job[];
+    try { jobs = this.store.list(); } catch (error) {
+      if (!(error instanceof NotSaved)) throw error;
+      return LOOK_AT_THE_CLOCK_MS;
+    }
+    const waits = jobs.filter((job) => !this.#going.has(job.id) && !this.#refused.has(job.id))
+      .flatMap((job) => { const at = dueAt(job, now) ?? nextDue(job, now); return at === undefined ? [] : [Math.max(0, at - now)]; });
+    return Math.min(LOOK_AT_THE_CLOCK_MS, ...waits);
+  }
+
+  #keepEnd(id: string, f: Finished, began: number): void {
+    if (f.notKept) this.#tell(f.notKept);
+    try { this.store.finished(id, f.code, f.file || undefined, this.#now(), f.cancelled === true, saidOf(f.text), began); } catch (error) {
+      if (!(error instanceof NotSaved)) throw error;
+      this.#tell(error);
+    }
+  }
+
+  #attempt<T>(about: string, work: () => T): { value: T } | Refusal {
+    try {
+      const value = work();
+      this.#refused.delete(about);
+      return { value };
+    } catch (error) {
+      if (!(error instanceof NotSaved)) throw error;
+      this.#refused.add(about);
+      return { refused: error };
+    }
+  }
+
+  #stopRefused(): void {
+    for (const run of this.#going.values()) if (!this.store.originBook.allows(run.origins)) run.stop.abort();
+  }
 }

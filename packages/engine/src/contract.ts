@@ -1,13 +1,24 @@
 import type { Command } from "@navvied/protocol";
+import type { Part, ToolSpec } from "./types.ts";
 
-/**
- * What every engine offers a front-end: feed it commands, it emits protocol events (through the sink given at
- * construction). Implemented by the native {@link Engine} and by adapters that drive an external agent process.
- */
 export interface AgentEngine {
-  /** The session id, once known (an external agent may only report it after the first message). */
   readonly sessionId: string;
-  handle(cmd: Command): void;
+  readonly busy: boolean;
+  handle(cmd: Command, grant?: string): void;
   idle(): Promise<void>;
+  close(): void;
+}
+
+export interface LentSpec extends ToolSpec { readOnly: boolean }
+
+export interface LentResult { text: string; images: Extract<Part, { type: "image" }>[]; failed: boolean }
+
+export interface LentTools {
+  programHeard(text: string, origins: readonly string[]): void;
+  programWorksFor(origins: readonly string[]): void;
+  programTurnEnded(): void;
+  programTools(): Promise<LentSpec[]>;
+  programCall(name: string, args: Record<string, unknown>, gone: AbortSignal): Promise<LentResult>;
+  handle(cmd: Command, grant?: string): void;
   close(): void;
 }

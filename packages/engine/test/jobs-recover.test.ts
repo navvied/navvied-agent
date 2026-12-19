@@ -92,7 +92,7 @@ describe.skipIf(!posix)("a command that still runs after the program restarted i
     expect(processStart(process.pid)).toBe(start);
   });
 
-  test("another conversation's jobs are not taken, and a record that cannot be read is dropped", async () => {
+  test("another conversation's jobs are not taken, and a record that cannot be read is left where it is", async () => {
     const w = world();
     const other = w.again("s2");
     other.start(node("setInterval(() => {}, 1000)"), dir, "theirs");
@@ -100,7 +100,7 @@ describe.skipIf(!posix)("a command that still runs after the program restarted i
     const mine = w.again("s1");
     mine.recover();
     expect(mine.list()).toEqual([]);
-    expect(existsSync(join(w.state, "s1-job9.json"))).toBe(false);
+    expect(readFileSync(join(w.state, "s1-job9.json"), "utf8")).toBe("{ broken");
     other.close();
   });
 

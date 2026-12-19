@@ -3,10 +3,12 @@ import type { Command, EngineEvent } from "@navvied/protocol";
 import { a2aList, addPeer, addToken, removePeer, revokeToken } from "./a2a-admin.ts";
 import { PeerTokens } from "./a2a-tokens.ts";
 import { a2aTokensPath, type Env } from "./config.ts";
-import { changeNote, extractSetting, memoryNotes } from "./page-memory.ts";
+import { addNote, changeNote, extractSetting, memoryNotes } from "./page-memory.ts";
 import { pluginInstall } from "./plugin-install.ts";
 import { pluginPlaces } from "./plugins.ts";
 import { ONLY_ON_A_COMPUTER } from "./providers.ts";
+import { lookRefusal, saveLook } from "./look.ts";
+import { currentTheme } from "./theme.ts";
 
 /** What the hub knows that these commands need. */
 export interface PageDeps {
@@ -51,8 +53,17 @@ export function pageCommand(cmd: Command, d: PageDeps): Answered | Promise<Answe
       return { say: [a2aList(places)], reply: cmd.cmd === "a2a.token.add" ? [{ ev: "a2a.token", name: cmd.name, token: (done.value as { token: string }).token }] : [] };
     }
     case "memory.list": return said(memoryNotes(d.memory(), cmd.scope));
+    case "memory.add": return { say: addNote(d.memory(), cmd.scope, cmd.text, d.today()), reply: [] };
     case "memory.edit": return { say: changeNote(d.memory(), { id: cmd.id, scope: cmd.scope, text: cmd.text }, d.today()), reply: [] };
     case "memory.forget": return { say: changeNote(d.memory(), { id: cmd.id, scope: cmd.scope }, d.today()), reply: [] };
+    case "look.set": {
+      const refusal = lookRefusal(cmd, currentTheme());
+      if (refusal) return error(refusal);
+      const saved = saveLook(d.config, d.env, cmd);
+      if (!saved.ok) return error(saved.error);
+      const look: EngineEvent = { ev: "look", theme: saved.theme.name, accent: saved.theme.accent };
+      return { say: [look], reply: [look] };
+    }
     case "memory.extract": {
       const got = extractSetting(d.config, d.env, cmd.mode);
       return got.ok ? said(got.value) : error(got.error);

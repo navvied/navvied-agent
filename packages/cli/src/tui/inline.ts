@@ -1,14 +1,11 @@
 import { KeyParser, type Key } from "./keys.ts";
 
-/**
- * Runs a menu in the normal terminal flow, where no whole-screen interface is open (`navvied init` from a shell): the
- * lines are printed, redrawn in place as keys arrive, and left on screen when it ends.
- */
 export function runInline<T>(
   input: NodeJS.ReadStream,
   output: { write(text: string): unknown; columns?: number },
   render: (cols: number) => string[],
   apply: (key: Key) => T | undefined,
+  closed?: { signal: AbortSignal; value: T },
 ): Promise<T> {
   return new Promise((resolve) => {
     const parser = new KeyParser();
@@ -19,7 +16,9 @@ export function runInline<T>(
       output.write(`${drawn ? `\u001b[${drawn}A\u001b[0J` : ""}${lines.join("\n")}\n`);
       drawn = lines.length;
     };
+    const close = (): void => finish(closed!.value);
     const finish = (value: T): void => {
+      closed?.signal.removeEventListener("abort", close);
       clearTimeout(timer);
       input.off("data", onData);
       input.setRawMode?.(false);
@@ -46,5 +45,7 @@ export function runInline<T>(
     input.resume();
     input.on("data", onData);
     draw();
+    if (closed?.signal.aborted) close();
+    else closed?.signal.addEventListener("abort", close, { once: true });
   });
 }

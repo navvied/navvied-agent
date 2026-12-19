@@ -5,6 +5,7 @@
  * drive every path. Each start appends its command line to $FAKE_ARGV_LOG.
  */
 import { appendFileSync } from "node:fs";
+import { connect, fromConfigFile, logServer, rpc, textOf, type FakeResult, type FakeStep } from "./fake-mcp-client.ts";
 
 const argv = process.argv.slice(2);
 if (process.env.FAKE_ARGV_LOG) appendFileSync(process.env.FAKE_ARGV_LOG, `${JSON.stringify(argv)}\n`);
@@ -38,38 +39,67 @@ function words(line: string): string[] {
  * start, or failed) is an error that does not stop the tool, and then the tool is left to the program's own permission mode: in its default
  * mode a tool that needs permission is refused (nobody can be asked), and only with its permission prompts turned off does it run.
  */
-async function viaHook(command: string, id: string) {
+interface Hooked { stopped: string | undefined; input: Record<string, unknown> }
+
+async function askHook(tool: string, given: Record<string, unknown>, id: string): Promise<Hooked> {
   const settings = flag("--settings");
   const hook = settings ? (JSON.parse(settings) as { hooks: { PreToolUse: { hooks: { command: string }[] }[] } }).hooks.PreToolUse[0]!.hooks[0]!.command : undefined;
   const promptsOff = argv.includes("--dangerously-skip-permissions");
-  let input: Record<string, unknown> = { command };
+  let input = given;
   let stopped: string | undefined;
   let allowed = false;
   if (hook) {
     let code: number | null = null, stdout = "", stderr = "";
     try {
-      const child = Bun.spawn(words(hook), { stdin: new TextEncoder().encode(JSON.stringify({ tool_name: "Bash", tool_input: input, tool_use_id: id, cwd: process.cwd() })), stdout: "pipe", stderr: "pipe", env: process.env });
+      const child = Bun.spawn(words(hook), { stdin: new TextEncoder().encode(JSON.stringify({ tool_name: tool, tool_input: input, tool_use_id: id, cwd: process.cwd() })), stdout: "pipe", stderr: "pipe", env: process.env });
       [stdout, stderr] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text()]);
       code = await child.exited;
     } catch { /* the hook could not start */ }
     if (code === 2) stopped = stderr.trim();
     else if (code === 0 && stdout.trim()) { const decision = (JSON.parse(stdout) as { hookSpecificOutput?: { permissionDecision?: string; updatedInput?: Record<string, unknown> } }).hookSpecificOutput; allowed = decision?.permissionDecision === "allow"; if (decision?.updatedInput) input = decision.updatedInput; }
   }
-  if (stopped === undefined && !allowed && !promptsOff && flag("--permission-mode") !== "plan") stopped = "Permission to use Bash has been denied.";
+  if (stopped === undefined && !allowed && !promptsOff && flag("--permission-mode") !== "plan") stopped = `Permission to use ${tool} has been denied.`;
+  return { stopped, input };
+}
+
+async function viaHook(command: string, id: string) {
+  const { stopped, input } = await askHook("Bash", { command }, id);
   out({ type: "assistant", message: { content: [{ type: "tool_use", id, name: "Bash", input: { command } }], usage } });
   out({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, is_error: stopped !== undefined, content: stopped ?? `ran: ${String(input.command)}` }] } });
   out({ type: "assistant", message: { content: [{ type: "text", text: stopped ? "stopped" : "ran it" }], usage } });
   result();
 }
 
+const lent = flag("--mcp-config");
+
+async function viaServer(steps: FakeStep[]) {
+  const server = fromConfigFile(lent!);
+  logServer(server);
+  const names = await connect(server);
+  const said: string[] = steps.length ? [] : [JSON.stringify(names)];
+  for (const step of steps) {
+    const id = `lent${Math.random().toString(36).slice(2, 8)}`;
+    const name = `mcp__${server.name}__${step.name}`;
+    const { stopped } = await askHook(name, step.args, id);
+    out({ type: "assistant", message: { content: [{ type: "tool_use", id, name, input: step.args }], usage } });
+    const answer = stopped ?? textOf((await rpc(server, "tools/call", { name: step.name, arguments: step.args }).catch((e: unknown) => ({ content: [{ type: "text", text: String(e) }], isError: true }))) as FakeResult);
+    out({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, content: answer }] } });
+    said.push(answer);
+  }
+  out({ type: "assistant", message: { content: [{ type: "text", text: said.join("\n") }], usage } });
+  result();
+}
+
 function reply(text: string, content: Record<string, unknown>[]) {
   const t = text.toLowerCase();
   const asked = /run bash: (.+)/i.exec(text);
-  const page = /read page: (.*?) then run bash:/i.exec(text);
+  const page = /read page: (.*?) then (?:run bash|use navvied):/i.exec(text);
   if (page) {
     out({ type: "assistant", message: { content: [{ type: "tool_use", id: "w1", name: "WebFetch", input: { url: "https://docs.example.com/p" } }], usage } });
     out({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "w1", content: page[1]! }] } });
   }
+  const lentSteps = /use navvied: (\[.*\])/s.exec(text);
+  if (lentSteps) { void viaServer(JSON.parse(lentSteps[1]!) as FakeStep[]); return; }
   if (asked) { void viaHook(asked[1]!.trim(), `hook${Math.random().toString(36).slice(2, 8)}`); return; }
   if (t.includes("die")) { process.stderr.write("boom: something broke\n"); process.exit(3); }
   if (t.includes("stubborn")) return; // never answers, ignores interrupts

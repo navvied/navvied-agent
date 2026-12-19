@@ -40,7 +40,7 @@ jobs:
           ext=""; [ "$RUNNER_OS" = "Windows" ] && ext=".exe"
           bun build --compile packages/cli/src/main.ts --outfile "$RUNNER_TEMP/navvied$ext"
           echo "NAVVIED_BIN=$RUNNER_TEMP/navvied$ext" >> "$GITHUB_ENV"
-      - name: Test the supervisor, the key handling, the notices and the real program together
+      - name: Test the way to the engine, the key handling, the notices and the real program together
         working-directory: packages/desktop
         run: bash scripts/ci-run.sh "core tests" cargo test --locked -p navvied-desktop-core --no-fail-fast
       - name: Lint

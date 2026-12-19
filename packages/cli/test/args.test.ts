@@ -5,8 +5,8 @@ const ok = (argv: string[]) => { const r = parseArgs(argv); if (!r.ok) throw new
 const bad = (argv: string[]) => { const r = parseArgs(argv); if (r.ok) throw new Error("expected an error"); return r.error; };
 
 describe("serve options", () => {
-  test("--ready-line and --exit-when-stdin-closes are plain switches, and take no value", () => {
-    expect(parseArgs(["serve", "--http", "--ready-line", "--exit-when-stdin-closes"])).toMatchObject({ ok: true, options: { readyLine: true, exitWhenStdinCloses: true } });
+  test("--ready-line is a plain switch, and takes no value", () => {
+    expect(parseArgs(["serve", "--http", "--ready-line"])).toMatchObject({ ok: true, options: { readyLine: true } });
     expect(parseArgs(["serve", "--ready-line=1"]).ok).toBe(false);
   });
   test("--http, --port, --host, --web and a repeatable --allow-origin", () => {

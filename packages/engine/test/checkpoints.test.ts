@@ -2,7 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Checkpoints, spawnGit } from "../src/index.ts";
+import { Checkpoints, NotSaved, spawnGit } from "../src/index.ts";
 import { cleanupAll, prompt, rig, type Step } from "./helpers.ts";
 import { stopAllJobs } from "../src/index.ts";
 import { HOOK_MS, hook, removeTrees } from "../../protocol/test/support/cleanup.ts";
@@ -75,11 +75,29 @@ describe("taking checkpoints", () => {
     expect(git(d, "for-each-ref", "refs/navvied/checkpoints/lim").trim().split("\n")).toHaveLength(2);
   });
 
-  test("a bad session id is refused; a damaged index file reads as empty", () => {
+  test("a bad session id is refused; a damaged index file is refused and stays as it was", () => {
     expect(() => new Checkpoints({ dir: tmp(), session: "../escape" })).toThrow(/invalid session id/);
     const dir = join(tmp(), "cp"); mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, "broken.json"), "{not json");
-    expect(new Checkpoints({ dir, session: "broken" }).list()).toEqual([]);
+    expect(() => new Checkpoints({ dir, session: "broken" }).list()).toThrow("broken.json is damaged");
+    expect(() => new Checkpoints({ dir, session: "broken" }).begin("go", [repo()])).toThrow("broken.json is damaged");
+    expect(readFileSync(join(dir, "broken.json"), "utf8")).toBe("{not json");
+  });
+});
+
+describe("an undo point that cannot be recorded", () => {
+  test("whose git reference cannot be removed either says that it is still there", async () => {
+    const d = repo(), dir = join(tmp(), "cp");
+    mkdirSync(join(dir, "s1.json", "in-the-way"), { recursive: true });
+    put(d, ".git/packed-refs.lock", "");
+    const warned: string[] = [];
+    const hear = (warning: Error): void => { warned.push(warning.message); };
+    process.on("warning", hear);
+    try {
+      expect(() => new Checkpoints({ dir, session: "s1" }).begin("go", [d])).toThrow(NotSaved);
+      await new Promise((done) => setImmediate(done));
+      expect(warned.join("\n")).toContain("the git reference of a checkpoint that was not saved is still in");
+    } finally { process.off("warning", hear); }
   });
 });
 
@@ -280,5 +298,43 @@ describe("in the engine", () => {
     expect((await off.turn({ cmd: "checkpoints" })).find((e) => e.ev === "error")).toMatchObject({ msg: "Checkpoints are not enabled for this session." });
     expect((await off.turn({ cmd: "restore", id: "x" })).find((e) => e.ev === "error")).toMatchObject({ msg: "Checkpoints are not enabled for this session." });
     off.cleanup();
+  });
+});
+
+describe("an undo point that cannot be saved", () => {
+  const blocked = () => {
+    const at = join(tmp(), "cp");
+    mkdirSync(join(at, "s1.json", "in-the-way"), { recursive: true });
+    return new Checkpoints({ dir: at, session: "s1" });
+  };
+
+  test("is not handed out as if it were kept", () => {
+    const d = repo(), c = blocked();
+    expect(() => c.begin("Message", [d])).toThrow("s1.json could not be read");
+    expect(() => c.info()).toThrow("s1.json could not be read");
+  });
+
+  test("leaves no reference of its own behind in the person's repository", () => {
+    const d = repo(), c = blocked();
+    for (let i = 0; i < 3; i++) expect(() => c.begin("Message", [d])).toThrow("s1.json could not be read");
+    expect(git(d, "for-each-ref", "refs/navvied").trim()).toBe("");
+  });
+
+  test("is told to the person too when it is a second repository met during the turn", async () => {
+    const d = repo(), other = repo();
+    const checkpoints = { begin: () => ({ id: "kept", at: 0, label: "go", repos: [] }), add: () => { throw new NotSaved(join(other, "s1.json"), "the system refused it (EACCES). Nothing was changed."); } } as unknown as Checkpoints;
+    const r = rig((req): Step => (req.messages.some((m) => m.role === "tool") ? { text: "answered" } : { calls: [{ name: "Write", args: { file_path: join(other, "new.txt"), content: "x" } }] }), { cwd: d, checkpoints, mode: "bypass" } as never);
+    await r.turn(prompt("write in the other repository", { mode: "bypass" }));
+    expect(r.of("notice").map((e) => e.msg).join(" ")).toContain("No undo point was kept for this message.");
+    r.cleanup();
+  });
+
+  test("is told to the person, and the message is still answered", async () => {
+    const d = repo();
+    const r = rig((): Step => ({ text: "answered" }), { checkpoints: blocked(), cwd: d });
+    await r.turn(prompt("go"));
+    expect(r.of("notice").map((e) => e.msg).join(" ")).toContain("No undo point was kept for this message.");
+    expect(r.text()).toContain("answered");
+    r.cleanup();
   });
 });

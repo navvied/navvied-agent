@@ -34,12 +34,12 @@ A small native window around the web UI in `packages/web`, with the `navvied` pr
 * **What the program started goes with it.** The program (and so a local model server or a shell command it starts, as long as it does not detach from its parent) is ended as a whole: a process group on Linux and macOS, a job object on Windows. This holds on quit, on an update, when the program crashes alone, and when the app is killed. The last case needs help on Linux and macOS, where nothing in the kernel ends a process's grandchildren when its parent dies: a few-line `sh` helper in the program's group holds the read end of a pipe only the app writes to, and when the app dies that pipe ends and the helper asks the group to stop, then ends it after the same 3 seconds. It never acts while the app lives (ending the group ends it too), and it is waited for, so no zombie is left behind.
 * Crash: restart after 0.5 s, 1 s, 2 s. The third crash inside 60 seconds stops the restarts and shows a "navvied stopped" card instead of trying again. While restarting, the web UI shows a "navvied stopped unexpectedly, starting it again" banner.
 * After a restart the page sends `load <session id>` and continues from the engine's stable event cursor (engine work in progress; a web test must cover it).
-* The event listener (a small WebSocket client in the Rust shell) watches `approval`, `done` and `error` events. Notices must work with the window closed, and a hidden web view is throttled by the system, so the page is not used for this. The listener reads event names only; a notice for an approval shows the approval title, a notice for a finished task shows no file content. A setting hides the details.
+* The event listener (a small WebSocket client in the Rust shell) watches `approval`, `done` and `error` events. Notices must work with the window closed, and a hidden web view is throttled by the system, so the page is not used for this. The listener reads event names only; a notice for an approval shows the approval title, a notice for a finished task shows no file content. A setting hides the details. The listener also gives a notice for the `device.added` event of the program's event stream (a device that may now use this computer), with the title and the sentence the event itself carries (the shell holds no wording and no name limit of its own); with the details hidden only the title is shown. Every notice is plain text: angle brackets and ampersands are shown as look-alike characters and direction controls are dropped, so no text can add a link or style to a notice. A `computer.notice` event (the program was replaced, signed out, could not join, or warns) asks nothing of the shell: the page shows it, and the shell keeps no sign-in state.
 
 ### Security rules (checked in review, tested where a test can reach)
 
 * The window may load only `http://127.0.0.1:<port>`. Any other navigation is cancelled; a link the model wrote (http, https, mailto) opens in the system browser after the page's own allow-list.
-* The page gets almost no native power. Tauri's capability file lists exactly seven commands for that origin: choose a folder, read the desktop settings, open the settings page, and four for pairing with navvied.com over the relay (make a link, read the status, forget a device, answer a pending question — see "Pairing with navvied.com" below). Everything else (notices, updates, tray, files) is called by Rust, never by page code.
+* The page gets almost no native power. Tauri's capability file lists exactly four commands for that origin: answer a question card of the app, read the desktop settings, change one of them, and read an image from the clipboard when a paste carried none. Everything else (notices, updates, tray, files) is called by Rust, never by page code.
 * The sidecar listens on loopback only and refuses other `Host` headers (`serve-http.ts` already does). The page's content security policy comes from the sidecar's response headers, unchanged and strict; the bundled shell pages carry their own (`default-src 'self'; connect-src 'none'`).
 * The token passes through the sidecar's environment, which the same user's other programs can read. That is the same trust level as the config file; it is not stronger. A stricter hand-over (token over the pipe) needs a CLI change and is listed as optional.
 * Deep links never run anything: `navvied://chat?text=…` only fills the message box after a question, `navvied://open?folder=…` asks before switching folders. Unknown paths are ignored. All values are length limited and shown as plain text.
@@ -69,33 +69,6 @@ These are not in `main` today. The app cannot be finished without them.
 
 **Stopping.** The protocol has `cancel` and no pause, so the app does not pretend to have one. The menu item is "Stop the current task" (greyed out while nothing runs) and sends `cancel`.
 
-## Pairing with navvied.com
-
-Built, with no UI yet: the non-UI half of the same `/remote` relay the interactive terminal already has
-(`docs/RELAY.md`), reachable from the desktop app's own sidecar instead of only from a terminal session. No account
-is needed — this is the direct link-and-code pairing, not the account-based "My computers" (`docs/ACCOUNTS.md`),
-which is a separate, later piece.
-
-* **The sidecar** (`serve --http`) reuses `RelayHost` exactly as `/remote` does, wired to the same `hub` and the
-  same `DeviceStore` the local `connect=` pairing already uses. Four endpoints, authorised the same way as
-  `/api/devices` (the app's own bearer token, never a paired website's key): `POST /api/relay/pair` (makes a link
-  and a code), `GET /api/relay/status` (what is connected, and the one question waiting for a decision, if there
-  is one), `POST /api/relay/forget` (stops sharing with a device), `POST /api/relay/answer` (answers a pending
-  question by its id). A device paired before reconnects by itself on the next start, the same as the terminal.
-* **The pending question** ("a website wants to use navvied") has no terminal to ask in here, so it is published
-  over the sidecar's own `/ws` (the same socket the shell already keeps open for notices, via Bun's topic publish —
-  a line with a `relay` key and no `ev` key, which `events::Tracker` on the Rust side already ignores safely) and
-  also sits in `/api/relay/status` for a shell that was not listening yet. The shell's event listener
-  (`start_listener` in `shell.rs`) forwards any such line to the webview as a Tauri `relay` event, unexamined: it
-  does not know or care what a particular one means, it just delivers it.
-* **Four Rust commands** (`relay_pair`, `relay_status`, `relay_forget`, `relay_answer`), on the loopback page's
-  capability list with the three it already had. Each is a thin HTTP call into the sidecar with the app's own
-  token (`shell.rs`'s `relay_call`), guarded the same way `shell_answer` is (`from_loopback`).
-* **Not built yet, on purpose: the card itself.** "A website wants to use navvied on this computer" is a screen a
-  person sees, so it waits for its own Liquid Glass preview and approval, same as every other screen in this app.
-  Until it exists, a `relay` event with nothing listening for it is simply not shown — pairing works, but nobody
-  is asked, so nothing is approved either, which is the safe default.
-
 ## Files: drag-drop, paste, the "+" dialog
 
 A file a person drags onto the window, pastes, or picks through the page's own `<input type="file">` must reach
@@ -124,7 +97,7 @@ Tauri setting away from working, as the first pass through this assumed.
   synthetic `dragenter`/`dragover`/`dragleave` for the composer's own hover highlight) at the element under the
   pointer — indistinguishable, from the page's side, from a real browser drop. `packages/web/src/composer.ts` needed
   no change at all.
-* **Paste:** a new command, `clipboard_image` (loopback-page only, like the relay commands), reads the system
+* **Paste:** a new command, `clipboard_image` (loopback-page only), reads the system
   clipboard's image with `arboard` and re-encodes it to PNG with `image`, answering `null` when there is none (never
   an error, so a plain-text paste — already working on its own — is never slowed down). This one **does** need a
   one-line call from the page's side: `packages/web/src/composer.ts`'s `paste` handler, finding `clipboardData.files`

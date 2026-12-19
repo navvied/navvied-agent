@@ -1,5 +1,5 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { writeAtomically } from "@navvied/engine";
+import { existsSync, readFileSync } from "node:fs";
 import { detectMachine, isInstalledProgram, releaseBase, updateProgram, type Machine } from "./update.ts";
 
 /** Checks closer together than this are skipped, so several open windows do not all ask at once. */
@@ -25,8 +25,7 @@ export async function autoUpdate(o: AutoUpdateOptions): Promise<"updated" | "cur
   const last = existsSync(o.stamp) ? Number(readFileSync(o.stamp, "utf8")) : 0;
   if (Number.isFinite(last) && now - last < MIN_GAP) return "skipped";
   try {
-    mkdirSync(dirname(o.stamp), { recursive: true });
-    writeFileSync(o.stamp, String(now));
+    writeAtomically(o.stamp, String(now), { durable: false });
     return await updateProgram({ ...(o.machine ?? detectMachine()), base: releaseBase(o.env), exe: o.exe, fetch: o.fetch });
   } catch { return "skipped"; }
 }

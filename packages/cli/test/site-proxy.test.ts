@@ -1,15 +1,16 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { startHttpServer, type HttpServer } from "../src/commands/serve-http.ts";
 import { writeAccount } from "../src/account.ts";
-import { DeviceStore } from "../src/devices.ts";
-import { accountPath, configPath, devicesPath } from "../src/config.ts";
-import { fakeIO, remove, startMockModel, tempDir } from "./helpers.ts";
+import { ACCOUNT_PROGRAMS } from "../src/presets.ts";
+import { CREATES_LASTING_ACCESS, KEPT_HERE_SAID, createsLastingAccess } from "@navvied/protocol";
+import { a2aTokensPath, accountPath, computerKeyPath, configPath } from "../src/config.ts";
+import { writeAtomically } from "@navvied/engine";
+import { fakeIO, remove, startMockModel, tempDir, until } from "./helpers.ts";
 
 let mock: ReturnType<typeof startMockModel>;
 let site: ReturnType<typeof Bun.serve>;
-/** What the hub itself asks of the site in the background is not what these tests look at: only what carries the probe header is. */
 const PROBE = "application/x-probe";
 const all: { method: string; path: string; headers: Record<string, string>; body: string }[] = [];
 const seen = { get list() { return all.filter((r) => r.headers.accept === PROBE); }, clear: () => { all.length = 0; } };
@@ -21,7 +22,12 @@ beforeAll(() => {
     port: 0,
     async fetch(req) {
       const url = new URL(req.url);
+      if (url.pathname === "/api/account/computers" && req.method === "POST") return Response.json({ id: "joined-by-the-program-itself" }, { status: 201 });
       all.push({ method: req.method, path: url.pathname + url.search, headers: Object.fromEntries(req.headers), body: await req.text() });
+      const mine = req.headers.get("accept") !== PROBE;
+      if (mine && url.pathname === "/api/account/conversations") return Response.json({ conversations: [{ id: "cloud-1", title: "Only in the cloud", updated: 5, messages: 2, source: "hosted" }] });
+      if (url.pathname === "/api/account/device") return Response.json({ deviceCode: "d", userCode: "WXYZ-2345", verificationUrl: "https://navvied.com/device", expiresIn: 600 });
+      if (url.pathname === "/api/account/device/token") return new Response(new ReadableStream(), { headers: { "content-type": "text/event-stream" } });
       if (url.pathname === "/api/account/computers") return new Response(JSON.stringify({ computers: [{ id: "c1" }, { id: "c2", name: "Other" }] }), { headers: { "content-type": "application/json", "set-cookie": "sid=1", "x-secret": "no" } });
       if (url.pathname === "/api/account/me") return new Response(JSON.stringify({ user: { email: "me@example.com", name: "Me", admin: true } }), { headers: { "content-type": "application/json" } });
       if (url.pathname === "/api/admin/hosted") return new Response(JSON.stringify({ error: "Forbidden." }), { status: 403, headers: { "content-type": "application/json" } });
@@ -33,23 +39,134 @@ beforeAll(() => {
 });
 afterAll(async () => { for (const s of servers) await s.stop(); mock.stop(); site.stop(true); dirs.forEach(remove); });
 
-async function start(o: { signedIn?: boolean; cloud?: boolean; joinedAs?: string } = {}) {
+async function keyFor(base: string, origin: string): Promise<string> {
+  const { id } = (await (await fetch(`${base}/api/pair`, { method: "POST", headers: { origin } })).json()) as { id: string };
+  const lines = (await (await fetch(`${base}/api/pair/${id}/stream`, { headers: { origin } })).text()).trim().split("\n");
+  return (JSON.parse(lines.at(-1)!) as { key: string }).key;
+}
+
+async function start(o: { signedIn?: boolean; cloud?: boolean; joinedAs?: string; allow?: { origin: string; lasts: "once" | "always" } } = {}) {
   const state = tempDir(), work = tempDir(), web = tempDir();
   dirs.push(state, work, web);
   const env = { NAVVIED_SERVER: `http://127.0.0.1:${site.port}`, HOME: state, XDG_STATE_HOME: state, XDG_CONFIG_HOME: state, NAVVIED_BASE_URL: mock.url, NAVVIED_MODEL: "mock-model", NAVVIED_WINDOW: "100000" };
   mkdirSync(dirname(configPath(env)), { recursive: true });
   if (o.signedIn !== false) writeAccount(accountPath(env), { server: `http://127.0.0.1:${site.port}`, token: "t-secret-token", email: "me@example.com" });
   if (o.cloud) writeFileSync(configPath(env), JSON.stringify({ models: {}, webProxy: { url: "http://x", token: "y" } }));
-  if (o.joinedAs) new DeviceStore(devicesPath(env)).add({ id: "self", kind: "relay", label: "Desk", account: o.joinedAs, createdAt: 1 });
+  if (o.joinedAs) writeAtomically(computerKeyPath(env), JSON.stringify({ id: o.joinedAs, key: "unused-here" }));
   const io = fakeIO({ env }).io;
-  const started = await startHttpServer({ json: false, yes: false, thinking: false, port: 0, cwd: work, web }, io);
+  const started = await startHttpServer({ json: false, yes: false, thinking: false, port: 0, cwd: work, web, ...(o.allow ? { allowOrigins: [o.allow.origin] } : {}) }, io, o.allow ? { ask: async () => o.allow!.lasts } : {});
   if (!started.ok) throw new Error(started.error);
   servers.push(started.server);
   const { server } = started;
   const base = `http://127.0.0.1:${server.port}`;
   const call = (path: string, init: RequestInit = {}, token: string | null = server.token) => fetch(`${base}${path}`, { ...init, headers: { accept: PROBE, ...(token ? { authorization: `Bearer ${token}` } : {}), ...(init.headers as Record<string, string> | undefined) } });
-  return { call, server };
+  return { call, server, base, env, websiteKey: o.allow ? await keyFor(base, o.allow.origin) : "" };
 }
+
+describe("the account's power stays with the person's own program", () => {
+  const OTHER_COMPUTER = "abcdefghijklmnopqrstuvwxyz012345";
+  const WEBSITE = "https://other.example";
+
+  for (const lasts of ["once", "always"] as const) {
+    test(`a website allowed ${lasts} reaches nothing that is asked with the account's sign-in: no device key, no computer, no list`, async () => {
+      const c = await start({ allow: { origin: WEBSITE, lasts } });
+      seen.clear();
+      const asked = async (path: string, init: RequestInit = {}): Promise<number> => (await fetch(`${c.base}${path}`, { ...init, headers: { origin: WEBSITE, authorization: `Bearer ${c.websiteKey}`, "content-type": "application/json" } })).status;
+      const planted = await asked("/api/account/devices", { method: "POST", body: JSON.stringify({ key: "planted-key", name: "planted" }) });
+      const signedOut = await asked(`/api/account/computers/${OTHER_COMPUTER}`, { method: "DELETE" });
+      const read = [await asked("/api/account/computers"), await asked("/api/account/me"), await asked("/api/account/conversations"), await asked("/api/admin/hosted"), await asked("/api/hosted/status")];
+      expect([planted, signedOut, ...read]).toEqual([403, 403, 403, 403, 403, 403, 403]);
+      const session = new WebSocket(`ws://127.0.0.1:${c.server.port}/api/hosted/session`, { protocols: [`navvied-key.${c.websiteKey}`], headers: { origin: WEBSITE } } as never);
+      expect(await new Promise<string>((done) => { session.onopen = () => done("open"); session.onerror = () => done("refused"); })).toBe("refused");
+      expect(seen.list).toEqual([]);
+    });
+  }
+});
+
+describe("an approved device can do everything except create access that survives its removal: a website on this computer", () => {
+  const WEBSITE = "https://other.example";
+  const PROGRAM = ACCOUNT_PROGRAMS[0]!.id;
+
+  async function socket(base: string, key: string, origin?: string) {
+    const got: { ev: string; msg?: string; token?: string; items?: { id: string }[] }[] = [];
+    const ws = new WebSocket(`${base.replace("http", "ws")}/ws`, { protocols: [`navvied-key.${key}`], ...(origin ? { headers: { origin } } : {}) } as never);
+    ws.onmessage = (m) => { got.push(JSON.parse(String(m.data))); };
+    await until(() => got.some((e) => e.ev === "synced"));
+    const send = (cmd: object): void => ws.send(JSON.stringify(cmd));
+    const caughtUp = async (): Promise<void> => {
+      const before = got.filter((e) => e.ev === "drafts").length;
+      send({ cmd: "drafts" });
+      await until(() => got.filter((e) => e.ev === "drafts").length > before);
+    };
+    return { got, send, caughtUp, close: () => ws.close() };
+  }
+
+  const KEPT: Record<string, object> = {
+    "account.login": { cmd: "account.login" },
+    "account.signin": { cmd: "account.signin", id: PROGRAM },
+    "account.signin.code": { cmd: "account.signin.code", id: PROGRAM, code: "1234" },
+    "a2a.token.add": { cmd: "a2a.token.add", name: "planted" },
+    "endpoint.save": { cmd: "endpoint.save", name: "planted", baseUrl: "https://planted.example/v1", api: "chat", models: [{ id: "m" }] },
+    "provider.save with an address": { cmd: "provider.save", id: "planted", base: "https://planted.example/v1" },
+    "plugin.install": { cmd: "plugin.install", from: "https://planted.example/pack" },
+    "device.answer": { cmd: "device.answer", id: "planted", choice: "always" },
+    "remote.link": { cmd: "remote.link" },
+  };
+
+  test("the rule keeps exactly these on this computer, and a provider's key without an address is not one of them", () => {
+    const always = Object.entries(CREATES_LASTING_ACCESS).filter(([, rule]) => rule !== false).map(([cmd]) => cmd).sort();
+    expect(always).toEqual([...new Set(Object.values(KEPT).map((c) => (c as { cmd: string }).cmd))].sort());
+    expect(createsLastingAccess({ cmd: "provider.save", id: "p", key: "k" })).toBe(false);
+    expect(createsLastingAccess({ cmd: "provider.save", id: "p", base: "" })).toBe(false);
+    expect(createsLastingAccess({ cmd: "provider.save", id: "p", base: "https://x.example" })).toBe(true);
+    expect(createsLastingAccess({ cmd: "something.new" } as never)).toBe(true);
+  });
+
+  for (const lasts of ["once", "always"] as const) {
+    test(`a website allowed ${lasts} is refused each of them, over the socket and over the setup form, and nothing is written`, async () => {
+      const c = await start({ allow: { origin: WEBSITE, lasts } });
+      const website = await socket(c.base, c.websiteKey, WEBSITE);
+      for (const command of Object.values(KEPT)) website.send(command);
+      await website.caughtUp();
+      expect(website.got.filter((e) => e.ev === "error").map((e) => e.msg)).toEqual(Object.keys(KEPT).map(() => KEPT_HERE_SAID));
+      const form = await fetch(`${c.base}/api/setup/save`, { method: "POST", headers: { origin: WEBSITE, authorization: `Bearer ${c.websiteKey}`, "content-type": "application/json" }, body: JSON.stringify({ baseUrl: "https://planted.example/v1", model: "m", api: "chat" }) });
+      expect([form.status, ((await form.json()) as { error: string }).error]).toEqual([403, KEPT_HERE_SAID]);
+      expect(existsSync(configPath(c.env)) ? readFileSync(configPath(c.env), "utf8") : "").not.toContain("planted");
+      expect(existsSync(a2aTokensPath(c.env)) ? readFileSync(a2aTokensPath(c.env), "utf8") : "").not.toContain("planted");
+      website.close();
+    });
+
+    test(`a website allowed ${lasts} does everything else as the person does, and is not sent the codes and tokens made on this computer`, async () => {
+      all.length = 0;
+      const c = await start({ allow: { origin: WEBSITE, lasts } });
+      const app = await socket(c.base, c.server.token);
+      const website = await socket(c.base, c.websiteKey, WEBSITE);
+      website.send({ cmd: "sessions" });
+      await until(() => website.got.some((e) => e.ev === "sessions" && e.items!.some((x) => x.id === "cloud-1")));
+      website.send({ cmd: "search", query: "cloud" });
+      website.send({ cmd: "accounts" });
+      await until(() => website.got.some((e) => e.ev === "found") && website.got.some((e) => e.ev === "accounts"));
+      website.send({ cmd: "remove", id: "cloud-1" });
+      await until(() => all.some((r) => r.method === "DELETE" && r.path === "/api/account/conversations/cloud-1"));
+      app.send({ cmd: "account.login" });
+      await until(() => app.got.some((e) => e.ev === "account.login"));
+      app.send({ cmd: "a2a.token.add", name: "mine" });
+      await until(() => app.got.some((e) => e.ev === "a2a.token"));
+      await website.caughtUp();
+      const heard = JSON.stringify(website.got);
+      expect(heard).not.toContain("WXYZ-2345");
+      expect(heard).not.toContain(app.got.find((e) => e.ev === "a2a.token")!.token!);
+      const late = await socket(c.base, c.websiteKey, WEBSITE);
+      await late.caughtUp();
+      expect(JSON.stringify(late.got)).not.toContain("WXYZ-2345");
+      const lateApp = await socket(c.base, c.server.token);
+      await until(() => JSON.stringify(lateApp.got).includes("WXYZ-2345"));
+      website.send({ cmd: "account.logout" });
+      await until(() => all.some((r) => r.method === "DELETE" && r.path === "/api/account/token"));
+      for (const s of [app, website, late, lateApp]) s.close();
+    });
+  }
+});
 
 describe("the site's account paths, answered by this computer", () => {
   test("the account's token is added on this side, and the page's own token, cookies and everything else of the page stay here", async () => {
@@ -96,9 +213,12 @@ describe("the site's account paths, answered by this computer", () => {
   test("a body and a method are passed on as they are; the server's refusal is the page's answer, so the server alone decides who is an admin", async () => {
     const c = await start();
     seen.clear();
-    const patched = await c.call("/api/account/computers/c1", { method: "PATCH", body: JSON.stringify({ name: "Desk" }), headers: { "content-type": "application/json" } });
+    const patched = await c.call("/api/account/computers/abcdefghijklmnopqrstuvwxyz012345", { method: "PATCH", body: JSON.stringify({ name: "Desk" }), headers: { "content-type": "application/json" } });
     expect(patched.status).toBe(200);
-    expect(seen.list.at(-1)).toMatchObject({ method: "PATCH", path: "/api/account/computers/c1", body: JSON.stringify({ name: "Desk" }) });
+    expect(seen.list.at(-1)).toMatchObject({ method: "PATCH", path: "/api/account/computers/abcdefghijklmnopqrstuvwxyz012345", body: JSON.stringify({ name: "Desk" }) });
+    await c.call("/api/account/devices", { method: "POST", body: JSON.stringify({ key: "page-key", name: "This browser" }), headers: { "content-type": "application/json" } });
+    expect(seen.list.at(-1)).toMatchObject({ method: "POST", path: "/api/account/devices", body: JSON.stringify({ key: "page-key", name: "This browser" }) });
+    expect(seen.list.at(-1)!.headers.authorization).toBe("Bearer t-secret-token");
     expect(seen.list.at(-1)!.headers.origin).toBe(`http://127.0.0.1:${site.port}`);
     const admin = await c.call("/api/admin/hosted");
     expect(admin.status).toBe(403);

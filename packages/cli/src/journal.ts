@@ -1,4 +1,5 @@
-import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { writeAtomically } from "@navvied/engine";
+import { readFileSync, readdirSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { hideInItems, hideSecrets, type Message } from "@navvied/engine";
 import type { EngineEvent, HistoryItem, SessionInfo } from "@navvied/protocol";
@@ -13,11 +14,6 @@ export const titleOf = (items: readonly HistoryItem[]): string => {
   return line.length > 60 ? `${line.slice(0, 59)}…` : line || "Conversation";
 };
 
-/**
- * A record of what was said in each conversation, kept apart from the engine. A model reached through a program (which keeps its
- * own sessions and cannot list them for us) still has its conversations listed and shown to every window, because this watches
- * the events instead of asking the engine. One JSON file per conversation, written atomically.
- */
 export class Journal {
   #id: string | undefined;
   #items: HistoryItem[] = [];
@@ -27,7 +23,6 @@ export class Journal {
 
   constructor(private readonly dir: string, private readonly saved?: (id: string, items: readonly HistoryItem[]) => void, private readonly project?: () => string | undefined) {}
 
-  /** Follows one event of the engine. */
   record(e: EngineEvent): void {
     if (e.ev === "session" || e.ev === "loaded") { this.#flush(); this.#switch(e.id, e.ev === "loaded" ? e.items : undefined); return; }
     if (!this.#id) return;
@@ -37,7 +32,6 @@ export class Journal {
     else if (e.ev === "done") { this.#settle(); this.#save(); this.#tools.clear(); }
   }
 
-  /** The conversations kept, newest first. */
   list(limit = 50): SessionInfo[] {
     let names: string[];
     try { names = readdirSync(this.dir); } catch { return []; }
@@ -55,7 +49,6 @@ export class Journal {
     return found.sort((a, b) => b.updated - a.updated).slice(0, limit);
   }
 
-  /** A copy of a conversation under another id (a fork), with its project, without the secrets the person typed. False when there is nothing to copy. */
   copy(id: string, newId: string): boolean {
     if (!SAFE_ID.test(id) || !SAFE_ID.test(newId)) return false;
     try {
@@ -66,21 +59,15 @@ export class Journal {
     } catch { return false; }
   }
 
-  /** Writes down a conversation that was not watched (a copy made from the engine's own saved messages). */
   write(id: string, items: readonly HistoryItem[], project?: string): void {
     if (!SAFE_ID.test(id) || !items.length) return;
     try { this.#write(id, items.slice(-MOST_ITEMS), project); } catch { /* a full disk must not stop the conversation */ }
   }
 
-  /** The one way a conversation reaches its file: only its owner reads it, because it holds what they typed. */
   #write(id: string, items: readonly HistoryItem[], project?: string): void {
-    mkdirSync(this.dir, { recursive: true, mode: 0o700 });
-    const target = join(this.dir, `${id}.json`), tmp = `${target}.${process.pid}.tmp`;
-    writeFileSync(tmp, JSON.stringify({ version: 1, ...(project ? { project } : {}), items }), { mode: 0o600 });
-    renameSync(tmp, target);
+    writeAtomically(join(this.dir, `${id}.json`), JSON.stringify({ version: 1, ...(project ? { project } : {}), items }), { durable: false });
   }
 
-  /** Forgets a conversation. If it is the one being followed, what was heard of it so far is let go too. */
   remove(id: string): void {
     if (!SAFE_ID.test(id)) return;
     if (this.#id === id) { this.#id = undefined; this.#items = []; this.#said = ""; this.#tools.clear(); this.#dirty = false; }
@@ -128,8 +115,6 @@ export class Journal {
   }
 }
 
-/** A conversation as the engine's own store keeps it, made from what was watched: what was asked and answered. The tools used are not kept, only what was said. */
-/** The ids the journal kept for what the person said, put on the same messages of a conversation that came from somewhere that does not keep them (the engine's own record), matched in order by their words. */
 export function withQids(items: readonly HistoryItem[], kept: readonly HistoryItem[] | undefined): HistoryItem[] {
   const ids = (kept ?? []).filter((i) => i.k === "user" && i.qid);
   let at = 0;

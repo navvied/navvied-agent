@@ -1,13 +1,13 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { CloudSchedule, runInfoOfCloud, saidOf } from "@navvied/engine";
+import { OriginBook, CloudSchedule, runInfoOfCloud, saidOf } from "@navvied/engine";
 import { parseCommand } from "@navvied/protocol";
-import { JobRunner, type Finished, type runJob } from "../src/schedule-run.ts";
+import { JobRunner, type Finished } from "../src/schedule-run.ts";
 import { LATE_MS, ScheduleStore, runInfos, type Job } from "../src/schedules.ts";
 import { remove, tempDir } from "./helpers.ts";
 
 const dirs: string[] = [];
 afterAll(() => { dirs.forEach(remove); });
-const store = (): ScheduleStore => { const d = tempDir(); dirs.push(d); return new ScheduleStore(`${d}/schedules.json`); };
+const store = (): ScheduleStore => { const d = tempDir(); dirs.push(d); return new ScheduleStore(`${d}/schedules.json`, new OriginBook()); };
 const make = (s: ScheduleStore): Job => s.add({ cron: "0 9 * * *", prompt: "summarise", cwd: "/tmp" }, 1_000) as Job;
 const T = Date.UTC(2026, 10, 25, 9, 0);
 
@@ -42,8 +42,8 @@ describe("the history of a task", () => {
 
   test("the runner records what the run said", async () => {
     const s = store(), j = make(s);
-    const run = (async (job: Job) => ({ job, code: 1, text: "it failed\nbecause", file: "" }) satisfies Finished) as unknown as typeof runJob;
-    const runner = new JobRunner(s, { env: {}, where: "/tmp", run, now: () => T });
+    const run: (job: Job) => Promise<Finished> = async (job) => ({ job, code: 1, text: "it failed\nbecause", file: "" });
+    const runner = new JobRunner(s, { run, now: () => T });
     await runner.start(j);
     expect(runInfos(s.list()[0]!, 10)).toEqual([{ at: T, outcome: "failed", said: "it failed because" }]);
   });

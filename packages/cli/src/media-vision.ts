@@ -1,21 +1,16 @@
-import { execFile } from "@navvied/engine";
 import { existsSync } from "node:fs";
 import { ChatCompletionsProvider, ProviderError, type ModelReply, type ModelRequest, type Provider, type StreamHandlers } from "@navvied/engine";
-import { reapOrphan, startServer, type RunningServer } from "./llama-server.ts";
+import type { RunningServer } from "./llama-server.ts";
+import type { StartModelServer } from "./model-servers.ts";
 import type { LocalVisionConfig } from "./media-config.ts";
 
 const WINDOW = 8192;
 const ALIAS = "vision";
 
-const asked = (argv: string[]): Promise<{ code: number; output: string }> =>
-  new Promise((resolve) => { execFile(argv[0]!, argv.slice(1), { timeout: 5000 }, (e, out) => { resolve({ code: e ? 1 : 0, output: String(out) }); }); });
-
 export interface LocalVisionOptions {
-  /** Where the note of the server's process is kept, so one left behind by a crash is found. */
-  pidFile: string;
+  start: StartModelServer;
   /** How long the server is kept after its last question. */
   idleMs?: number;
-  start?: typeof startServer;
 }
 
 /**
@@ -36,8 +31,7 @@ export class LocalVision implements Provider {
 
   async #chat(): Promise<ChatCompletionsProvider> {
     this.#up ??= (async () => {
-      await reapOrphan(this.#o.pidFile, asked).catch(() => undefined);
-      const server = await (this.#o.start ?? startServer)({ binary: this.#c.server, model: this.#c.model, mmproj: this.#c.mmproj, window: WINDOW, layers: 0, alias: ALIAS, pidFile: this.#o.pidFile });
+      const server = await this.#o.start("vision", { binary: this.#c.server, model: this.#c.model, mmproj: this.#c.mmproj, window: WINDOW, layers: 0, alias: ALIAS });
       if ("error" in server) return server;
       void server.exited.then(() => { this.#up = undefined; });
       return { server, chat: new ChatCompletionsProvider({ baseUrl: `${server.url}/v1`, model: ALIAS, reasoning: "none" }) };
@@ -65,21 +59,4 @@ export class LocalVision implements Provider {
     this.#up = undefined;
     if (up && !("error" in up)) await up.server.stop();
   }
-}
-
-const kept = new Map<string, LocalVision>();
-
-/** One server for one configuration however often the tools ask for the model; undefined while a file it needs is missing. */
-export function localVision(c: LocalVisionConfig, pidFile: string): LocalVision | undefined {
-  const key = JSON.stringify([c, pidFile]);
-  let v = kept.get(key);
-  if (!v) kept.set(key, (v = new LocalVision(c, { pidFile })));
-  return v.ready ? v : undefined;
-}
-
-/** Stops every picture model this program started (the hub ends with them). */
-export async function closeLocalVisions(): Promise<void> {
-  const all = [...kept.values()];
-  kept.clear();
-  await Promise.all(all.map((v) => v.close()));
 }

@@ -1,12 +1,10 @@
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { changeIfPossible, isNumber, mapOf, readState, shaped, writeAtomically } from "@navvied/engine";
 import { defaultTools, type Tool } from "@navvied/engine";
 import type { ToolEntry, ToolInfo, ToolSetInfo, ToolState } from "@navvied/protocol";
 import { CATEGORIES, TOOL_ROWS, rowOf, type ToolRow } from "./tool-table.ts";
 import type { PluginState } from "./plugins.ts";
 
 type Access = ToolInfo["access"];
-/** The words a person reads about each tool of the agent, and the set it belongs to. The tools themselves are in the engine; this is only how they are shown. */
 const WORDS: Record<string, { title: string; about: string; access: Access; set: string; core?: true; small?: true }> = {
   Read: { title: "Read files", about: "Looks inside a file or a folder.", access: "read", set: "files", core: true, small: true },
   Write: { title: "Write files", about: "Creates a file, or replaces one.", access: "change", set: "files", core: true, small: true },
@@ -36,28 +34,27 @@ const SETS: { id: string; title: string; about: string }[] = [
 
 export const toolId = (name: string): string => `tool:${name}`;
 
-/** How many times each tool was used on this computer, kept in its own state. */
+const holdsCounts = shaped({ counts: mapOf(isNumber) });
+
 export class ToolUsage {
   #counts: Record<string, number> | undefined;
   constructor(private readonly file: string) {}
   counts(): Record<string, number> {
     if (this.#counts) return this.#counts;
-    try { const raw = JSON.parse(readFileSync(this.file, "utf8")) as { counts?: Record<string, unknown> }; this.#counts = Object.fromEntries(Object.entries(raw.counts ?? {}).filter((e): e is [string, number] => typeof e[1] === "number")); } catch { this.#counts = {}; }
-    return this.#counts;
+    return (this.#counts = readState<{ counts: Record<string, number> }>(this.file, holdsCounts)?.counts ?? {});
   }
   add(name: string): void {
+    changeIfPossible(this.file, () => this.#add(name));
+  }
+
+  #add(name: string): void {
+    this.#counts = undefined;
     const counts = this.counts();
     counts[name] = (counts[name] ?? 0) + 1;
-    try {
-      mkdirSync(dirname(this.file), { recursive: true });
-      const tmp = `${this.file}.${process.pid}.tmp`;
-      writeFileSync(tmp, JSON.stringify({ version: 1, counts }));
-      renameSync(tmp, this.file);
-    } catch { /* a count is a convenience: a full disk must not stop the work */ }
+    writeAtomically(this.file, JSON.stringify({ version: 1, counts }), { durable: false });
   }
 }
 
-/** Every tool of the agent as a list shows it. A tool with no words of its own is still listed, under its own name. */
 export function listTools(state: PluginState, usage: ToolUsage, tools: readonly Tool[] = defaultTools()): ToolInfo[] {
   const counts = usage.counts(), toolOn = toolSwitch(state);
   return tools.map((t): ToolInfo => {
@@ -66,7 +63,6 @@ export function listTools(state: PluginState, usage: ToolUsage, tools: readonly 
   });
 }
 
-/** The tools gathered into the sets a page shows as cards. A set is on when any of its tools is on. */
 export function listSets(items: readonly ToolInfo[]): ToolSetInfo[] {
   return SETS.map((s) => {
     const own = items.filter((t) => t.set === s.id);
@@ -74,23 +70,19 @@ export function listSets(items: readonly ToolInfo[]): ToolSetInfo[] {
   }).filter((s) => s.tools.length > 0);
 }
 
-/** The tools to give a new conversation: everything except what the person switched off. */
 export function activeTools(state: PluginState, tools: readonly Tool[] = defaultTools()): Tool[] {
   const on = toolSwitch(state);
   return tools.filter((t) => on(t.name));
 }
 
-/** What is true of a tool that only this computer can say: it waits for something the person must connect, or exists but cannot run in this place. */
 export type Availability = (row: ToolRow) => "needs-setup" | "unavailable-here" | undefined;
 
-/** Whether a row is switched on: its own switch, or (from before the rows) the switches of all its tools. An experimental row is on only when the person said so. */
 function rowOn(off: ReadonlySet<string>, on: ReadonlySet<string>, row: ToolRow): boolean {
   if (off.has(toolId(row.id))) return false;
   if (row.names.length && row.names.every((n) => off.has(toolId(n)))) return false;
   return row.experimental ? on.has(toolId(row.id)) : true;
 }
 
-/** Every tool with its own switch, by category, and what state it is in. A row whose tools the engine does not have is listed as unavailable. */
 export function listEntries(state: PluginState, usage: ToolUsage, tools: readonly Tool[] = defaultTools(), availability: Availability = () => undefined, setups: ReadonlySet<string> = new Set()): ToolEntry[] {
   const off = state.disabled(), counts = usage.counts(), on = state.enabledExplicitly();
   const have = new Set(tools.map((t) => t.name));
@@ -99,26 +91,21 @@ export function listEntries(state: PluginState, usage: ToolUsage, tools: readonl
     const own = row.names.filter((n) => have.has(n));
     const switched = rowOn(off, on, row);
     const asked = availability(row);
-    // What a tool is decides its state: one that does not exist yet is soon, one that is experimental is experimental on every computer (the switch says whether it is used), and only the rest depend on this computer.
     const status: ToolState = row.names.length === 0 ? "soon" : row.experimental ? "experimental" : own.length === 0 || asked === "unavailable-here" ? "unavailable-here" : !switched ? "off" : asked === "needs-setup" ? "needs-setup" : "on";
     return { id: row.id, category: row.category, names: [...row.names], title: row.title, about: row.about, on: switched, state: status, ...(setups.has(row.id) ? { setup: true as const } : {}), calls: row.names.reduce((n, name) => n + (counts[name] ?? 0), 0) };
   });
 }
 
-/** The row a name stands for: a row id, or the name of one of its tools. */
 export const resolveRow = (name: string): ToolRow | undefined => TOOL_ROWS.find((r) => r.id === name) ?? rowOf(name);
 
-/** Switches one row, and takes back what the switches of its single tools said before there were rows. */
 export function switchRow(state: PluginState, row: ToolRow, enabled: boolean): void {
   for (const n of row.names) state.forget(toolId(n));
   state.set(toolId(row.id), enabled);
 }
 
-/** The test the engine asks before it offers or runs a tool: a tool with no row of its own (a connected program's) is always allowed. */
 export function toolSwitch(state: PluginState): (name: string) => boolean {
   return (name) => {
     const off = state.disabled(), row = rowOf(name);
-    // What was said about this one tool before there were rows still holds for it.
     if (off.has(toolId(name))) return false;
     return row ? rowOn(off, state.enabledExplicitly(), row) : true;
   };

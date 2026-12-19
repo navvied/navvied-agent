@@ -1,36 +1,37 @@
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, rmdirSync, writeFileSync } from "node:fs";
+import { NotSaved, isNumber, isText, listOf, lockedChange, readState, shaped, writeAtomically } from "@navvied/engine";
+import { existsSync, readdirSync, rmSync, rmdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { download, partBytes } from "./download.ts";
 import { listFiles, type Hub, type HubFile } from "./model-hub.ts";
 
 export interface InstalledModel {
   repo: string;
-  /** The first (or only) file, as the hub names it. */
   file: string;
   quant: string;
   sizeBytes: number;
   parts: string[];
-  /** The SHA-256 of each part, as the hub published them: proof of what was kept. */
   sha256: string[];
 }
 
 const dirOf = (local: string): string => join(local, "models");
 const registryOf = (local: string): string => join(dirOf(local), "installed.json");
 
-/** Where a file of a repository is kept. The names are the hub's own, taken apart so that none can reach outside the folder. */
 export function pathOf(local: string, repo: string, file: string): string | undefined {
   const bits = file.split("/");
   if (!/^[\w.-]+\/[\w.-]+$/.test(repo) || bits.some((b) => !b || b === "." || b === "..") || file.includes("\\") || file.includes("\0")) return undefined;
   return join(dirOf(local), repo.replace("/", "--"), ...bits);
 }
 
+const isRegistry = listOf(shaped({ repo: isText, file: isText, quant: isText, sizeBytes: isNumber, parts: listOf(isText), sha256: listOf(isText) }));
+
+const writtenDown = (local: string): InstalledModel[] => readState<InstalledModel[]>(registryOf(local), isRegistry) ?? [];
+
 export function installedModels(local: string): InstalledModel[] {
-  try { return (JSON.parse(readFileSync(registryOf(local), "utf8")) as InstalledModel[]).filter((m) => m.parts.every((p) => { const at = pathOf(local, m.repo, p); return at !== undefined && existsSync(at); })); } catch { return []; }
+  return writtenDown(local).filter((m) => m.parts.every((p) => { const at = pathOf(local, m.repo, p); return at !== undefined && existsSync(at); }));
 }
 
 function save(local: string, items: InstalledModel[]): void {
-  mkdirSync(dirOf(local), { recursive: true });
-  writeFileSync(registryOf(local), JSON.stringify(items, null, 2));
+  writeAtomically(registryOf(local), JSON.stringify(items, null, 2));
 }
 
 export type PullState = { state: "downloading"; bytes: number; total: number } | { state: "paused"; bytes: number; total: number } | { state: "nodisk"; error: string } | { state: "done"; bytes: number; total: number } | { state: "failed"; error: string } | { state: "running" } | { state: "idle" };
@@ -49,10 +50,6 @@ export interface PullInput {
 
 const MB = 1024 * 1024;
 
-/**
- * Fetches a model: every part, each proven by the SHA-256 the hub published for it, the disk checked for all of them before the first byte, the bytes already there
- * asked past. A part whose hash is wrong is deleted and the model is not kept. Pausing leaves the parts for a later start, cancelling takes them away.
- */
 export async function pullModel(i: PullInput): Promise<{ ok: true } | { ok: false; why: "paused" | "cancelled" | "nodisk" | "failed"; error: string }> {
   const files = await listFiles(i.fetchFn, i.hub, i.repo, false, i.token);
   const fail = (why: "paused" | "cancelled" | "nodisk" | "failed", error: string) => { i.onState(why === "paused" ? { state: "paused", bytes: 0, total: 0 } : why === "nodisk" ? { state: "nodisk", error } : why === "cancelled" ? { state: "idle" } : { state: "failed", error }); return { ok: false as const, why, error }; };
@@ -64,7 +61,6 @@ export async function pullModel(i: PullInput): Promise<{ ok: true } | { ok: fals
   const dests = model.parts.map((p) => pathOf(i.local, i.repo, p.path));
   if (dests.some((d) => d === undefined)) return fail("failed", "That file name is not one that can be kept.");
 
-  // The room for everything that is still to come, before anything is fetched.
   const todo = model.parts.reduce((n, p, k) => n + (existsSync(dests[k]!) ? 0 : p.sizeBytes - Math.min(partBytes(dests[k]!), p.sizeBytes)), 0);
   const free = i.freeBytes();
   const need = todo + Math.max(512 * MB, Math.floor(total * 0.02));
@@ -89,16 +85,22 @@ export async function pullModel(i: PullInput): Promise<{ ok: true } | { ok: fals
     }
     before += part.sizeBytes;
   }
-  const kept = installedModels(i.local).filter((m) => !(m.repo === i.repo && m.file === i.file));
-  save(i.local, [...kept, { repo: i.repo, file: i.file, quant: model.quant, sizeBytes: total, parts: model.parts.map((p) => p.path), sha256: model.parts.map((p) => p.sha256!) }]);
+  try {
+    lockedChange(registryOf(i.local), () => {
+      const kept = installedModels(i.local).filter((m) => !(m.repo === i.repo && m.file === i.file));
+      save(i.local, [...kept, { repo: i.repo, file: i.file, quant: model.quant, sizeBytes: total, parts: model.parts.map((p) => p.path), sha256: model.parts.map((p) => p.sha256!) }]);
+    });
+  } catch (error) {
+    if (!(error instanceof NotSaved)) throw error;
+    return fail("failed", error.message);
+  }
   i.onState({ state: "done", bytes: total, total });
   return { ok: true };
 }
 
-/** Takes a model away: its files, and what was written down of it; the folders left empty go too. */
 export function removeModel(local: string, repo: string, file: string): boolean {
-  const all = (() => { try { return JSON.parse(readFileSync(registryOf(local), "utf8")) as InstalledModel[]; } catch { return []; } })();
-  const m = all.find((x) => x.repo === repo && x.file === file);
+  const m = writtenDown(local).find((x) => x.repo === repo && x.file === file);
+  if (m) lockedChange(registryOf(local), () => save(local, writtenDown(local).filter((x) => !(x.repo === repo && x.file === file))));
   const parts = m?.parts ?? [file];
   for (const p of parts) {
     const at = pathOf(local, repo, p);
@@ -106,11 +108,9 @@ export function removeModel(local: string, repo: string, file: string): boolean 
     rmSync(at, { force: true }); rmSync(`${at}.part`, { force: true });
     for (let d = dirname(at); d.startsWith(dirOf(local)) && d !== dirOf(local); d = dirname(d)) { try { if (readdirSync(d).length === 0) rmdirSync(d); else break; } catch { break; } }
   }
-  if (m) save(local, all.filter((x) => x !== m));
   return !!m;
 }
 
-/** Takes away what a download that was stopped left (every part of the model, not the finished ones of another). */
 export function cleanParts(local: string, repo: string, file: string): void {
   const at = pathOf(local, repo, file);
   if (!at) return;

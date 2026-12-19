@@ -20,6 +20,59 @@ describe("a message that waits its turn is told to every window", () => {
     r.cleanup();
   });
 
+  test("revoking what one device asked for drops only its waiting messages, and the work of others goes on", async () => {
+    const r = rig(busy);
+    r.send(prompt("start", { qid: "a" }));
+    await until(() => r.of("taken").length === 1);
+    r.engine.handle(prompt("from the phone", { qid: "b" }), "phone");
+    r.send(prompt("typed here", { qid: "c" }));
+    r.devices.remove("phone");
+    await r.engine.idle();
+    expect(r.of("dropped")).toEqual([{ ev: "dropped", qids: ["b"] }]);
+    expect(r.of("taken").map((e) => e.qid)).toEqual(["a", "c"]);
+    expect(r.of("done").map((e) => e.stop)).toEqual(["end_turn"]);
+    r.cleanup();
+  });
+
+  test("revoking the device whose message is being worked on stops that turn and then runs what others have waiting", async () => {
+    const r = rig(busy);
+    r.engine.handle(prompt("from the phone", { qid: "a" }), "phone");
+    await until(() => r.of("tool").length > 0);
+    r.send(prompt("typed here", { qid: "b" }));
+    r.devices.remove("phone");
+    await r.engine.idle();
+    expect(r.of("done").map((e) => e.stop)).toEqual(["cancelled", "end_turn"]);
+    expect(r.of("taken").map((e) => e.qid)).toEqual(["a", "b"]);
+    expect(r.of("dropped")).toHaveLength(0);
+    r.cleanup();
+  });
+
+  test("a person who stops the agent after a revocation still takes every waiting message off", async () => {
+    const r = rig(busy);
+    r.engine.handle(prompt("from the phone", { qid: "a" }), "phone");
+    await until(() => r.of("tool").length > 0);
+    r.send(prompt("typed here", { qid: "b" }));
+    r.devices.remove("phone");
+    r.send({ cmd: "cancel" });
+    await r.engine.idle();
+    expect(r.of("dropped")).toEqual([{ ev: "dropped", qids: ["b"] }]);
+    expect(r.of("done").map((e) => e.stop)).toEqual(["cancelled"]);
+    r.cleanup();
+  });
+
+  test("revoking a device that asked for nothing, or whose turn is over, changes nothing", async () => {
+    const r = rig(busy);
+    r.engine.handle(prompt("from the phone", { qid: "a" }), "phone");
+    await r.engine.idle();
+    r.send(prompt("typed here", { qid: "b" }));
+    await until(() => r.of("tool").some((e) => e.status === "running") && r.of("taken").length === 2);
+    r.devices.remove("phone");
+    r.devices.remove("someone else");
+    await r.engine.idle();
+    expect(r.of("done").map((e) => e.stop)).toEqual(["end_turn", "end_turn"]);
+    r.cleanup();
+  });
+
   test("stopping the agent takes the waiting messages off every screen", async () => {
     const r = rig(busy);
     r.send(prompt("start", { qid: "a" }));

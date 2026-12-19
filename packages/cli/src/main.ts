@@ -14,16 +14,25 @@ import { EXIT, runCommand } from "./commands/run.ts";
 import { serveCommand } from "./commands/serve.ts";
 import { ensureGuestModels } from "./guest-models.ts";
 import { serveHttpCommand } from "./commands/serve-http.ts";
+import { engineCommand } from "./commands/engine.ts";
 import { a2aCommand, serveA2aCommand } from "./commands/a2a.ts";
 import { HELP, VERSION } from "./help.ts";
-import { configPath, loadConfig } from "./config.ts";
+import { configPath, devicesPath, loadConfig } from "./config.ts";
+import { DeviceStore } from "./devices.ts";
 import { processIO, type IO } from "./io.ts";
-import { runSandboxHelper, useSandboxHelper } from "@navvied/engine";
+import { NotSaved, runSandboxHelper, useSandboxHelper } from "@navvied/engine";
 import { selfArgv } from "./create.ts";
 import { resolveTheme, setTheme } from "./theme.ts";
 
 export async function main(argv: readonly string[], io: IO = processIO()): Promise<number> {
-  // Not a command a person types: how a command is confined on Windows (the engine starts this program again for it).
+  try { return await carryOut(argv, io); } catch (error) {
+    if (!(error instanceof NotSaved)) throw error;
+    io.stderr.write(`error: ${error.message} (${error.path})\n`);
+    return EXIT.failed;
+  }
+}
+
+async function carryOut(argv: readonly string[], io: IO): Promise<number> {
   if (argv[0] === "sandbox-run") return runSandboxHelper(argv.slice(1));
   if (process.platform === "win32") useSandboxHelper(selfArgv());
   const parsed = parseArgs(argv);
@@ -32,6 +41,7 @@ export async function main(argv: readonly string[], io: IO = processIO()): Promi
   const env: IO = options.color === undefined ? io : { ...io, color: options.color };
   const file = loadConfig(configPath(env.env, options.config), env.env);
   setTheme(resolveTheme(file.ok ? file.value : null, env.env));
+  new DeviceStore(devicesPath(env.env)).eraseSharedSecrets();
 
   switch (command) {
     case "help": io.stdout.write(HELP); return EXIT.ok;
@@ -50,6 +60,9 @@ export async function main(argv: readonly string[], io: IO = processIO()): Promi
     case "a2a": return a2aCommand(prompt, env);
     case "serve": if (options.a2a && !options.http) return serveA2aCommand(options, env);
       if (options.http) await ensureGuestModels(env, options); return options.http ? serveHttpCommand(options, env) : serveCommand(options, env);
+    case "engine":
+      if (prompt === undefined) await ensureGuestModels(env, options);
+      return engineCommand(prompt, options, env);
     case "web": return webCommand(options, env);
     case "chat": await ensureGuestModels(env, options); return chatCommand(prompt, options, env);
   }

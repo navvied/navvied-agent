@@ -1,4 +1,5 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { writeAtomically } from "@navvied/engine";
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { download } from "./download.ts";
 import type { Gpu, Machine } from "./machine.ts";
@@ -146,7 +147,7 @@ export async function installRuntime(i: InstallInput): Promise<{ ok: true; binar
   const version = await i.run([binary, "--version"], 20_000);
   if (version.code !== 0) { rmSync(dir, { recursive: true, force: true }); return fail("The program did not start: it was deleted."); }
   const rec: Installed = { tag: i.pin.tag, commit: i.pin.commit, backend: i.asset.backend, binary: relative(dir, binary), files: files.map((f) => ({ file: f.file, sha256: f.sha256 })) };
-  writeFileSync(join(dir, "installed.json"), JSON.stringify(rec, null, 2));
+  writeAtomically(join(dir, "installed.json"), JSON.stringify(rec, null, 2));
   i.onState({ state: "ready", tag: i.pin.tag, backend: i.asset.backend, binary });
   return { ok: true, binary };
 }

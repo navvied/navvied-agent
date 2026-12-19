@@ -126,12 +126,37 @@ fn serde_json_string(s: &str) -> String {
     format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
+fn engine_command() -> ! {
+    if let Ok(file) = env::var("FAKE_ARGS_FILE") {
+        let _ = fs::write(file, env::args().skip(1).collect::<Vec<_>>().join(" "));
+    }
+    if let Ok(file) = env::var("FAKE_GRANDCHILD_HOLDS_OUTPUT") {
+        let mut child = process::Command::new(env::current_exe().unwrap()).arg("--sleeper").stdin(process::Stdio::null()).spawn().unwrap();
+        let _ = fs::write(file, child.id().to_string());
+        thread::spawn(move || child.wait());
+    }
+    if flag("FAKE_REACH_HANG") {
+        thread::sleep(Duration::from_secs(600));
+    }
+    if let Ok(line) = env::var("FAKE_REACH_LINE") {
+        println!("{line}");
+    }
+    if let Ok(line) = env::var("FAKE_REACH_ERR") {
+        eprintln!("{line}");
+    }
+    process::exit(env::var("FAKE_REACH_EXIT").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
+}
+
 fn main() {
     if env::args().any(|a| a == "--sleeper") {
         thread::sleep(Duration::from_secs(600));
         return;
     }
+    if env::args().nth(1).as_deref() == Some("engine") {
+        engine_command();
+    }
     let token = env::var("NAVVIED_SERVE_TOKEN").unwrap_or_default();
+    eprintln!("fake-dbg: token={token:?} launch={}", count_launch());
     let args: Vec<String> = env::args().collect();
     let value = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
     let port: u16 = value("--port").and_then(|p| p.parse().ok()).unwrap_or(0);
@@ -187,6 +212,7 @@ fn main() {
             process::exit(9);
         });
     }
+    eprintln!("fake-dbg: bound to port {real_port}");
     if !flag("FAKE_NO_READY") {
         eprintln!(r#"navvied-ready {{"port":{real_port}}}"#);
     }
@@ -195,3 +221,5 @@ fn main() {
         thread::spawn(move || handle(stream, t, c));
     }
 }
+
+// Debug: print to stdout as well

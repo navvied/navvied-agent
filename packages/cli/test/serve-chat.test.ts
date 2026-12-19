@@ -28,11 +28,11 @@ describe("serve --stdio", () => {
     expect(await done).toBe(0);
 
     const all = events(f.out());
-    expect(all.slice(0, 2).map((e) => e.ev)).toEqual(["session", "caps"]);
+    expect(all.slice(0, 3).map((e) => e.ev)).toEqual(["engine", "session", "caps"]);
     expect(all.find((e) => e.ev === "caps")).toMatchObject({ modes: ["ask", "edits", "plan", "auto", "bypass"], compact: true, steer: true });
     expect(all.some((e) => e.ev === "taken" && (e as { qid: string }).qid === "q-1")).toBe(true);
     expect(all.filter((e) => e.ev === "text").map((e) => (e as { text: string }).text).join("")).toBe("all done here");
-    expect(all.filter((e) => e.ev !== "synced").map((e) => e.seq)).toEqual(all.filter((e) => e.ev !== "synced").map((_, i) => i + 1));
+    expect(all.filter((e) => e.ev !== "synced" && e.ev !== "engine").map((e) => e.seq)).toEqual(all.filter((e) => e.ev !== "synced" && e.ev !== "engine").map((_, i) => i + 1));
     expect(f.err()).toBe(""); // stdout carries the protocol; stderr stays quiet
   });
 

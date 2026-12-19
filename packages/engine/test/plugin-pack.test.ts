@@ -1,7 +1,7 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { gzipSync } from "node:zlib";
 import { LIMITS, PluginLock, expandCommand, findCommand, installPlugin, loadPacks, packCommands, plainSource, readPack, removePlugin } from "../src/plugin-pack.ts";
@@ -291,3 +291,16 @@ describe("commands of a plugin", () => {
 });
 
 function readdirNames(d: string): string[] { try { return require("node:fs").readdirSync(d).sort(); } catch { return []; } }
+
+describe("a damaged record of what was installed", () => {
+  test("is refused, never read as nothing installed and written over", () => {
+    const file = join(mkdtempSync(join(tmpdir(), "navvied-plugin-lock-")), "plugins.lock.json"), text = '{"version":1,"plugins":{"a":';
+    writeFileSync(file, text);
+    try {
+      expect(() => new PluginLock(file).read()).toThrow("plugins.lock.json is damaged");
+      expect(() => new PluginLock(file).set("b", { hash: "h", version: "1.0.0", source: "s" })).toThrow("plugins.lock.json is damaged");
+      expect(() => new PluginLock(file).delete("a")).toThrow("plugins.lock.json is damaged");
+      expect(readFileSync(file, "utf8")).toBe(text);
+    } finally { rmSync(dirname(file), { recursive: true, force: true }); }
+  });
+});

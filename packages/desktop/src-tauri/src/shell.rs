@@ -3,13 +3,12 @@
 use base64::Engine as _;
 use crate::{cards, tray};
 use navvied_desktop_core::events::{Settings as NoticeSettings, Tracker, Update};
-use navvied_desktop_core::http::{self, Info};
+use navvied_desktop_core::engine::{self, EngineCommand};
+use navvied_desktop_core::http::Info;
 use navvied_desktop_core::intent::{self, Intent};
 use navvied_desktop_core::logs::Logger;
 use navvied_desktop_core::redact::Redactor;
 use navvied_desktop_core::settings::Settings;
-use navvied_desktop_core::spawn::OsSpawner;
-use navvied_desktop_core::supervisor::{Config, Event, StartFailure, Supervisor, SystemClock};
 use navvied_desktop_core::token::Token;
 use navvied_desktop_core::ws;
 use serde_json::Value;
@@ -18,7 +17,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, DragDropEvent, Emitter, Manager, RunEvent, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
+use tauri::{AppHandle, DragDropEvent, Manager, RunEvent, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt as _};
 use tauri_plugin_deep_link::DeepLinkExt;
 use tauri_plugin_dialog::DialogExt;
@@ -27,6 +26,9 @@ use tauri_plugin_opener::OpenerExt;
 
 const DOWNLOAD_PAGE: &str = "https://navvied.com/download";
 const OVERLAY: &str = include_str!("../../shell-pages/overlay.js");
+const REACH_TRIES: usize = 3;
+const REACH_WITHIN: Duration = Duration::from_secs(60);
+const REACH_AGAIN_AFTER: Duration = Duration::from_millis(500);
 
 enum Pending {
     Welcome,
@@ -46,12 +48,15 @@ pub struct Shell {
     pub settings: Mutex<Settings>,
     settings_path: PathBuf,
     log_dir: PathBuf,
-    token: Token,
+    pub token: Mutex<Option<Token>>,
+    pub redactor: Arc<Redactor>,
+    pub reaching: AtomicBool,
     logger: Arc<Logger>,
-    supervisor: Mutex<Option<Supervisor>>,
     pub port: AtomicU16,
     /// The port of the page last opened, kept while the program is down so the page can still be answered and reloaded.
     pub page_port: AtomicU16,
+    /// The key of the page last opened, compared against every later navigation to the same host and port.
+    page_key: Arc<Mutex<Option<String>>>,
     quitting: AtomicBool,
     tracker: Mutex<Tracker>,
     writer: Mutex<Option<ws::Writer>>,
@@ -115,11 +120,7 @@ pub fn run() {
             crate::commands::shell_settings_get,
             crate::commands::shell_settings_set,
             crate::commands::page_action,
-            crate::commands::clipboard_image,
-            crate::commands::relay_pair,
-            crate::commands::relay_status,
-            crate::commands::relay_forget,
-            crate::commands::relay_answer
+            crate::commands::clipboard_image
         ])
         .setup(|app| {
             setup(app.handle())?;
@@ -146,7 +147,7 @@ pub fn run() {
     });
 }
 
-fn sidecar_path() -> PathBuf {
+fn engine_path() -> PathBuf {
     #[cfg(any(debug_assertions, feature = "test-hooks"))]
     if let Ok(p) = std::env::var("NAVVIED_BIN") {
         return p.into();
@@ -155,7 +156,6 @@ fn sidecar_path() -> PathBuf {
     exe.parent().map(|d| d.join(if cfg!(windows) { "navvied.exe" } else { "navvied" })).unwrap_or_default()
 }
 
-/// The window tests start the app with a known key so they can look for it everywhere it must not be. Never in a release build.
 #[cfg(feature = "test-hooks")]
 fn test_key() -> Option<Token> {
     std::env::var("NAVVIED_DESKTOP_TEST_KEY").ok().and_then(Token::from_string)
@@ -171,20 +171,21 @@ fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     let log_dir = app.path().app_log_dir()?;
     let settings_path = data.join("settings.json");
     let settings = Settings::load(&settings_path);
-    let token = test_key().map_or_else(Token::generate, Ok)?;
     let redactor = Arc::new(Redactor::new());
-    redactor.add(token.expose());
-    let logger = Arc::new(Logger::new(redactor, Some(log_dir.join("navvied.log"))));
+    let key = test_key().map_or_else(Token::generate, Ok)?;
+    let logger = Arc::new(Logger::new(redactor.clone(), Some(log_dir.join("navvied.log"))));
     let notice = NoticeSettings { notices: settings.notices, details: settings.details, ..NoticeSettings::default() };
     let shell = Arc::new(Shell {
         settings: Mutex::new(settings),
         settings_path,
         log_dir,
-        token,
+        token: Mutex::new(if test_key().is_some() { Some(key) } else { None }),
+        redactor,
+        reaching: AtomicBool::new(false),
         logger,
-        supervisor: Mutex::new(None),
         port: AtomicU16::new(0),
         page_port: AtomicU16::new(0),
+        page_key: Arc::new(Mutex::new(None)),
         quitting: AtomicBool::new(false),
         tracker: Mutex::new(Tracker::new(notice)),
         writer: Mutex::new(None),
@@ -202,11 +203,7 @@ fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     });
     app.manage(shell.clone());
     let background = std::env::args().any(|a| a == "--background");
-    // Started before the window: spawning the sidecar and building the native window both cost real time
-    // (disk I/O for the sidecar's own code, process-fork and library loading for the window's WebKitGTK
-    // view), and neither depends on the other, so starting the sidecar first lets that cost run alongside
-    // window creation instead of after it.
-    start_supervisor(app, &shell);
+    attach(app, &shell, false);
     create_window(app, &shell, !background)?;
     *lock(&shell.tray) = Some(tray::build(app, &shell)?);
     start_listener(app.clone(), shell.clone());
@@ -223,10 +220,9 @@ fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-fn init_script(token: &Token) -> String {
-    let key = serde_json::to_string(token.expose()).unwrap_or_default();
+fn init_script() -> String {
     format!(
-        "(function(){{ if(location.protocol!=='http:'||location.hostname!=='127.0.0.1')return; try{{ sessionStorage.setItem('navvied.target',JSON.stringify({{origin:location.origin,token:{key}}})); }}catch(e){{}} }})();\n(function(){{ if(location.protocol!=='http:'||location.hostname!=='127.0.0.1')return; {OVERLAY} }})();\n{NATIVE_DROP}"
+        "(function(){{ if(location.protocol!=='http:'||location.hostname!=='127.0.0.1')return; {OVERLAY} }})();\n{NATIVE_DROP}"
     )
 }
 
@@ -283,7 +279,7 @@ fn nav_policy(url: &Url, port: u16) -> Nav {
     }
 }
 
-fn create_window(app: &AppHandle, shell: &Arc<Shell>, visible: bool) -> tauri::Result<WebviewWindow> {
+fn create_window(app: &AppHandle, _shell: &Arc<Shell>, visible: bool) -> tauri::Result<WebviewWindow> {
     let nav_app = app.clone();
     let win = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("starting.html".into()))
         .title("navvied")
@@ -293,7 +289,7 @@ fn create_window(app: &AppHandle, shell: &Arc<Shell>, visible: bool) -> tauri::R
         // Off by default on Linux and Windows only (already on for macOS); needed for the page's own
         // paste (text) to reach it at all.
         .enable_clipboard_access()
-        .initialization_script(init_script(&shell.token))
+        .initialization_script(init_script())
         .on_navigation(move |url| {
             let port = shell_of(&nav_app).page_port.load(Ordering::SeqCst);
             match nav_policy(url, port) {
@@ -512,56 +508,67 @@ fn folder_for_start(app: &AppHandle, sh: &Shell) -> PathBuf {
     lock(&sh.settings).folder.clone().filter(|f| f.is_dir()).or_else(|| app.path().home_dir().ok()).unwrap_or_else(std::env::temp_dir)
 }
 
-fn start_supervisor(app: &AppHandle, sh: &Arc<Shell>) {
-    let mut cfg = Config::new(sidecar_path(), folder_for_start(app, sh), sh.token.clone());
-    cfg.port_hint = lock(&sh.settings).port;
-    set_view(app, |v| v.folder = Some(cards::folder_name(&cfg.cwd)));
-    let handle = app.clone();
-    let sup = Supervisor::start(
-        cfg,
-        Arc::new(OsSpawner { logger: sh.logger.clone() }),
-        Arc::new(SystemClock::new()),
-        sh.logger.clone(),
-        Box::new(move |e| on_event(&handle, e)),
-    );
-    *lock(&sh.supervisor) = Some(sup);
+fn attach(app: &AppHandle, sh: &Arc<Shell>, recovered: bool) {
+    if sh.reaching.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let command = EngineCommand::new(engine_path(), folder_for_start(app, sh));
+    set_view(app, |v| {
+        v.status = "navvied is starting…".into();
+        v.folder = Some(cards::folder_name(&command.cwd));
+    });
+    let (app, sh) = (app.clone(), sh.clone());
+    std::thread::spawn(move || {
+        let began = Instant::now();
+        let mut tries = 0;
+        let outcome = loop {
+            tries += 1;
+            match engine::reach(&command, &sh.redactor) {
+                Ok(engine) => break Ok(engine),
+                Err(why) if tries >= REACH_TRIES || began.elapsed() > REACH_WITHIN || sh.quitting.load(Ordering::SeqCst) => break Err(why),
+                Err(_) => std::thread::sleep(REACH_AGAIN_AFTER),
+            }
+        };
+        sh.reaching.store(false, Ordering::SeqCst);
+        match outcome {
+            Ok(engine) => {
+                *lock(&sh.token) = Some(engine.token);
+                running(&app, &sh, engine.port, engine.info, recovered);
+            }
+            Err(why) => not_reached(&app, &sh, why, recovered),
+        }
+    });
 }
 
-fn on_event(app: &AppHandle, event: Event) {
-    let sh = shell_of(app);
-    match event {
-        Event::Starting => set_view(app, |v| v.status = "navvied is starting…".into()),
-        Event::Running { port, info, recovered } => running(app, &sh, port, info, recovered),
-        Event::Crashed { .. } => {
-            sh.port.store(0, Ordering::SeqCst);
-            set_view(app, |v| v.status = "navvied stopped unexpectedly".into());
-            overlay(
-                app,
-                "banner",
-                &serde_json::json!({ "kind": "warn", "spin": true, "text": "navvied stopped unexpectedly.", "more": "Starting it again. Your conversation is safe." }),
-            );
-        }
-        Event::GaveUp { .. } => {
-            sh.port.store(0, Ordering::SeqCst);
-            set_view(app, |v| v.status = "navvied stopped".into());
-            overlay(app, "clearBanner", &Value::Null);
-            ask(app, Pending::GaveUp, cards::gave_up(&sh.logger.recent().join("\n")));
-        }
-        Event::CannotStart(why) => {
-            sh.port.store(0, Ordering::SeqCst);
-            set_view(app, |v| v.status = "navvied cannot start".into());
-            let kind = match why {
-                StartFailure::EngineMissing => "missing",
-                StartFailure::Blocked { .. } => "blocked",
-                StartFailure::NoAnswer => "noanswer",
-            };
-            if let Some(url) = local_url(&format!("error.html#{kind}")) {
-                go(app, url);
-            }
-            show_window(app);
-        }
-        Event::Stopped => {}
+fn not_reached(app: &AppHandle, sh: &Arc<Shell>, why: engine::ReachFailure, recovered: bool) {
+    sh.port.store(0, Ordering::SeqCst);
+    if recovered {
+        set_view(app, |v| v.status = "navvied stopped".into());
+        overlay(app, "clearBanner", &Value::Null);
+        ask(app, Pending::GaveUp, cards::gave_up(&sh.logger.recent().join("\n")));
+        return;
     }
+    set_view(app, |v| v.status = "navvied cannot start".into());
+    let kind = match why {
+        engine::ReachFailure::EngineMissing => "missing",
+        engine::ReachFailure::Blocked { .. } => "blocked",
+        _ => "noanswer",
+    };
+    if let Some(url) = local_url(&format!("error.html#{kind}")) {
+        go(app, url);
+    }
+    show_window(app);
+}
+
+fn lost(app: &AppHandle, sh: &Arc<Shell>) {
+    sh.port.store(0, Ordering::SeqCst);
+    set_view(app, |v| v.status = "navvied stopped unexpectedly".into());
+    overlay(
+        app,
+        "banner",
+        &serde_json::json!({ "kind": "warn", "spin": true, "text": "navvied stopped unexpectedly.", "more": "Starting it again. Your conversation is safe." }),
+    );
+    attach(app, sh, true);
 }
 
 fn running(app: &AppHandle, sh: &Arc<Shell>, port: u16, info: Info, recovered: bool) {
@@ -580,17 +587,28 @@ fn running(app: &AppHandle, sh: &Arc<Shell>, port: u16, info: Info, recovered: b
         working: false,
     };
     refresh_tray(app);
-    if let Ok(url) = Url::parse(&format!("http://127.0.0.1:{port}/")) {
+    // The key rides the query and never reaches a log: the address goes only to the webview.
+    let key = match lock(&sh.token).clone() {
+        Some(t) => {
+            sh.redactor.add(t.expose());
+            t.expose().to_owned()
+        }
+        None => String::new(),
+    };
+    sh.redactor.add(&key);
+    let page_key = sh.page_key.clone();
+    if !key.is_empty() {
+        *page_key.lock().unwrap() = Some(key.clone());
+    }
+    if let Ok(url) = Url::parse(&format!("http://127.0.0.1:{port}/?token={key}")) {
         let reload = sh.reload_on_running.swap(false, Ordering::SeqCst);
         let main_app = app.clone();
-        // Dispatched explicitly onto the GTK main thread: this call runs from the supervisor's worker thread,
-        // and calling `navigate`/`url` on `WebviewWindow` straight from there is what was hanging on a HiDPI
-        // Linux desktop with a model already connected (reproduced with GDK_SCALE=2) — `navigate` returned `Ok`
-        // but the page never changed, forever. `run_on_main_thread` fixed it (13/13 trials, against 0/8 for
-        // retrying alone); `confirm_navigated` below stays as a second line of defence.
         let _ = app.run_on_main_thread(move || {
             if let Some(w) = main_app.get_webview_window("main") {
-                let on_page = w.url().is_ok_and(|u| u.host_str() == Some("127.0.0.1") && u.port() == Some(port));
+                let on_page = w.url().is_ok_and(|u| {
+                    let same = u.host_str() == Some("127.0.0.1") && u.port() == Some(port);
+                    same && u.query() == Some(&format!("token={}", key))
+                });
                 if !on_page {
                     let _ = w.navigate(url);
                     confirm_navigated(&main_app, port);
@@ -699,8 +717,14 @@ fn start_listener(app: AppHandle, sh: Arc<Shell>) {
             if sh.reset_cursor.swap(false, Ordering::SeqCst) {
                 last_seq = 0;
             }
-            match ws::connect(port, sh.token.expose(), last_seq, Duration::from_secs(3)) {
+            if lock(&sh.token).is_none() {
+                std::thread::sleep(Duration::from_millis(300));
+                continue;
+            }
+            let mut worked = false;
+            match ws::connect(port, lock(&sh.token).as_ref().unwrap().expose(), last_seq, Duration::from_secs(3)) {
                 Ok((mut reader, writer)) => {
+                    worked = true;
                     *lock(&sh.writer) = Some(writer);
                     while !sh.quitting.load(Ordering::SeqCst) && sh.port.load(Ordering::SeqCst) == port {
                         match reader.next(Duration::from_millis(500)) {
@@ -708,13 +732,6 @@ fn start_listener(app: AppHandle, sh: Arc<Shell>) {
                                 let parsed = serde_json::from_str::<Value>(&line).ok();
                                 if let Some(seq) = parsed.as_ref().and_then(|j| j.get("seq").and_then(Value::as_u64)) {
                                     last_seq = seq;
-                                }
-                                // The relay side-channel (`{"relay": "ask"|"replaced", ...}`, sent by the sidecar's
-                                // own `createRelayBridge`): no `ev` field, so `Tracker::feed` below already ignores
-                                // it safely; forward the whole line to the webview as-is, so a page can listen for
-                                // `relay` events without the shell needing to understand what any one of them means.
-                                if parsed.as_ref().is_some_and(|j| j.get("relay").is_some()) {
-                                    let _ = app.emit("relay", &parsed);
                                 }
                                 let updates = lock(&sh.tracker).feed(&line, sh.started.elapsed());
                                 for u in updates {
@@ -728,6 +745,10 @@ fn start_listener(app: AppHandle, sh: Arc<Shell>) {
                     *lock(&sh.writer) = None;
                 }
                 Err(_) => std::thread::sleep(Duration::from_millis(500)),
+            }
+            // A connection that had worked ending means the engine went away: say so once.
+            if worked && !sh.quitting.load(Ordering::SeqCst) {
+                lost(&app, &sh);
             }
             std::thread::sleep(Duration::from_millis(200));
         }
@@ -744,8 +765,6 @@ fn dispatch(app: &AppHandle, update: Update) {
                 "navvied is running".to_owned()
             };
         }),
-        // `window_in_front` reads the window directly, so the whole decision (and the notification that
-        // follows it) is one dispatch onto the main thread, not read there and acted on here.
         Update::Notice(n) => {
             let (title, body) = n.text();
             let handle = app.clone();
@@ -753,8 +772,7 @@ fn dispatch(app: &AppHandle, update: Update) {
                 if window_in_front(&handle) {
                     return;
                 }
-                let sent = handle.notification().builder().title(title).body(body).show();
-                // Only the title is written down: a notice may name a file.
+                let sent = handle.notification().builder().title(&title).body(body).show();
                 shell_of(&handle)
                     .logger
                     .log("app", &format!("notice \"{title}\": {}", if sent.is_ok() { "sent".to_owned() } else { "the system refused it".to_owned() }));
@@ -767,26 +785,6 @@ pub fn stop_task(app: &AppHandle) {
     if let Some(w) = lock(&shell_of(app).writer).as_ref() {
         let _ = w.send_text(r#"{"cmd":"cancel"}"#);
     }
-}
-
-const RELAY_TIMEOUT: Duration = Duration::from_secs(5);
-
-fn relay_call(app: &AppHandle, method_post_body: Option<&str>, path: &str) -> Result<Value, String> {
-    let sh = shell_of(app);
-    let port = sh.port.load(Ordering::SeqCst);
-    if port == 0 {
-        return Err("navvied is not running yet".into());
-    }
-    let reply = match method_post_body {
-        Some(body) => http::post(port, path, Some(sh.token.expose()), body, RELAY_TIMEOUT),
-        None => http::get(port, path, Some(sh.token.expose()), RELAY_TIMEOUT),
-    }
-    .map_err(|e| e.to_string())?;
-    let value: Value = serde_json::from_str(&reply.body).map_err(|e| e.to_string())?;
-    if reply.status >= 400 {
-        return Err(value.get("error").and_then(Value::as_str).map(str::to_owned).unwrap_or_else(|| format!("the program answered {}", reply.status)));
-    }
-    Ok(value)
 }
 
 const MAX_CLIPBOARD_IMAGE_BYTES: usize = 15 * 1024 * 1024;
@@ -817,26 +815,6 @@ pub fn clipboard_image() -> Result<Value, String> {
     Ok(serde_json::json!({ "mime": "image/png", "data": base64::engine::general_purpose::STANDARD.encode(png) }))
 }
 
-/// Makes a link and a code for navvied.com to pair with, the same way `/remote` does in the terminal.
-pub fn relay_pair(app: &AppHandle, label: Option<String>) -> Result<Value, String> {
-    relay_call(app, Some(&serde_json::json!({ "label": label }).to_string()), "/api/relay/pair")
-}
-
-/// What is connected over the relay right now, and the one question waiting for a decision, if there is one.
-pub fn relay_status(app: &AppHandle) -> Result<Value, String> {
-    relay_call(app, None, "/api/relay/status")
-}
-
-/// Stops sharing with one device, named by the id `relay_status` or `relay_pair` gave.
-pub fn relay_forget(app: &AppHandle, id: String) -> Result<Value, String> {
-    relay_call(app, Some(&serde_json::json!({ "id": id }).to_string()), "/api/relay/forget")
-}
-
-/// Answers the question a `relay` event asked (`"once"`, `"always"` or `"no"`), by its `id`.
-pub fn relay_answer(app: &AppHandle, id: String, choice: String) -> Result<Value, String> {
-    relay_call(app, Some(&serde_json::json!({ "id": id, "choice": choice }).to_string()), "/api/relay/answer")
-}
-
 pub fn quit(app: &AppHandle) {
     let sh = shell_of(app);
     if sh.quitting.swap(true, Ordering::SeqCst) {
@@ -844,7 +822,9 @@ pub fn quit(app: &AppHandle) {
     }
     let app = app.clone();
     std::thread::spawn(move || {
-        finish(&app);
+        if let Some(w) = { let mut g = lock(&sh.writer); g.take() } {
+            w.close();
+        }
         app.exit(0);
     });
 }
@@ -852,14 +832,10 @@ pub fn quit(app: &AppHandle) {
 /// Cancel the task, close the input, wait, end the whole tree. Safe to call twice.
 fn finish(app: &AppHandle) {
     let sh = shell_of(app);
-    if let Some(w) = lock(&sh.writer).take() {
+    if let Some(w) = { let mut g = lock(&sh.writer); g.take() } {
         let _ = w.send_text(r#"{"cmd":"cancel"}"#);
         std::thread::sleep(Duration::from_millis(150));
         w.close();
-    }
-    let supervisor = lock(&sh.supervisor).take();
-    if let Some(s) = supervisor {
-        s.stop();
     }
 }
 
@@ -889,10 +865,6 @@ fn apply_folder(app: &AppHandle, folder: PathBuf) {
     }
     set_view(app, |v| v.folder = Some(cards::folder_name(&folder)));
     sh.reload_on_running.store(true, Ordering::SeqCst);
-    let supervisor = lock(&sh.supervisor);
-    if let Some(s) = supervisor.as_ref() {
-        s.restart_in(folder);
-    }
 }
 
 pub fn open_settings(app: &AppHandle) {
@@ -930,12 +902,7 @@ pub fn set_setting(app: &AppHandle, sh: &Arc<Shell>, key: &str, value: bool) -> 
 pub fn page_action(app: &AppHandle, sh: &Arc<Shell>, action: &str) -> Result<String, String> {
     match action {
         "try_again" => {
-            if let Some(url) = local_url("starting.html") {
-                go(app, url);
-            }
-            if let Some(s) = lock(&sh.supervisor).as_ref() {
-                s.try_again();
-            }
+            attach(app, sh, false);
             Ok(String::new())
         }
         "details" => Ok(sh.logger.recent().iter().rev().take(12).rev().cloned().collect::<Vec<_>>().join("\n")),
@@ -989,9 +956,8 @@ pub fn answer(app: &AppHandle, sh: &Arc<Shell>, id: &str, choice: &str, checked:
             ask(app, Pending::GaveUp, cards::gave_up(&sh.logger.recent().join("\n")));
         }
         (Pending::GaveUp, "again") => {
-            if let Some(s) = lock(&sh.supervisor).as_ref() {
-                s.try_again();
-            }
+            let sh = shell_of(app);
+            attach(app, &sh, false);
         }
         (Pending::Settings, "choose_folder") => {
             pick_folder(app, apply_folder);

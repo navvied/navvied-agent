@@ -16,7 +16,6 @@ const looksLikeEmail = (text: string): boolean => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.t
 
 const heading = (io: IO, title: string, line: string): string[] => [paint(io.color, "cyan", paint(io.color, "bold", title)), paint(io.color, "dim", line)];
 
-/** Asks one thing at a time; going back (Left) or cancelling (Esc) leaves the question. */
 async function email(io: IO, frame: Frame, initial = ""): Promise<string | "back" | undefined> {
   for (let notice: string[] | undefined;;) {
     const got = await io.text?.("Your email address", initial, { ...frame, ...(notice ? { notice } : {}) });
@@ -40,7 +39,6 @@ async function newPassword(io: IO, frame: Frame): Promise<string | "back" | unde
 }
 
 
-/** Signing in through the browser: a page opens, the person approves it there, and this screen waits. Nothing to type. */
 async function throughBrowser(io: IO, paths: LoginPaths, server: string, wait: typeof pause): Promise<LoginOutcome | { kind: "retry"; notice: string } | undefined> {
   let request;
   try { request = await startDevice(io.fetch, server, "this computer"); }
@@ -66,7 +64,6 @@ async function throughBrowser(io: IO, paths: LoginPaths, server: string, wait: t
   return { kind: "retry", notice: result.state === "denied" ? "You turned this down in the browser." : "The code ran out. Choose Sign in to get a new one." };
 }
 
-/** The signed-out screen: sign in, or make an account. A wrong password or an unreachable server comes back to the menu with the reason. */
 async function signedOut(io: IO, paths: LoginPaths, server: string, wait: typeof pause): Promise<LoginOutcome> {
   const intro = heading(io, "Sign in to navvied", "Use the models we host. Your files stay on this computer.");
   let notice: string[] | undefined;
@@ -103,7 +100,7 @@ async function signedOut(io: IO, paths: LoginPaths, server: string, wait: typeof
         const models = await fetchModels(io.fetch, account);
         writeAccount(paths.account, account);
         writeHostedModels(paths.models, models);
-        await paths.onSignedIn?.(account).catch(() => undefined);
+        await paths.onSignedIn?.(account);
         return { account, listing: models };
       } catch (e) { return e instanceof AccountError ? e : new AccountError("Something went wrong. Try again in a moment."); }
     });
@@ -113,7 +110,6 @@ async function signedOut(io: IO, paths: LoginPaths, server: string, wait: typeof
   }
 }
 
-/** The signed-in screen: what to do with the account. */
 async function signedIn(io: IO, account: Account, paths: LoginPaths): Promise<LoginOutcome> {
   const picked = await io.choose?.("Your navvied account", [
     { label: "Choose a model", hint: "Switch to one of the models we host, or one of your own." },
@@ -125,7 +121,6 @@ async function signedIn(io: IO, account: Account, paths: LoginPaths): Promise<Lo
   return signOutScreen(io, account, paths);
 }
 
-/** Asks once, then signs this computer out: the token is cancelled on the server and forgotten here. */
 export async function signOutScreen(io: IO, account: Account, paths: LoginPaths): Promise<LoginOutcome> {
   const sure = await io.choose?.("Sign out of navvied?", [{ label: "Yes, sign out" }, { label: "No, stay signed in" }], 1, { heading: heading(io, "Sign out", `${account.email} on this computer`) });
   if (sure !== 0) return { kind: "cancelled" };
@@ -133,7 +128,6 @@ export async function signOutScreen(io: IO, account: Account, paths: LoginPaths)
   return { kind: "signed-out" };
 }
 
-/** `/login`: signed out it signs in or makes an account; signed in it offers the account's own choices. */
 export function login(io: IO, paths: LoginPaths, account: Account | undefined, server: string, wait: typeof pause = pause): Promise<LoginOutcome> {
   return account ? signedIn(io, account, paths) : signedOut(io, paths, server, wait);
 }

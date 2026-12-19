@@ -1,10 +1,10 @@
-import { mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { writeAtomically } from "./state-file.ts";
+import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { Message, SessionStore, SessionSummary } from "./types.ts";
 
 const SAFE_ID = /^[A-Za-z0-9_-]{1,80}$/;
 
-/** One JSON file per session, written atomically. */
 export class FileSessionStore implements SessionStore {
   constructor(private readonly dir: string) {}
 
@@ -14,10 +14,7 @@ export class FileSessionStore implements SessionStore {
   }
 
   save(id: string, messages: Message[]): void {
-    mkdirSync(this.dir, { recursive: true });
-    const target = this.file(id), tmp = `${target}.${process.pid}.tmp`;
-    writeFileSync(tmp, JSON.stringify({ version: 1, messages }));
-    renameSync(tmp, target);
+    writeAtomically(this.file(id), JSON.stringify({ version: 1, messages }), { durable: false });
   }
 
   load(id: string): Message[] | null {
@@ -27,7 +24,6 @@ export class FileSessionStore implements SessionStore {
     } catch { return null; }
   }
 
-  /** The newest sessions (at most `limit`), each with a title made from what the person asked first. Files that cannot be read are left out. */
   list(limit = 50): SessionSummary[] {
     let names: string[];
     try { names = readdirSync(this.dir); } catch { return []; }
@@ -51,14 +47,12 @@ export class FileSessionStore implements SessionStore {
 
 const textOf = (m: Message): string => (typeof m.content === "string" ? m.content : (m.content ?? []).map((p) => (p.type === "text" ? p.text : "")).join(" "));
 
-/** What a session is called in a list: the first thing the person asked, on one line. */
 export function titleOf(messages: Message[]): string {
   const first = messages.find((m) => m.role === "user" && textOf(m).trim());
   const line = first ? textOf(first).replace(/\s+/g, " ").trim() : "";
   return line.length > 60 ? `${line.slice(0, 59)}…` : line || "Conversation";
 }
 
-/** A saved conversation in short form, for a window that opens it: what was asked, what was answered, which tools were used. */
 export function historyOf(messages: Message[], most = 200): { k: "user" | "assistant" | "tool"; text: string }[] {
   const items: { k: "user" | "assistant" | "tool"; text: string }[] = [];
   const cut = (s: string): string => (s.length > 4000 ? `${s.slice(0, 3999)}…` : s);
@@ -73,7 +67,6 @@ export function historyOf(messages: Message[], most = 200): { k: "user" | "assis
   return items.slice(-most);
 }
 
-/** For tests and one-off runs. */
 export class MemorySessionStore implements SessionStore {
   #sessions = new Map<string, Message[]>();
   save(id: string, messages: Message[]): void { this.#sessions.set(id, structuredClone(messages)); }

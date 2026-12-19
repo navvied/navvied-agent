@@ -1,8 +1,3 @@
-/**
- * `navvied web`: start the engine on this computer and open the web page already connected to it.
- * The address and key travel after the `#` of the page's address, which no server ever receives; the page reads them and removes them.
- * A page that finds this engine by itself instead has to be allowed here, in the terminal, with a code both sides can see.
- */
 import type { Options } from "../args.ts";
 import { paint } from "../render.ts";
 import type { IO } from "../io.ts";
@@ -13,11 +8,9 @@ import type { Hub } from "./hub.ts";
 import { parseOrigin, startHttpServer, type HttpServer } from "./serve-http.ts";
 
 export const DEFAULT_SITE = "https://navvied.com";
-/** The pages look for an engine on these ports, in this order. */
 const PORTS = [8787, 8788, 8789, 8790];
 
-/** The question a person answers when a website asks to use this engine. */
-export async function askToPair(io: IO, question: { origin: string; code: string }): Promise<Decision> {
+export async function askToPair(io: IO, question: { origin: string; code: string }, withdrawn?: AbortSignal): Promise<Decision> {
   if (!io.choose) return "no";
   const answer = await io.choose(
     "Allow this website?",
@@ -31,6 +24,8 @@ export async function askToPair(io: IO, question: { origin: string; code: string
       heading: [paint(io.color, "cyan", paint(io.color, "bold", "A website wants to use navvied on this computer")), question.origin],
       notice: [`Check that the code is the same in the browser: ${paint(io.color, "bold", question.code)}`, "If you did not just open this website, choose No."],
     },
+    undefined,
+    withdrawn,
   );
   return answer === 0 ? "once" : answer === 1 ? "always" : "no";
 }
@@ -41,7 +36,6 @@ export function connectLink(site: string, address: string, token: string): strin
 
 export interface OpenedWeb { server: HttpServer; link: string; site: string }
 
-/** Starts the server on the first free port and opens the page already connected. */
 export async function openWeb(options: Options, io: IO, hub?: Hub, store?: DeviceStore): Promise<{ ok: true; opened: OpenedWeb } | { ok: false; error: string }> {
   const site = parseOrigin(options.site ?? io.env.NAVVIED_WEB_URL ?? DEFAULT_SITE);
   if (!site) return { ok: false, error: "--site must be a web address such as https://navvied.com" };
@@ -49,7 +43,7 @@ export async function openWeb(options: Options, io: IO, hub?: Hub, store?: Devic
   let failure = "";
   for (const port of ports) {
     try {
-      const started = await startHttpServer({ ...options, http: true, port, allowOrigins: [...(options.allowOrigins ?? []), site] }, io, { ask: (q) => askToPair(io, q), ...(hub ? { hub } : {}), ...(store ? { store } : {}) });
+      const started = await startHttpServer({ ...options, http: true, port, allowOrigins: [...(options.allowOrigins ?? []), site] }, io, { ask: (q, withdrawn) => askToPair(io, q, withdrawn), ...(hub ? { hub } : {}), ...(store ? { store } : {}) });
       if (!started.ok) return { ok: false, error: started.error };
       const link = connectLink(site, `http://127.0.0.1:${started.server.port}`, started.server.token);
       io.system.open(link);

@@ -90,7 +90,7 @@ export const schedule: Tool = {
       if (!str(a.when).trim()) return problem('say when: "in 20 minutes", "every 2h", "daily at 09:00", or a cron of five fields.');
       const timing = parseWhen(str(a.when), { now: backend.now(), ...(tz ? { zone: tz } : {}) });
       if (typeof timing === "string") return problem(timing);
-      const made = await backend.create({ name, prompt, timing, mode: mode ?? "plan", ...(tz ? { tz } : {}) });
+      const made = await backend.create({ name, prompt, timing, mode: mode ?? "plan", ...(tz ? { tz } : {}) }, ctx.origins);
       return typeof made === "string" ? problem(sentence(made)) : say(`Created ${jobLine(made)}. ${backend.about}`);
     }
 
@@ -98,11 +98,11 @@ export const schedule: Tool = {
     if (typeof job === "string") return problem(job);
     if (action === "remove") { const done = await backend.remove(job.id); return done === true ? `Removed ${job.id} "${job.name}".` : problem(sentence(done)); }
     if (action === "run" || action === "cancel") {
-      const done = await (action === "run" ? backend.run(job.id) : backend.cancel(job.id));
+      const done = await (action === "run" ? backend.run(job.id, ctx.origins) : backend.cancel(job.id));
       return done === true ? `${action === "run" ? `Started ${job.id} "${job.name}". Its result is in runs.` : `Stopped ${job.id} "${job.name}".`}` : problem(sentence(done));
     }
     if (action === "pause" || action === "resume") {
-      const done = await backend.setEnabled(job.id, action === "resume");
+      const done = await backend.setEnabled(job.id, action === "resume", ctx.origins);
       return typeof done === "string" ? problem(sentence(done)) : say(jobLine(done));
     }
     if (action === "runs") {
@@ -123,7 +123,7 @@ export const schedule: Tool = {
     if (name.length > MOST_NAME) return problem(`The name may be at most ${MOST_NAME} characters.`);
     const change = { ...(name ? { name } : {}), ...(prompt ? { prompt } : {}), ...(timing ? { timing } : {}), ...(tz ? { tz } : {}), ...(mode ? { mode } : {}) };
     if (!Object.keys(change).length) return problem("say what to change: name, prompt, when, tz or mode.");
-    const done = await backend.update(job.id, change);
+    const done = await backend.update(job.id, change, ctx.origins);
     return typeof done === "string" ? problem(sentence(done)) : say(`Changed ${jobLine(done)}`);
   },
 };
