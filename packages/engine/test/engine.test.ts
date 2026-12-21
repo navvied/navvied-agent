@@ -197,11 +197,40 @@ describe("tools through the loop", () => {
     r.cleanup();
   });
 
-  test("a runaway loop stops at the step limit with a clear message", async () => {
-    const r = rig(() => ({ calls: [{ name: "TodoWrite", args: { todos: [] } }] }), { maxSteps: 5 });
+  test("a step limit given by the caller still stops the turn with a clear message", async () => {
+    let n = 0;
+    const r = rig(() => ({ calls: [{ name: "TodoWrite", args: { todos: [{ content: `step ${n++}`, status: "pending" }] } }] }), { maxSteps: 5 });
     const t = await r.turn(prompt("loop"));
     expect(t.some((e) => e.ev === "error" && /Stopped after 5 steps/.test(e.msg))).toBe(true);
     expect(r.provider.requests.length).toBe(5);
+    r.cleanup();
+  });
+
+  test("a long task that keeps making progress is never cut at a fixed number of steps", async () => {
+    let n = 0;
+    const r = rig(() => (n < 150 ? { calls: [{ name: "TodoWrite", args: { todos: [{ content: `step ${n++}`, status: "completed" }] } }] } : { text: "all done" }));
+    const t = await r.turn(prompt("a long job"));
+    expect(t.some((e) => e.ev === "error")).toBe(false);
+    expect(t.at(-1)).toEqual({ ev: "done", stop: "end_turn" });
+    expect(r.provider.requests.length).toBe(151);
+    r.cleanup();
+  });
+
+  test("a model that repeats the same step with the same result is told so, then stopped", async () => {
+    const r = rig(() => ({ calls: [{ name: "TodoWrite", args: { todos: [] } }] }));
+    const t = await r.turn(prompt("loop"));
+    expect(t.some((e) => e.ev === "error" && /same step 5 times with the same result/.test(e.msg))).toBe(true);
+    expect(r.provider.requests.length).toBe(5);
+    expect(JSON.stringify(r.provider.requests.at(-1)!.messages)).toContain("same step 3 times with the same result");
+    r.cleanup();
+  });
+
+  test("two steps taken in turn without progress count as a repeat too", async () => {
+    let n = 0;
+    const r = rig(() => ({ calls: [{ name: "TodoWrite", args: { todos: n++ % 2 ? [] : [{ content: "a", status: "pending" }] } }] }));
+    const t = await r.turn(prompt("loop"));
+    expect(t.some((e) => e.ev === "error" && /same step 5 times/.test(e.msg))).toBe(true);
+    expect(r.provider.requests.length).toBe(9);
     r.cleanup();
   });
 });

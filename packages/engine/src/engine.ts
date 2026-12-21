@@ -64,6 +64,7 @@ import { Outside, withOrigin } from "./taint.ts";
 import { sourceOf, untrusted } from "./tools/untrusted.ts";
 import type { AgentDef } from "./agents.ts";
 import type { Media } from "./media/media.ts";
+import { RepeatWatch, repeatNote, repeatStop, stepKey } from "./repeat-watch.ts";
 import type { ComputerHelper, Message, ModelReply, Part, PeerBook, Provider, Recall, ScheduleBackend, SessionStore, Tool, ToolCall, ToolContext, WebProxy } from "./types.ts";
 
 /** What the engine asks of the connected programs for a person: their prompts, and the text of one. */
@@ -146,7 +147,7 @@ export interface EngineOptions {
   peers?: PeerBook;
   /** Everything this conversation is given comes from outside (an agent that is not the person's): the file tools stay in the folder, and what the agent keeps is marked so from the first step. */
   outside?: true;
-  /** Model calls allowed in one turn before the engine stops (default 60). */
+  /** Model calls allowed in one turn before the engine stops; without it a turn runs until it ends or repeats itself. */
   maxSteps?: number;
   /** Heartbeat interval while working, ms (default 15000; 0 disables). */
   heartbeatMs?: number;
@@ -226,7 +227,6 @@ const WAKE_GAP_MS = 2000;
 /** How often what a running command printed is sent on, and the most of it that is. */
 const LIVE_EVERY_MS = 150;
 const LIVE_MOST = 200_000;
-const HELPER_STEPS = 25;
 const HELPER_PARALLEL = 4;
 const HELPER_SECONDS = 600;
 const NOT_FOR_PROGRAMS = new Set([AGENT_TOOL_NAME]);
@@ -274,7 +274,7 @@ function attempt<T>(fn: () => T): T | undefined {
 
 export class Engine implements AgentEngine, LentTools {
   sessionId: string;
-  readonly #o: Required<Pick<EngineOptions, "provider" | "cwd" | "window" | "emit" | "maxSteps" | "allowPrivateNetwork">> & EngineOptions;
+  readonly #o: Required<Pick<EngineOptions, "provider" | "cwd" | "window" | "emit" | "allowPrivateNetwork">> & EngineOptions;
   readonly #tools: Tool[];
   /** The tools that are on: what is offered, named or handed to a helper. */
   get #on(): Tool[] {
@@ -394,7 +394,7 @@ export class Engine implements AgentEngine, LentTools {
 
   constructor(opts: EngineOptions) {
     this.#paths = { ...nativePaths, home: opts.home ?? homeFrom() };
-    this.#o = { maxSteps: 60, allowPrivateNetwork: false, ...opts };
+    this.#o = { allowPrivateNetwork: false, ...opts };
     this.#computer = this.#askComputer();
     this.#codeOffer = new CodeOffer(opts.codeOffer?.after, opts.codeOffer?.mode === "always");
     this.#provider = retrying(opts.provider, opts.retry);
@@ -1037,7 +1037,9 @@ export class Engine implements AgentEngine, LentTools {
   async #steps(): Promise<void> {
     if (this.#loading.length) await Promise.all(this.#loading.splice(0));
     await this.#o.media?.refresh();
-    for (let step = 0; step < this.#o.maxSteps; step++) {
+    const repeats = new RepeatWatch();
+    const limit = this.#o.maxSteps ?? Infinity;
+    for (let step = 0; step < limit; step++) {
       if (this.#cancelled) return;
       if (shouldCompact(this.#lastContext, this.#window)) await this.#compact();
       if (this.#cancelled) return;
@@ -1137,15 +1139,18 @@ export class Engine implements AgentEngine, LentTools {
           this.#answer(call, output);
         }
       }
+      const repeat = repeats.see(stepKey(reply.calls, reply.calls.map((call) => this.#messages.findLast((m) => m.role === "tool" && m.toolCallId === call.id)?.content)));
+      if (repeat === "stop") { this.#emit({ ev: "error", msg: repeatStop }); return; }
       const note = this.#codeOffer.note();
       const last = this.#messages.at(-1);
+      if (repeat === "warn" && last?.role === "tool") last.content = `${last.content}\n${repeatNote}`;
       if (note && last?.role === "tool" && this.#mode !== "plan" && this.#on.some((t) => t.name === EXECUTE_CODE_TOOL)) last.content = `${last.content}\n${note}`;
       this.#showPictures();
       const steer = this.#cancelled ? undefined : this.#queue.shift();
       this.#origins.atWorkOn(steer?.grants);
-      if (steer) this.#take(steer);
+      if (steer) { repeats.reset(); this.#take(steer); }
     }
-    this.#emit({ ev: "error", msg: `Stopped after ${this.#o.maxSteps} steps. Send a message to continue.` });
+    this.#emit({ ev: "error", msg: `Stopped after ${limit} steps. Send a message to continue.` });
   }
 
   #answered(id: string, answers: string[][], grants: readonly string[]): void {
@@ -1328,7 +1333,7 @@ export class Engine implements AgentEngine, LentTools {
     const timer = setTimeout(() => { late = true; own.abort(); }, (limits.seconds ?? HELPER_SECONDS) * 1000);
     const helper = new Engine({
       home: this.#paths.home!,
-      provider: this.#provider, originBook: this.#origins.book, bornOf: this.#origins.current(), cwd: copy?.dir ?? this.#o.cwd, window: this.#window, small: this.#small, heartbeatMs: 0, maxSteps: limits.steps ?? HELPER_STEPS,
+      provider: this.#provider, originBook: this.#origins.book, bornOf: this.#origins.current(), cwd: copy?.dir ?? this.#o.cwd, window: this.#window, small: this.#small, heartbeatMs: 0, ...(limits.steps ? { maxSteps: limits.steps } : {}),
       allowPrivateNetwork: this.#o.allowPrivateNetwork, noQuestions: true,
       ...(this.#o.noQuestions ? {} : { escalate: (ask: ApprovalAsk) => this.#relayApproval(ask, parent, answeredBy) }),
       tools: allowed,

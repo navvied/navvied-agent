@@ -37,7 +37,7 @@ const OPTIONS = rows([
   ["--effort <level>", "reasoning effort: minimal, low, medium, high, xhigh, max"],
   ["--cwd <dir>", "working directory (default: current)"],
   ["--session <id>", "continue a saved session"],
-  ["--max-steps <n>", "model calls allowed per turn (default 60)"],
+  ["--max-steps <n>", "model calls allowed per turn (default: until the task ends or repeats itself)"],
   ["--config <file>", "configuration file (default: ~/.config/navvied/config.json, on Windows %APPDATA%\\navvied\\config.json)"],
   ["--thinking", "show the model's reasoning text"],
   ["--json", "run: print protocol events as JSON lines"],

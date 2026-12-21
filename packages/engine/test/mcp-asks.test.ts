@@ -251,7 +251,7 @@ describe("elicitation", () => {
   });
 
   test("a server cannot keep asking: the sixth form in a turn is cancelled", async () => {
-    const r = rig((req) => (req.messages.filter((m) => m.role === "tool").length >= 6 ? { text: "end" } : { calls: [{ name: "mcp__fake__elicit", args: { message: "again?" } }] }), { attended: () => true });
+    const r = rig((req) => { const asked = req.messages.filter((m) => m.role === "tool").length; return asked >= 6 ? { text: "end" } : { calls: [{ name: "mcp__fake__elicit", args: { message: `again ${asked}?` } }] }; }, { attended: () => true });
     const mcp = await connectMcp({ fake: server() }, false, undefined, { host: r.engine.mcpHost });
     r.engine.addTools(mcp.tools);
     const timer = setInterval(() => { for (const e of r.of("question")) r.send({ cmd: "answer", id: e.id, answers: [["Continue"]] }); }, 5);

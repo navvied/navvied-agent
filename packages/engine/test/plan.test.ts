@@ -51,7 +51,7 @@ describe("TodoWrite", () => {
   });
 
   test("after some steps without touching an unfinished list, the next result carries a reminder, once", async () => {
-    const calls = [{ name: "TodoWrite", args: list(["a", "in_progress"]) }, ...Array.from({ length: STALE_AFTER_STEPS + 3 }, () => ({ name: "Glob", args: { pattern: "*" } }))];
+    const calls = [{ name: "TodoWrite", args: list(["a", "in_progress"]) }, ...Array.from({ length: STALE_AFTER_STEPS + 3 }, (_, i) => ({ name: "Glob", args: { pattern: `step${i}*` } }))];
     const r = rig(steps(...calls));
     await r.turn(prompt("go"));
     const got = results(r.provider.requests.at(-1)!);
@@ -62,7 +62,7 @@ describe("TodoWrite", () => {
   });
 
   test("a finished list is never reminded about", async () => {
-    const calls = [{ name: "TodoWrite", args: list(["a", "completed"]) }, ...Array.from({ length: STALE_AFTER_STEPS + 2 }, () => ({ name: "Glob", args: { pattern: "*" } }))];
+    const calls = [{ name: "TodoWrite", args: list(["a", "completed"]) }, ...Array.from({ length: STALE_AFTER_STEPS + 2 }, (_, i) => ({ name: "Glob", args: { pattern: `step${i}*` } }))];
     const r = rig(steps(...calls));
     await r.turn(prompt("go"));
     expect(results(r.provider.requests.at(-1)!).join("\n")).not.toContain("Reminder");
@@ -87,7 +87,7 @@ describe("TodoWrite", () => {
     const first = rig(steps({ name: "TodoWrite", args: list(["Open thing", "in_progress"]) }), { store, sessionId: "s1" });
     await first.turn(prompt("go"));
     first.cleanup();
-    const calls = Array.from({ length: STALE_AFTER_STEPS + 1 }, () => ({ name: "Glob", args: { pattern: "*" } }));
+    const calls = Array.from({ length: STALE_AFTER_STEPS + 1 }, (_, i) => ({ name: "Glob", args: { pattern: `step${i}*` } }));
     const again = rig(steps(...calls), { store, sessionId: "s1" });
     await again.turn(prompt("more"));
     expect(results(again.provider.requests.at(-1)!).join("\n")).toContain("[Reminder: your task list");
