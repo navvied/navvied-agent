@@ -38,7 +38,8 @@ export function isOlder(version: string, than: string): boolean {
 }
 
 async function stopOlder(env: Env, record: EngineRecord): Promise<void> {
-  if ((await askToStop(record, { whenIdle: true, waitSeconds: IDLE_WAIT_S })) === "busy") throw new Error(OLDER_ENGINE_BUSY);
+  const said = await askToStop(record, { whenIdle: true, waitSeconds: IDLE_WAIT_S });
+  if (said === "busy" || (said === "lost" && (await engineAnswers(record)))) throw new Error(OLDER_ENGINE_BUSY);
   holdTheEngine(env, CLOSES_WITHIN_MS)?.release();
 }
 

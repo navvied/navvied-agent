@@ -152,6 +152,7 @@ export function startMockModel() {
 
   const server = Bun.serve({
     port: 0,
+    idleTimeout: 0,
     async fetch(req) {
       const body: any = await req.json();
       requests.push({ auth: req.headers.get("authorization"), body });

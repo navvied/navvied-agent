@@ -14,6 +14,7 @@ function project() {
   const folder = tempDir(), state = tempDir();
   dirs.push(folder, state);
   git(folder, "init", "-q", "-b", "main");
+  git(folder, "config", "core.autocrlf", "false");
   git(folder, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "start");
   writeFileSync(join(folder, "a.txt"), "one\n");
   git(folder, "add", "a.txt");

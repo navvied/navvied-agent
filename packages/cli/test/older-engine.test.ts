@@ -33,3 +33,20 @@ describe("an engine of the version before", () => {
     socket.close();
   }, 40_000);
 });
+
+describe("an engine of the version before that does not answer the request to stop", () => {
+  test("is not taken for stopped: no second engine is started beside it", async () => {
+    const state = tempDir();
+    dirs.push(state);
+    const env = { ...process.env, HOME: state, XDG_STATE_HOME: state, XDG_CONFIG_HOME: state };
+    const silent = Bun.serve({
+      port: 0,
+      fetch: (req, server) => (server.upgrade(req) ? undefined : new Response("{}")),
+      websocket: { open: (ws) => { ws.close(); }, message: () => {} },
+    });
+    writeEngineRecord(env, { pid: process.pid, port: silent.port!, token: "t", version: "0.0.1", protocol: 1 });
+    await expect(reachEngine(env)).rejects.toThrow(OLDER_ENGINE_BUSY);
+    expect(readEngineRecord(env)!.port).toBe(silent.port!);
+    silent.stop(true);
+  });
+});

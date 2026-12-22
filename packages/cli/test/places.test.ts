@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { viewEngine } from "../src/engine-view.ts";
 import { configuredHosts, PlaceBook } from "../src/places.ts";
 import { fakeIO, remove, startMockModel, stopEngines, tempDir, until } from "./helpers.ts";
-import { startSshServer } from "./ssh-server.ts";
+import { sshServerHere, startSshServer } from "./ssh-server.ts";
 
 let mock: ReturnType<typeof startMockModel>;
 const dirs: string[] = [];
@@ -25,7 +25,7 @@ async function laptopAndServer(ssh?: (server: Awaited<ReturnType<typeof startSsh
   return { server, state, window, heard, ask, send: (cmd: object): void => window.send(cmd, (e) => { heard.push(e); }) };
 }
 
-describe("working on a server over SSH", () => {
+describe.skipIf(!sshServerHere)("working on a server over SSH", () => {
   test("a new server's fingerprint is asked, navvied there runs the work in the folder asked, and the server's engine stays", async () => {
     const r = await laptopAndServer();
     const listed = await r.ask({ cmd: "place.add", host: "server" });

@@ -4,14 +4,14 @@ import { join } from "node:path";
 import { main } from "../src/main.ts";
 import type { Choice } from "../src/io.ts";
 import { fakeIO, remove, startMockModel, stopEngines, tempDir, until } from "./helpers.ts";
-import { startSshServer } from "./ssh-server.ts";
+import { sshServerHere, startSshServer } from "./ssh-server.ts";
 
 let mock: ReturnType<typeof startMockModel>;
 const dirs: string[] = [];
 beforeAll(() => { mock = startMockModel(); });
 afterAll(async () => { await stopEngines(); mock.stop(); dirs.forEach(remove); });
 
-test("/ssh adds a server, asks whether to trust it, and the next message is worked on there", async () => {
+test.skipIf(!sshServerHere)("/ssh adds a server, asks whether to trust it, and the next message is worked on there", async () => {
   const server = await startSshServer({ NAVVIED_BASE_URL: mock.url, NAVVIED_MODEL: "mock-model", NAVVIED_WINDOW: "100000" });
   const state = tempDir(), work = tempDir();
   dirs.push(server.dir, state, work);

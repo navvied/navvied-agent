@@ -19,6 +19,7 @@ function computer(asGit: boolean) {
   dirs.push(state, work);
   if (asGit) {
     git(work, "init", "-q", "-b", "main");
+    git(work, "config", "core.autocrlf", "false");
     writeFileSync(join(work, "a.txt"), "one\n");
     git(work, "add", "a.txt");
     git(work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "a");

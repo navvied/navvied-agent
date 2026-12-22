@@ -1,6 +1,9 @@
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tempDir } from "./helpers.ts";
+
+const SSHD = "/usr/sbin/sshd";
+export const sshServerHere = existsSync(SSHD);
 
 const MAIN = join(import.meta.dir, "../src/main.ts");
 
@@ -21,7 +24,7 @@ export async function startSshServer(serverEnv: Record<string, string>) {
     "StrictModes no", "UsePAM no", "PasswordAuthentication no", "KbdInteractiveAuthentication no", "AllowTcpForwarding yes",
     `SetEnv ${Object.entries(vars).map(([k, v]) => `${k}=${v}`).join(" ")}`,
   ].join("\n"));
-  const sshd = Bun.spawn(["/usr/sbin/sshd", "-D", "-e", "-f", join(dir, "sshd_config")], { stdout: "ignore", stderr: "pipe" });
+  const sshd = Bun.spawn([SSHD, "-D", "-e", "-f", join(dir, "sshd_config")], { stdout: "ignore", stderr: "pipe" });
   const config = join(dir, "ssh_config");
   writeFileSync(config, ["Host server", "  HostName 127.0.0.1", `  Port ${port}`, `  IdentityFile ${join(dir, "client")}`, `  UserKnownHostsFile ${join(dir, "known_hosts")}`, "  StrictHostKeyChecking ask", "  IdentitiesOnly yes", ""].join("\n"));
   let said = "";

@@ -42,7 +42,7 @@ export class CopyBook {
     const path = join(this.root, conversation);
     const made = await git(top, ["worktree", "add", "-b", branch, path, "HEAD"]);
     if (!made.ok) return { error: `No copy of the project could be made: ${made.out.split("\n").at(-1) ?? ""}` };
-    const copy: Copy = { conversation, folder: real(folder), top, path: join(path, relative(top, real(folder))), branch };
+    const copy: Copy = { conversation, folder, top, path: join(path, relative(top, real(folder))), branch };
     this.#save([...this.list().filter((c) => c.conversation !== conversation), copy]);
     return copy;
   }
