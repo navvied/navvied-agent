@@ -26,7 +26,7 @@ export { backends as searchBackends, type Backend as SearchBackend, type Outcome
 export { parseHtmlResults, parseJsonResults, type SearchHit } from "./tools/web-search.ts";
 export type { ComputerCall, ComputerCode, ComputerConsent, ComputerHelper, ComputerResult, Message, ModelReply, ModelRequest, Part, Provider, Recall, PeerBook, ScheduleBackend, ScheduleInput, ScheduleJob, ScheduleRun, SessionStore, StreamHandlers, Tool, ToolCall, ToolContext, ToolSpec, WebProxy } from "./types.ts";
 export { killTree, launch, processStart, shellFor, usesProcessGroups, type Shell } from "./platform.ts";
-export { dockerBackend, localBackend, removeContainers, sshBackend, type Backend } from "./backend.ts";
+export { dockerBackend, localBackend, removeContainers, type Backend } from "./backend.ts";
 export { DEFAULT_SETTING as DEFAULT_SANDBOX, Sandbox, abilityOf as sandboxAbility, type Ability as SandboxAbility, type Setting as SandboxSetting } from "./sandbox/index.ts";
 export { runConfined as runSandboxHelper, useSandboxHelper } from "./sandbox/index.ts";
 export { secretNames, type EnvPolicy } from "./child-env.ts";

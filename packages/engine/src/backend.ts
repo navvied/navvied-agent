@@ -8,7 +8,7 @@ import { shellFor } from "./platform.ts";
  * so a container or another machine can run what the agent runs without the agent knowing the difference.
  */
 export interface Backend {
-  readonly id: "local" | "docker" | "ssh";
+  readonly id: "local" | "docker";
   /** What to start for `command` while working in `cwd`, a folder of the project at `root` (the working folder, when not given): the program with its arguments, and the folder to start it in on this computer. Throws a sentence a person can read. */
   prepare(command: string, cwd: string, root?: string): { argv: string[]; cwd: string };
 }
@@ -61,10 +61,3 @@ export function dockerBackend(o: { program: string | string[]; image: string }):
   };
 }
 
-/** Commands run on another machine over ssh, in `dir` there when one is given. It must log in without asking for a password. */
-export function sshBackend(o: { host: string; user?: string; dir?: string }): Backend {
-  return {
-    id: "ssh",
-    prepare: (command, cwd) => ({ argv: ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", o.user ? `${o.user}@${o.host}` : o.host, o.dir ? `cd ${quote(o.dir)} && ${command}` : command], cwd }),
-  };
-}

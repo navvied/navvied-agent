@@ -156,7 +156,8 @@ function switcherFor(file: ConfigFile | null, current: string, env: Record<strin
   };
 }
 
-export interface EngineExtras { programTools?: ToolDesk; originBook?: OriginBook; wake?: boolean; attended?: () => boolean; conversations?: Conversations; inbound?: true; computer?: ComputerHelper | (() => ComputerHelper | undefined); shelf?: MediaShelf; schedulesChanged?: () => void; tasks?: TaskDesk; lookOnly?: boolean; bornOf?: readonly string[]; localVision?: LocalVisionOf; earlier?: string }
+export interface EngineExtras {
+  launchedFrom?: Record<string, string>; programTools?: ToolDesk; originBook?: OriginBook; wake?: boolean; attended?: () => boolean; conversations?: Conversations; inbound?: true; computer?: ComputerHelper | (() => ComputerHelper | undefined); shelf?: MediaShelf; schedulesChanged?: () => void; tasks?: TaskDesk; lookOnly?: boolean; bornOf?: readonly string[]; localVision?: LocalVisionOf; earlier?: string }
 
 const INBOUND_OFF = new Set(["Remember", "SkillManage", "Recall"]);
 
@@ -193,8 +194,8 @@ function builtEngine(options: Options, io: IO, say: (e: EngineEvent) => void, ex
   const brain: Brain = { label: cli ? (cli.adapter === "codex" ? "the model of the user's ChatGPT plan" : "the model of the program the user is signed in to") : `"${shown ?? provider?.model ?? model.value.name}"`, ...(cli ? { program: true, ownTools: TOOL_NAMES() } : { tools: TOOL_NAMES(), small: model.value.small }), ...(kind === "chat" ? { chat: true } : {}) };
   const programPersona = (lent: boolean): string => `${soulFor({ ...brain, lent }, loadInstructions(cwd, dirname(path), memoryText(memory), INSTRUCTION_FILE_NAMES))}${extras.earlier ? `\n\n${extras.earlier}` : ""}`;
   const rules = rulesFor(file.value?.permissions, cwd, io.env);
-  const program = cli && { ...common, ...(rules ? { rules } : {}), entry: { id: model.value.name, name: shown ?? model.value.name }, persona: programPersona(false), ...(options.session ? { sessionId: options.session } : {}), guard: guardCommandFor(path, cwd), command: cli.command, args: cli.args, env: cli.env, signIn: signInVariables(cli.command), ...(cli.model ? { model: cli.model } : {}), ...(cli.models?.length ? { models: cli.models.map((m) => ({ id: m.id, name: m.name, ...(m.badge ? { badge: m.badge } : {}), ...(m.blurb ? { blurb: m.blurb } : {}) })) } : {}), ...(model.value.efforts ? { efforts: model.value.efforts } : {}) };
-  const scrub = { drop: secretNames(io.env), keep: [...(file.value?.terminal?.env ?? []), ...(io.env.NAVVIED_TERMINAL_ENV?.split(",").map((n) => n.trim()).filter(Boolean) ?? [])] };
+  const program = cli && { ...common, ...(rules ? { rules } : {}), entry: { id: model.value.name, name: shown ?? model.value.name }, persona: programPersona(false), ...(options.session ? { sessionId: options.session } : {}), guard: guardCommandFor(path, cwd), command: cli.command, args: cli.args, env: cli.env, signIn: signInVariables(cli.command), ...(extras.launchedFrom ? { base: { ...process.env, ...extras.launchedFrom } } : {}), ...(cli.model ? { model: cli.model } : {}), ...(cli.models?.length ? { models: cli.models.map((m) => ({ id: m.id, name: m.name, ...(m.badge ? { badge: m.badge } : {}), ...(m.blurb ? { blurb: m.blurb } : {}) })) } : {}), ...(model.value.efforts ? { efforts: model.value.efforts } : {}) };
+  const scrub = { ...(extras.launchedFrom ? { from: { ...process.env, ...extras.launchedFrom } } : {}), drop: secretNames(io.env), keep: [...(file.value?.terminal?.env ?? []), ...(io.env.NAVVIED_TERMINAL_ENV?.split(",").map((n) => n.trim()).filter(Boolean) ?? [])] };
   const pluginState = new PluginState(pluginStatePath(io.env));
   const skillTrust = new SkillTrust(skillTrustPath(io.env));
   const places = pluginPlaces(path);

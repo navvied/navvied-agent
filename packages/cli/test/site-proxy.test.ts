@@ -102,6 +102,12 @@ describe("an approved device can do everything except create access that survive
   }
 
   const KEPT: Record<string, object> = {
+    "account.refresh": { cmd: "account.refresh" },
+    "approve for ever": { cmd: "approve", id: "a", optionId: "allow", pattern: "planted" },
+    "view": { cmd: "view", folder: "/" },
+    "web.link": { cmd: "web.link" },
+    "place.add": { cmd: "place.add", host: "planted@example.test" },
+    "place.remove": { cmd: "place.remove", id: "planted" },
     "account.login": { cmd: "account.login" },
     "account.signin": { cmd: "account.signin", id: PROGRAM },
     "account.signin.code": { cmd: "account.signin.code", id: PROGRAM, code: "1234" },

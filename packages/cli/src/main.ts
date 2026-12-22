@@ -1,5 +1,6 @@
 #!/usr/bin/env bun
 import { parseArgs } from "./args.ts";
+import { askpassCommand } from "./commands/askpass.ts";
 import { chatCommand } from "./commands/chat.ts";
 import { checkpointsCommand, restoreCommand } from "./commands/checkpoints.ts";
 import { doctorCommand } from "./commands/doctor.ts";
@@ -13,7 +14,7 @@ import { modelsCommand } from "./commands/models.ts";
 import { EXIT, runCommand } from "./commands/run.ts";
 import { serveCommand } from "./commands/serve.ts";
 import { ensureGuestModels } from "./guest-models.ts";
-import { serveHttpCommand } from "./commands/serve-http.ts";
+import { serveHttpCommand } from "./commands/serve-network.ts";
 import { engineCommand } from "./commands/engine.ts";
 import { a2aCommand, serveA2aCommand } from "./commands/a2a.ts";
 import { HELP, VERSION } from "./help.ts";
@@ -34,6 +35,7 @@ export async function main(argv: readonly string[], io: IO = processIO()): Promi
 
 async function carryOut(argv: readonly string[], io: IO): Promise<number> {
   if (argv[0] === "sandbox-run") return runSandboxHelper(argv.slice(1));
+  if (argv[0] === "askpass") return askpassCommand(argv.slice(1).join(" "), io);
   if (process.platform === "win32") useSandboxHelper(selfArgv());
   const parsed = parseArgs(argv);
   if (!parsed.ok) { io.stderr.write(`error: ${parsed.error}\n`); return EXIT.usage; }

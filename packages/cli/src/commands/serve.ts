@@ -1,10 +1,15 @@
 import { EventEncoder, LineSplitter } from "@navvied/protocol";
 import type { Options } from "../args.ts";
 import type { IO } from "../io.ts";
+import { servePipe } from "../serve-pipe.ts";
 import { createHub } from "./hub.ts";
 import { EXIT } from "./run.ts";
 
-export async function serveCommand(options: Options, io: IO): Promise<number> {
+const EXIT_OF = { done: EXIT.ok, lost: EXIT.failed, "no model": EXIT.usage } as const;
+
+export const serveCommand = async (options: Options, io: IO): Promise<number> => (options.sandboxed ? serveAsTheEngine(options, io) : EXIT_OF[await servePipe(options, io)]);
+
+async function serveAsTheEngine(options: Options, io: IO): Promise<number> {
   const hub = createHub(options, io, { watch: false });
   if (!hub.connected()) {
     const message = hub.error();

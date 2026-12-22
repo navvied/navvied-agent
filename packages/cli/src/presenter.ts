@@ -164,7 +164,9 @@ export class Presenter {
       case "notice": this.#settle(); this.#closeWork(); this.#line(`  ${this.#warn("!")} ${e.msg}`); return;
       case "error": case "state.refused": this.#settle(); this.#closeWork(); this.#line(`  ${this.#bad("✗")} ${paint(this.io.color, "bold", plainModelError(e.msg))}`); return;
       case "done": return this.#done(e.stop);
-      default: this.#settle(); this.fallback.handle(e);
+      case "session": case "loaded": return this.#settle();
+      case "plan_proposal": this.#settle(); this.fallback.handle(e); return;
+      default: return;
     }
   }
 

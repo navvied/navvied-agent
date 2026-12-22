@@ -12,12 +12,12 @@ import { disconnectThisComputer, joinFailure } from "../computer.ts";
 import { RELAY_PATH, SESSION_PATH, isSitePath, relayTarget, sessionTarget, siteProxy, tunnel, type Tunnel } from "../site-proxy.ts";
 import { createPairing, type Admission, type Decision } from "../pairing.ts";
 import { createRelayOwner } from "../relay-owner.ts";
+import { connectLink } from "../connect-link.ts";
 import { pairStream } from "../pair-stream.ts";
 import { configPath, loadConfig } from "../config.ts";
 import { discover, listModels, saveModel, useModel } from "../model-setup.ts";
 import { createHub, type Attached, type Hub } from "./hub.ts";
-import { startA2a } from "./a2a.ts";
-import { A2aRelay } from "../a2a-relay.ts";
+import type { A2aRelay } from "../a2a-relay.ts";
 import { RelayHost } from "../relay-host.ts";
 import { whyOf } from "../why.ts";
 import { DEFAULT_SITE } from "./web.ts";
@@ -26,7 +26,6 @@ import { failedRequest, type Report } from "../failed-request.ts";
 import { KEPT_HERE_SAID, NEW_DEVICE_TITLE, bearerOf, createsLastingAccess, newDeviceSaid } from "@navvied/protocol";
 import { NotSaved } from "@navvied/engine";
 import type { IO } from "../io.ts";
-import { EXIT } from "./run.ts";
 import { WEB_ASSETS } from "../web-assets.ts";
 import { MCP_PATH } from "@navvied/stream-engine";
 
@@ -65,6 +64,7 @@ export function parseOrigin(text: string): string | undefined {
 }
 
 const PAGE_COOKIE = "navvied-page";
+const MOST_PROMPT_CHARS = 2_000;
 
 export interface HttpServer {
   connected(): boolean;
@@ -114,7 +114,7 @@ export async function startHttpServer(options: Options, io: IO, deps: HttpDeps =
   });
   const directory = new DeviceDirectory(store);
   hub.serveDevices(directory);
-  const pairing = createPairing({ store, allowed, ask: deps.ask ?? (async () => "no") });
+  const pairing = createPairing({ store, allowed, ask: deps.ask ?? ((question, withdrawn) => hub.askAboutDevice(question, withdrawn)) });
   const relaySite = deps.relaySite ?? options.site ?? io.env.NAVVIED_WEB_URL ?? DEFAULT_SITE;
   let a2aRelay: A2aRelay | undefined;
   const places = { keyFile: computerKeyPath(io.env), accountFile: accountPath(io.env, options.config) };
@@ -162,7 +162,7 @@ export async function startHttpServer(options: Options, io: IO, deps: HttpDeps =
       key = "/index.html";
     }
     const text = WEB_ASSETS[key] as string;
-    const body: string | Uint8Array = text.startsWith("base64:") ? new Uint8Array(Buffer.from(text.slice(7), "base64")) : text;
+    const body: string | Uint8Array<ArrayBuffer> = text.startsWith("base64:") ? new Uint8Array(Buffer.from(text.slice(7), "base64")) : text;
     return reply(body, 200, TYPES[extname(key)] ?? "application/octet-stream", { "cache-control": "no-cache" });
   };
 
@@ -227,7 +227,7 @@ export async function startHttpServer(options: Options, io: IO, deps: HttpDeps =
 
   const siteDeps = { fetch: io.fetch, account: () => readAccount(accountPath(io.env, options.config)), site: io.env.NAVVIED_SERVER ?? DEFAULT_SERVER, inCloud: () => runsInCloud(options, io.env),
     here: () => savedComputerId(places.keyFile) };
-  type Socket = { since: number; instance?: string; isApp: boolean; admission: Admission; unwatch?: () => void; leave?: () => void; window?: Attached; cloud?: { target: string; headers: Record<string, string> }; tunnel?: Tunnel };
+  type Socket = { since: number; instance?: string; open?: string; isApp: boolean; admission: Admission; unwatch?: () => void; leave?: () => void; window?: Attached; cloud?: { target: string; headers: Record<string, string> }; tunnel?: Tunnel };
   const route = async (incoming: Request, srv: Bun.Server<Socket>): Promise<Response | undefined> => {
     let req = incoming;
     const url = new URL(req.url);
@@ -242,8 +242,9 @@ export async function startHttpServer(options: Options, io: IO, deps: HttpDeps =
       if (!originOk(req)) return reply("forbidden\n", 403, "text/plain");
       const since = Number(url.searchParams.get("since"));
       const instance = url.searchParams.get("instance") ?? undefined;
+      const open = url.searchParams.get("open") ?? undefined;
       const chosen = protocolKey(req);
-      return srv.upgrade(req, { data: { since: Number.isFinite(since) && since > 0 ? since : 0, ...(instance ? { instance } : {}), isApp: isApp(url, req), admission: admission(url, req) }, ...(chosen ? { headers: { "sec-websocket-protocol": chosen } } : {}) }) ? undefined : reply("expected a WebSocket\n", 426, "text/plain");
+      return srv.upgrade(req, { data: { since: Number.isFinite(since) && since > 0 ? since : 0, ...(instance ? { instance } : {}), ...(open ? { open } : {}), isApp: isApp(url, req), admission: admission(url, req) }, ...(chosen ? { headers: { "sec-websocket-protocol": chosen } } : {}) }) ? undefined : reply("expected a WebSocket\n", 426, "text/plain");
     }
     if (url.pathname === SESSION_PATH || url.pathname === RELAY_PATH) {
       if (!originOk(req)) return reply("forbidden\n", 403, "text/plain");
@@ -260,6 +261,19 @@ export async function startHttpServer(options: Options, io: IO, deps: HttpDeps =
       const origin = req.headers.get("origin");
       if (!origin || !allowed.has(origin)) return reply("forbidden\n", 403, "text/plain");
       return reply(null, 204, "text/plain", { ...cors(req), "access-control-allow-methods": "GET, POST, DELETE", "access-control-allow-headers": "authorization, content-type", "access-control-max-age": "600", ...(req.headers.get("access-control-request-private-network") === "true" ? { "access-control-allow-private-network": "true" } : {}) });
+    }
+    const throughHere = /^\/model\/([A-Za-z0-9-]{8,64})(\/.*)$/.exec(url.pathname);
+    if (throughHere) {
+      const gate = hub.modelGate(throughHere[1]!);
+      if (!gate || req.headers.get("origin")) return reply("forbidden\n", 403, "text/plain");
+      const upstream = await fetch(`${gate.base}${throughHere[2]}${url.search}`, { method: req.method, headers: { "content-type": req.headers.get("content-type") ?? "application/json", accept: req.headers.get("accept") ?? "*/*", ...gate.headers }, ...(req.method === "GET" || req.method === "HEAD" ? {} : { body: await req.arrayBuffer() }) });
+      return new Response(upstream.body, { status: upstream.status, headers: { "content-type": upstream.headers.get("content-type") ?? "application/json", "cache-control": "no-store" } });
+    }
+    const askedForSsh = /^\/api\/askpass\/([A-Za-z0-9-]{8,64})$/.exec(url.pathname);
+    if (askedForSsh && req.method === "POST") {
+      if (req.headers.get("origin")) return reply("forbidden\n", 403, "text/plain");
+      const answer = await hub.askpass(askedForSsh[1]!, (await req.text()).slice(0, MOST_PROMPT_CHARS));
+      return answer === undefined ? reply("no\n", 403, "text/plain") : reply(answer, 200, "text/plain", { "cache-control": "no-store" });
     }
     if (url.pathname === "/api/pair" && req.method === "POST") {
       if (!hostOk(req)) return reply("forbidden\n", 403, "text/plain");
@@ -324,7 +338,7 @@ export async function startHttpServer(options: Options, io: IO, deps: HttpDeps =
         const send = (data: Parameters<typeof ws.send>[0]): void => { const state = ws.data.admission.state(); if (state === "allowed") ws.send(data); else refuse(state); };
         if (ws.data.cloud) ws.data.tunnel = tunnel(ws.data.cloud, { send, close: (code, reason) => ws.close(code, reason) });
         else {
-          ws.data.window = hub.attach({ send, ...(ws.data.admission.grant ? { grant: ws.data.admission.grant } : {}), ...(ws.data.isApp ? { owner: true as const } : {}) }, ws.data.since, ws.data.instance);
+          ws.data.window = hub.attach({ send, ...(ws.data.admission.grant ? { grant: ws.data.admission.grant } : {}), ...(ws.data.isApp ? { owner: true as const } : {}) }, ws.data.since, ws.data.instance, ws.data.open);
         }
         const grant = ws.data.admission.grant;
         if (!grant) return;
@@ -342,6 +356,13 @@ export async function startHttpServer(options: Options, io: IO, deps: HttpDeps =
     },
   });
   const ownMachine = LOOPBACK_BINDS.get(host);
+  hub.listening(`http://127.0.0.1:${server.port}`);
+  hub.serveWeb((asked) => {
+    const site = parseOrigin(asked ?? options.site ?? io.env.NAVVIED_WEB_URL ?? DEFAULT_SITE);
+    if (!site) return { error: "--site must be a web address such as https://navvied.com" };
+    allowed.add(site);
+    return { site, link: connectLink(site, `http://127.0.0.1:${server.port}`, token) };
+  });
   if (ownMachine) hub.programTools.listening(`http://${ownMachine}:${server.port}`);
 
   const shown = host === "0.0.0.0" || host === "::" ? "127.0.0.1" : host;
@@ -362,30 +383,4 @@ export async function startHttpServer(options: Options, io: IO, deps: HttpDeps =
       },
     },
   };
-}
-
-export async function serveHttpCommand(options: Options, io: IO): Promise<number> {
-  const started = await startHttpServer(options, io);
-  if (!started.ok) { io.stderr.write(`error: ${started.error}\n`); return EXIT.usage; }
-  const { server } = started;
-  const cfg = loadConfig(configPath(io.env, options.config), io.env);
-  const a2a = options.a2a || (cfg.ok && cfg.value?.a2a?.serve) ? startA2a(options, io, cfg.ok ? cfg.value?.a2a?.port ?? 8788 : 8788) : undefined;
-  if (a2a && !a2a.ok) io.stderr.write(`error: agent-to-agent calls did not start: ${a2a.error}\n`);
-  if (a2a?.ok) {
-    io.stderr.write(`Other agents can ask this computer at ${a2a.server.url}/ in ${a2a.config.mode} mode.\n`);
-    const { tokens } = a2a;
-    server.a2a(new A2aRelay({ handle: tokens.handle(), server: a2a.server, hashes: () => tokens.list().map((t) => t.hash) }));
-  }
-  if (options.readyLine) io.stderr.write(`navvied-ready ${JSON.stringify({ port: server.port })}\n`);
-  else {
-    io.stderr.write(`navvied is listening.\n\n  ${server.url}\n\nOpen that address in a browser. The token in it is the key; keep it private.\n`);
-    if (!server.connected()) io.stderr.write("\nNo model is connected yet. Run `navvied init` in another terminal; this server picks it up by itself.\n");
-    if (!LOOPBACK.has(options.host ?? "127.0.0.1")) io.stderr.write("Warning: this server can be reached from your network. Anyone with the token has full control of the agent.\n");
-  }
-  await new Promise<void>((resolveStop) => {
-    const off = io.onInterrupt(() => { off(); resolveStop(); });
-  });
-  if (a2a?.ok) { server.a2a(undefined); await a2a.server.stop(); }
-  await server.stop();
-  return EXIT.ok;
 }

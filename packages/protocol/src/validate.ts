@@ -84,6 +84,10 @@ function files(v: unknown): Result<FileInput[]> {
 
 export const MOST_STOP_WAIT_S = 3600;
 
+const MOST_VARIABLES = 5_000;
+const SAFE_PLACE = /^[A-Za-z0-9_-]{1,80}$/;
+const isEnvironment = (value: unknown): value is Record<string, string> => isObj(value) && Object.keys(value).length <= MOST_VARIABLES && Object.values(value).every((v) => typeof v === "string");
+
 export function validateCommand(raw: unknown): Result<Command> {
   const one = validateOne(raw);
   if (!one.ok || !isObj(raw) || raw.kind === undefined) return one;
@@ -129,7 +133,7 @@ function validateOne(raw: unknown): Result<Command> {
     case "approve":
       if (!isId(raw.id) || !isId(raw.optionId)) return fail("approve needs id and optionId");
       if (raw.input !== undefined && (typeof raw.input !== "string" || raw.input.length > 20_000)) return fail("approve.input must be text of at most 20000 characters");
-      return ok({ cmd: "approve", id: raw.id, optionId: raw.optionId, ...(typeof raw.input === "string" ? { input: raw.input } : {}), ...(raw.unasked === true ? { unasked: true } : {}) });
+      return ok({ cmd: "approve", id: raw.id, optionId: raw.optionId, ...(typeof raw.input === "string" ? { input: raw.input } : {}), ...(raw.unasked === true ? { unasked: true } : {}), ...(typeof raw.pattern === "string" ? { pattern: raw.pattern } : {}) });
     case "answer": {
       if (!isId(raw.id)) return fail("answer needs an id");
       if (!Array.isArray(raw.answers) || raw.answers.length > 4) return fail("answer.answers must be a list of at most 4 lists of text");
@@ -288,7 +292,7 @@ function validateOne(raw: unknown): Result<Command> {
     case "engine.stop":
       if (raw.whenIdle !== undefined && raw.whenIdle !== true) return fail("engine.stop.whenIdle must be true when it is given");
       if (raw.waitSeconds !== undefined && !(Number.isInteger(raw.waitSeconds) && (raw.waitSeconds as number) >= 0 && (raw.waitSeconds as number) <= MOST_STOP_WAIT_S)) return fail(`engine.stop.waitSeconds must be a whole number from 0 to ${MOST_STOP_WAIT_S}`);
-      return ok({ cmd: "engine.stop", ...(raw.whenIdle ? { whenIdle: true as const } : {}), ...(raw.waitSeconds !== undefined ? { waitSeconds: raw.waitSeconds as number } : {}) });
+      return ok({ cmd: "engine.stop", ...(raw.ifAlone === true ? { ifAlone: true } : {}), ...(raw.whenIdle ? { whenIdle: true as const } : {}), ...(raw.waitSeconds !== undefined ? { waitSeconds: raw.waitSeconds as number } : {}) });
     case "devices": return ok({ cmd: "devices" });
     case "devices.remove":
       if (typeof raw.id !== "string" || !/^[A-Za-z0-9_:-]{1,200}$/.test(raw.id)) return fail("devices.remove needs the id of a device");
@@ -297,6 +301,34 @@ function validateOne(raw: unknown): Result<Command> {
       if (typeof raw.id !== "string" || !/^[A-Za-z0-9_:-]{1,200}$/.test(raw.id)) return fail("devices.remove needs the id of a device");
       if (raw.choice !== "once" && raw.choice !== "always" && raw.choice !== "no") return fail("device.answer.choice must be once, always or no");
       return ok({ cmd: "device.answer", id: raw.id, choice: raw.choice });
+    case "view": {
+      for (const name of ["folder", "config", "model", "session"] as const) if (raw[name] !== undefined && (typeof raw[name] !== "string" || !raw[name])) return fail(`view.${name} must be a string`);
+      if (raw.maxSteps !== undefined && !(Number.isInteger(raw.maxSteps) && (raw.maxSteps as number) > 0)) return fail("view.maxSteps must be a positive whole number");
+      if (raw.env !== undefined && !isEnvironment(raw.env)) return fail("view.env must be the names and values of an environment");
+      return ok({ cmd: "view", ...(raw.folder !== undefined ? { folder: raw.folder } : {}), ...(raw.config !== undefined ? { config: raw.config } : {}), ...(raw.model !== undefined ? { model: raw.model } : {}), ...(raw.session !== undefined ? { session: raw.session } : {}), ...(raw.maxSteps !== undefined ? { maxSteps: raw.maxSteps } : {}), ...(raw.mine === true ? { mine: true } : {}), ...(raw.env !== undefined ? { env: raw.env } : {}) } as Command);
+    }
+    case "web.link":
+      if (raw.site !== undefined && (typeof raw.site !== "string" || raw.site.length > 300)) return fail("web.link.site must be a web address");
+      return ok({ cmd: "web.link", ...(typeof raw.site === "string" ? { site: raw.site } : {}) });
+    case "account.refresh": return ok({ cmd: "account.refresh" });
+    case "copy.merge": case "copy.drop": return ok({ cmd: raw.cmd });
+    case "places": return ok({ cmd: "places" });
+    case "place":
+      if (raw.id !== undefined && (typeof raw.id !== "string" || !SAFE_PLACE.test(raw.id))) return fail("place.id must be the id of a server");
+      if (raw.folder !== undefined && (typeof raw.folder !== "string" || !raw.folder || raw.folder.length > 4096)) return fail("place.folder must be a folder of the server");
+      return ok({ cmd: "place", ...(raw.id !== undefined ? { id: raw.id } : {}), ...(raw.folder !== undefined ? { folder: raw.folder } : {}) } as Command);
+    case "place.add":
+      if (typeof raw.host !== "string" || !raw.host.trim() || raw.host.length > 320) return fail("place.add needs the server, as user@address");
+      if (raw.port !== undefined && !(Number.isInteger(raw.port) && (raw.port as number) > 0 && (raw.port as number) < 65536)) return fail("place.add.port must be a number from 1 to 65535");
+      for (const name of ["key", "name"] as const) if (raw[name] !== undefined && (typeof raw[name] !== "string" || (raw[name] as string).length > 1024)) return fail(`place.add.${name} must be text`);
+      return ok({ cmd: "place.add", host: raw.host.trim(), ...(raw.port !== undefined ? { port: raw.port } : {}), ...(raw.key ? { key: raw.key } : {}), ...(raw.name ? { name: raw.name } : {}) } as Command);
+    case "place.remove":
+      if (typeof raw.id !== "string" || !SAFE_PLACE.test(raw.id)) return fail("place.remove needs the id of a server");
+      return ok({ cmd: "place.remove", id: raw.id });
+    case "place.answer":
+      if (typeof raw.id !== "string" || !SAFE_PLACE.test(raw.id)) return fail("place.answer needs the id of the question");
+      if (raw.text !== undefined && (typeof raw.text !== "string" || raw.text.length > 4096)) return fail("place.answer.text must be text");
+      return ok({ cmd: "place.answer", id: raw.id, ...(typeof raw.text === "string" ? { text: raw.text } : {}), ...(raw.no === true ? { no: true } : {}) } as Command);
     case "remote.link":
       if (raw.label !== undefined && (typeof raw.label !== "string" || raw.label.length < 1 || raw.label.length > 80)) return fail("remote.link.label must be 1 to 80 characters");
       return ok({ cmd: "remote.link", ...(typeof raw.label === "string" ? { label: raw.label } : {}) });
@@ -305,7 +337,7 @@ function validateOne(raw: unknown): Result<Command> {
       if (typeof raw.enabled !== "boolean") return fail("tool.toggle.enabled must be true or false");
       return ok({ cmd: "tool.toggle", name: raw.name, enabled: raw.enabled });
     case "terminal.use":
-      if (raw.backend !== "local" && raw.backend !== "docker" && raw.backend !== "ssh") return fail("terminal.use.backend must be local, docker or ssh");
+      if (raw.backend !== "local" && raw.backend !== "docker") return fail("terminal.use.backend must be local or docker");
       return ok({ cmd: "terminal.use", backend: raw.backend });
     case "sandbox.use":
       if ((raw.on !== undefined && typeof raw.on !== "boolean") || (raw.network !== undefined && typeof raw.network !== "boolean")) return fail("sandbox.use.on and sandbox.use.network must be true or false");

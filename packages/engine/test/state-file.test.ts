@@ -90,7 +90,6 @@ const WRITES_SOMETHING_OTHER_THAN_STATE: Record<string, string[]> = {
   "cli/src/computer-use/drive.ts": ["writeFileSync reportAt", "appendFileSync reportAt"],
   "cli/src/download.ts": ["open part", "rename part"],
   "cli/src/media-install.ts": ["renameSync staging"],
-  "cli/src/relay-log.ts": ["renameSync path", "appendFileSync path"],
   "engine/src/attachments.ts": ["writeFileSync path"],
   "stream-engine/src/mcp-config-file.ts": ["writeFileSync path"],
   "engine/src/jobs.ts": ["openSync job.file"],

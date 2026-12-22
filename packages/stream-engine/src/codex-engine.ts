@@ -25,6 +25,7 @@ export interface CodexEngineOptions {
   sessionId?: string;
   env?: Record<string, string>;
   signIn?: readonly string[];
+  base?: NodeJS.ProcessEnv;
   /** The models a person can switch to; `id` is what the program is given after -m. */
   models?: ModelInfo[];
   /** The reasoning effort levels the program accepts. */
@@ -225,7 +226,7 @@ export class CodexEngine implements AgentEngine {
     let child: ChildProcess;
     try {
       const [program, ...args] = launch(argv);
-      child = spawn(program!, args, { cwd: this.#o.cwd, env: ChildEnv.scrubbed(process.env, this.#o.signIn ? { keep: this.#o.signIn } : {}).with(this.#o.env).with(lent ? { [CODEX_BEARER]: lent.token } : {}), detached: usesProcessGroups(), windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
+      child = spawn(program!, args, { cwd: this.#o.cwd, env: ChildEnv.scrubbed(this.#o.base ?? process.env, this.#o.signIn ? { keep: this.#o.signIn } : {}).with(this.#o.env).with(lent ? { [CODEX_BEARER]: lent.token } : {}), detached: usesProcessGroups(), windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
     } catch (e) {
       this.#emit({ ev: "error", msg: `Could not start "${this.#o.command}": ${e instanceof Error ? e.message : String(e)}` });
       this.#finish("error");

@@ -52,7 +52,7 @@ function mcpAsks(value: Record<string, unknown>): Pick<McpEntry, "sampling" | "e
 
 export interface McpEntry { command?: string; args?: string[]; env?: Record<string, string>; cwd?: string; url?: string; headers?: Record<string, string>; oauth?: { clientId?: string; clientSecret?: string; scope?: string }; sampling?: "ask" | "allow" | "off"; elicitation?: "ask" | "off"; maxTokens?: number; maxPerTurn?: number }
 
-export interface TerminalConfig { docker?: { image?: string }; ssh?: { host: string; user?: string; dir?: string }; env?: string[] }
+export interface TerminalConfig { docker?: { image?: string }; env?: string[] }
 export interface ConfigFile { default?: string; a2a?: A2aConfig; terminal?: TerminalConfig; sandbox?: "on" | "off" | { network?: boolean }; folders?: string[]; guestModels?: boolean; steps?: "list" | "fold" | "all"; applyPatch?: "auto" | "on" | "off"; fallback?: string[]; theme?: string; accent?: string; autoUpdate?: boolean; webProxy?: { url: string; token: string }; media?: MediaConfig; models: Record<string, ModelEntry>; providers?: Record<string, SavedProvider>; endpoints?: Record<string, EndpointRecord>; mcp?: Record<string, McpEntry>; hooks?: HookConfig; syncConversations?: boolean; permissions?: RuleSet; skills?: { approval?: "ask" | "auto" }; memory?: { extract?: "off" | "rules" | "model"; embeddings?: EmbeddingSettings } }
 
 export interface ResolvedModel {
@@ -88,13 +88,16 @@ export const enginePath = (env: Env, platform: Platform = process.platform): str
 export const engineLockDir = (env: Env, platform: Platform = process.platform): string => joiner(platform)(stateDir(env, platform), "engine-lock");
 export const engineLogPath = (env: Env, platform: Platform = process.platform): string => joiner(platform)(stateDir(env, platform), "engine.log");
 export const localDir = (env: Env, platform: Platform = process.platform): string => env.NAVVIED_LOCAL_DIR || joiner(platform)(stateDir(env, platform), "local");
-export const relayLogPath = (env: Env, platform: Platform = process.platform): string => joiner(platform)(stateDir(env, platform), "relay.log");
 export const updateStampPath = (env: Env, platform: Platform = process.platform): string => joiner(platform)(stateDir(env, platform), "update-check");
 export const journalDir = (env: Env, platform: Platform = process.platform): string => joiner(platform)(stateDir(env, platform), "journal");
 export const searchIndexPath = (env: Env, platform: Platform = process.platform): string => joiner(platform)(stateDir(env, platform), "search.sqlite");
 export const terminalStatePath = (env: Env, platform: Platform = process.platform): string => joiner(platform)(stateDir(env, platform), "terminal.json");
 export const sandboxStatePath = (env: Env, platform: Platform = process.platform): string => joiner(platform)(stateDir(env, platform), "sandbox.json");
 export const jobsDir = (env: Env, platform: Platform = process.platform): string => joiner(platform)(stateDir(env, platform), "jobs");
+export const copiesPath = (env: Env, platform: Platform = process.platform): string => joiner(platform)(stateDir(env, platform), "copies.json");
+export const copiesDir = (env: Env, platform: Platform = process.platform): string => joiner(platform)(stateDir(env, platform), "copies");
+export const placesPath = (env: Env, platform: Platform = process.platform): string => joiner(platform)(stateDir(env, platform), "places.json");
+export const waitingPath = (env: Env, platform: Platform = process.platform): string => joiner(platform)(stateDir(env, platform), "waiting.json");
 export const draftsPath = (env: Env, platform: Platform = process.platform): string => joiner(platform)(stateDir(env, platform), "drafts.json");
 export const toolUsagePath = (env: Env, platform: Platform = process.platform): string => joiner(platform)(stateDir(env, platform), "tool-usage.json");
 export const schedulesPath = (env: Env, platform: Platform = process.platform): string => joiner(platform)(stateDir(env, platform), "schedules.json");
@@ -265,17 +268,13 @@ function loadConfigFile(path: string): Result<ConfigFile | null> {
     config.steps = raw.steps;
   }
   if (raw.terminal !== undefined) {
-    const t = raw.terminal as { docker?: { image?: unknown }; ssh?: { host?: unknown; user?: unknown; dir?: unknown } } | null;
+    const t = raw.terminal as { docker?: { image?: unknown } } | null;
     if (!t || typeof t !== "object" || Array.isArray(t)) return { ok: false, error: `${path}: "terminal" must be an object` };
     const text = (v: unknown): boolean => typeof v === "string" && v.length > 0 && v.length < 300 && !/[\s;&|`$<>]/.test(v);
     const terminal: TerminalConfig = {};
     if (t.docker !== undefined) {
       if (typeof t.docker !== "object" || t.docker === null || (t.docker.image !== undefined && !text(t.docker.image))) return { ok: false, error: `${path}: "terminal.docker.image" must be an image name such as "debian:stable-slim"` };
       terminal.docker = { ...(t.docker.image ? { image: t.docker.image as string } : {}) };
-    }
-    if (t.ssh !== undefined) {
-      if (typeof t.ssh !== "object" || t.ssh === null || !text(t.ssh.host) || (t.ssh.user !== undefined && !text(t.ssh.user)) || (t.ssh.dir !== undefined && typeof t.ssh.dir !== "string")) return { ok: false, error: `${path}: "terminal.ssh" needs a "host" (and may have "user" and "dir")` };
-      terminal.ssh = { host: t.ssh.host as string, ...(t.ssh.user ? { user: t.ssh.user as string } : {}), ...(t.ssh.dir ? { dir: t.ssh.dir as string } : {}) };
     }
     const env = (t as { env?: unknown }).env;
     if (env !== undefined) {

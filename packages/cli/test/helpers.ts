@@ -4,7 +4,24 @@ import { join } from "node:path";
 import type { Env } from "../src/config.ts";
 import type { System } from "../src/system.ts";
 import type { IO } from "../src/io.ts";
+import { startEngine } from "../src/commands/engine.ts";
+import { readEngineRecord } from "../src/engine-registry.ts";
+import { engineAnswers } from "../src/reach-engine.ts";
 import { removeNow } from "../../protocol/test/support/cleanup.ts";
+
+const engines: (() => Promise<void>)[] = [];
+export const stopEngines = async (): Promise<void> => { await Promise.all(engines.splice(0).map((stop) => stop())); };
+async function engineInThisProgram(io: IO): Promise<{ port: number; token: string }> {
+  const running = readEngineRecord(io.env);
+  if (running && await engineAnswers(running)) return running;
+  const started = await startEngine({ json: false, yes: false, thinking: false }, { ...io, interactive: false });
+  if (!started.ok) throw new Error(started.error);
+  let ending: Promise<void> | undefined;
+  const stop = (): Promise<void> => (ending ??= started.stop());
+  void started.asked.then(stop);
+  engines.push(stop);
+  return readEngineRecord(io.env)!;
+}
 
 /** Text chunks you can push into standard input while a command is running. */
 export class InputQueue implements AsyncIterable<string> {
@@ -84,6 +101,7 @@ export function fakeIO(opts: { interactive?: boolean; color?: boolean; env?: Env
     })(),
     prompt: (text) => { if (opts.interactive) err.push(text); },
     ...(opts.dock ? { dock: opts.dock } : {}),
+    reach() { return engineInThisProgram(this); },
   };
   return { io, input, out: () => out.join(""), err: () => err.join(""), listening: () => handlers.size > 0, interrupt: () => { for (const h of [...handlers]) h(); } };
 }
@@ -150,7 +168,7 @@ export function startMockModel() {
       if (last?.role === "tool") return text(`done: ${String(last.content).replace(/\s+/g, " ").slice(0, 60)}`);
       if (system.includes("PLAN MODE") && /\bplan\b/.test(user)) return call("ExitPlanMode", { plan: "1. First step\n2. Second step" });
       if (write) return existsSync(write[1]!) ? call("Read", { file_path: write[1] }) : call("Write", { file_path: write[1], content: "hello from the agent\n" });
-      if (/\bbash\b/.test(user)) return call("Bash", { command: "echo from-shell" });
+      if (/\bbash\b/.test(user)) return call("Bash", { command: /\bmark\b/.test(user) ? "echo mark=$ONLY_IN_THIS_TERMINAL key=$ONLY_IN_THIS_TERMINAL_API_KEY." : "echo from-shell" });
       const fetchUrl = /\bfetch (\S+)/.exec(user);
       if (fetchUrl) return call("WebFetch", { url: fetchUrl[1] });
       if (/\bheld\b/.test(user)) return text("answer that waits to be let go", 100, 0, true);

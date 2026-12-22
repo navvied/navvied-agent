@@ -39,6 +39,7 @@ export interface IO {
   prompt(text: string, placeholder?: string): void;
   system: System;
   fetch: typeof fetch;
+  reach?(): Promise<{ port: number; token: string }>;
 }
 
 const MIN_ROWS = 8;

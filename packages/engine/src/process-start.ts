@@ -32,7 +32,8 @@ const present = (vars: Record<string, string | undefined>): Record<string, strin
 export class ChildEnv {
   private constructor(readonly vars: Readonly<Record<string, string>>) {}
 
-  static scrubbed(from: NodeJS.ProcessEnv = process.env, policy: EnvPolicy = {}): ChildEnv {
+  static scrubbed(own: NodeJS.ProcessEnv = process.env, policy: EnvPolicy = {}): ChildEnv {
+    const from = policy.from ?? own;
     return new ChildEnv(present(childEnv(from, { ...policy, drop: [...secretNames(from), ...(policy.drop ?? [])] }, secretsNow(from))));
   }
 

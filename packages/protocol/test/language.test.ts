@@ -19,7 +19,9 @@ test("source, tests and documentation contain no Indonesian", () => {
   const hits: string[] = [];
   for (const f of repoFiles(ROOT)) {
     if (OTHER_LANGUAGES_ON_PURPOSE.has(relative(ROOT, f).replaceAll(sep, "/"))) continue;
-    readFileSync(f, "utf8").split("\n").forEach((line, i) => {
+    const bytes = readFileSync(f);
+    if (bytes.includes(0)) continue;
+    bytes.toString("utf8").split("\n").forEach((line, i) => {
       const m = PATTERN.exec(line);
       if (m) hits.push(`${relative(ROOT, f)}:${i + 1}: "${m[2]}"`);
     });

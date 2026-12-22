@@ -153,7 +153,7 @@ describe("a program you type to", () => {
   });
 
   test("a program you type to does not run on a container or another computer", async () => {
-    const out = await bash.run({ command: "python3 -q", interactive: true }, ctx({ backend: { id: "ssh", prepare: (command, cwd) => ({ argv: ["ssh", "x", command], cwd }) } }));
+    const out = await bash.run({ command: "python3 -q", interactive: true }, ctx({ backend: { id: "docker", prepare: (command, cwd) => ({ argv: ["docker", "exec", "x", command], cwd }) } }));
     expect(out).toContain("runs on this computer only");
   });
 });

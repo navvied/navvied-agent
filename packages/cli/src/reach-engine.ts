@@ -1,9 +1,12 @@
 import { ChildEnv, spawn } from "@navvied/engine";
 import { closeSync, mkdirSync, openSync, watch } from "node:fs";
+import { homedir } from "node:os";
 import { dirname } from "node:path";
 import { engineLogPath, enginePath } from "./config.ts";
 import { selfArgv } from "./create.ts";
-import { readEngineRecord, type EngineRecord } from "./engine-registry.ts";
+import { holdTheEngine, readEngineRecord, type EngineRecord } from "./engine-registry.ts";
+import { VERSION } from "./help.ts";
+import { CLOSES_WITHIN_MS, askToStop } from "./stop-engine.ts";
 
 type Env = Record<string, string | undefined>;
 
@@ -11,6 +14,8 @@ export const READY_LINE = "navvied-ready";
 export const ALREADY_RUNNING_EXIT = 75;
 const START_WAIT_MS = 20_000;
 const PROBE_WAIT_MS = 2_000;
+const IDLE_WAIT_S = 10;
+export const OLDER_ENGINE_BUSY = "navvied was updated, but its engine is still working on the version before. Try again when that work is done.";
 
 export interface ReachOptions {
   command?: readonly string[];
@@ -25,14 +30,34 @@ export async function engineAnswers(record: EngineRecord): Promise<boolean> {
   } catch { return false; }
 }
 
+export function isOlder(version: string, than: string): boolean {
+  const parts = (v: string): number[] => v.split(".").map((n) => Number.parseInt(n, 10) || 0);
+  const [a, b] = [parts(version), parts(than)];
+  const at = b.findIndex((n, i) => n !== (a[i] ?? 0));
+  return at >= 0 && (a[at] ?? 0) < b[at]!;
+}
+
+async function stopOlder(env: Env, record: EngineRecord): Promise<void> {
+  if ((await askToStop(record, { whenIdle: true, waitSeconds: IDLE_WAIT_S })) === "busy") throw new Error(OLDER_ENGINE_BUSY);
+  holdTheEngine(env, CLOSES_WITHIN_MS)?.release();
+}
+
 async function runningEngine(env: Env): Promise<EngineRecord | undefined> {
   const record = readEngineRecord(env);
   return record && (await engineAnswers(record)) ? record : undefined;
 }
 
+export const engineRuns = async (env: Env): Promise<boolean> => (await runningEngine(env)) !== undefined;
+
 export async function reachEngine(env: Env, options: ReachOptions = {}): Promise<EngineRecord> {
   const found = await runningEngine(env);
-  if (found) return found;
+  const record = found ?? await startedEngine(env, options);
+  if (!isOlder(record.version, VERSION)) return record;
+  await stopOlder(env, record);
+  return startedEngine(env, options);
+}
+
+async function startedEngine(env: Env, options: ReachOptions): Promise<EngineRecord> {
   const waitMs = options.waitMs ?? START_WAIT_MS;
   const deadline = AbortSignal.timeout(waitMs);
   const registered = registeredAndAnswering(env, deadline);
@@ -69,7 +94,7 @@ const set = (env: Env): Record<string, string> => Object.fromEntries(Object.entr
 function startDetached(env: Env, command: readonly string[]): Promise<never> {
   const [program, ...args] = command;
   const log = openSync(engineLogPath(env), "a", 0o600);
-  const child = spawn(program!, args, { detached: true, stdio: ["ignore", "ignore", log], env: ChildEnv.forNavvied().with(set(env)), windowsHide: true });
+  const child = spawn(program!, args, { cwd: homedir(), detached: true, stdio: ["ignore", "ignore", log], env: ChildEnv.forNavvied().with(set(env)), windowsHide: true });
   closeSync(log);
   child.unref();
   return new Promise<never>((_, reject) => {

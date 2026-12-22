@@ -3,8 +3,8 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, test } from "bun:test";
 import { ACCOUNT_REMOVAL_NOTE, NO_DEVICES, deviceSaid, newDeviceSaid } from "@navvied/protocol";
-import type { DeviceDirectory, KnownDevice } from "../src/device-list.ts";
-import { showDevices } from "../src/devices-ui.ts";
+import type { KnownDevice } from "../src/device-list.ts";
+import { showDevices, type DeviceBook } from "../src/devices-ui.ts";
 import type { Choice } from "../src/io.ts";
 import { fakeIO } from "./helpers.ts";
 
@@ -18,8 +18,8 @@ const DEVICES: KnownDevice[] = [
 function screen(answers: number[], devices = DEVICES) {
   const removed: string[] = [], said: string[] = [], asked: { title: string; labels: string[] }[] = [];
   const io = { ...fakeIO({ env: {} }).io, choose: async (title: string, items: readonly Choice[]) => { asked.push({ title, labels: items.map((i) => i.label) }); return answers.shift(); } };
-  const directory = { list: () => [...devices], remove: (id: string) => { removed.push(id); return true; } } as unknown as DeviceDirectory;
-  return { removed, said, asked, run: () => showDevices(io as never, directory, (t) => said.push(t)) };
+  const book: DeviceBook = { list: async () => [...devices], remove: async (id) => { removed.push(id); return true; } };
+  return { removed, said, asked, run: () => showDevices(io as never, book, (t) => said.push(t)) };
 }
 
 describe("the devices screen of the terminal", () => {

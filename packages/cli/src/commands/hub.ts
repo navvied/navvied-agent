@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { STATE_WORDS, bunSpawn, removeState } from "@navvied/engine";
 import { ACCOUNT_UNREACHED_SAID, EventEncoder, KEPT_HERE_SAID, NEW_DEVICE_TITLE, SHOWN_ONLY_HERE, createsLastingAccess, newDeviceSaid, parseCommand, requestIdOf, withRequestId, type Command, type ComputerNoticeKind, type EngineEvent, type HistoryItem, type PermMode, type ComputerPermissionId, type ComputerState, type ScheduleInfo, type SearchHit, type SessionInfo, type SessionKind, type DeviceChoice } from "@navvied/protocol";
 import { hideInItems, hideSecrets, historyOf, MediaShelf, secretsIn, type ComputerHelper } from "@navvied/engine";
@@ -32,15 +33,23 @@ import { askModels, detectApi, newEndpointId, reportEndpoints, type EndpointReco
 import { API_STYLES, MODEL_HUB, PROVIDERS, authHeaders } from "../presets.ts";
 import { ONLY_ON_A_COMPUTER, baseOf, entryName, headersOf, listModels, mergeSaved, modelEntryOf, reportOf, type ListedRoute } from "../providers.ts";
 import { refreshHosted } from "../hosted-refresh.ts";
-import { accountPath, devicesPath, mcpAuthPath, hostedModelsPath, chatFilesDir, chatSessionsDir, configPath, computerKeyPath, foldersPath, localDir, loadConfig, runsInCloud, saveEndpoint, removeModel, saveModel, saveProvider, pluginStatePath, skillLedgerPath, skillTrustPath, terminalStatePath, sandboxStatePath, toolUsagePath, draftsPath, checkpointsDir, scheduledDir, schedulesPath, sessionsDir } from "../config.ts";
+import { placesPath, stateDir, copiesDir, copiesPath, waitingPath, rememberBashPattern, accountPath, devicesPath, mcpAuthPath, hostedModelsPath, chatFilesDir, chatSessionsDir, configPath, computerKeyPath, foldersPath, localDir, loadConfig, runsInCloud, saveEndpoint, removeModel, saveModel, saveProvider, pluginStatePath, skillLedgerPath, skillTrustPath, terminalStatePath, sandboxStatePath, toolUsagePath, draftsPath, checkpointsDir, scheduledDir, schedulesPath, sessionsDir } from "../config.ts";
 import { SearchIndex } from "../search-index.ts";
 import { DEFAULT_SERVER, readAccount, type Account } from "../account.ts";
+import { DEFAULT_SITE } from "./web.ts";
 import { whyOf } from "../why.ts";
 import { deleteConversation, getConversation, listComputers, listConversations, type AccountComputer } from "../account-client.ts";
 import { talkToComputer } from "../relay-client.ts";
 import { relayUrlFor } from "../computer.ts";
 import { computerWire } from "../computer-use/wire.ts";
 import { SessionMetaFile } from "../session-meta.ts";
+import { roomHere } from "../session-room.ts";
+import { CopyBook, projectOf as gitProjectOf, type Copy } from "../copies.ts";
+import { WaitingLine, type Asked } from "../waiting-line.ts";
+import { AwayWindows, type ForwardModel, type Gate } from "../away.ts";
+import { PlaceBook, configuredHosts } from "../places.ts";
+import { askpassFile } from "../ssh-link.ts";
+import { selfArgv } from "../create.ts";
 import { computerName, connectThisComputer } from "../computer.ts";
 import { computerIdentity, savedComputerId } from "../computer-identity.ts";
 import { Conversations } from "../conversations.ts";
@@ -67,6 +76,8 @@ const NAMES_PLACES = /"path":/;
 
 export interface LinkPort { pair(label?: string): Promise<{ id: string; link: string; expiresInSeconds: number }> }
 
+export type WebPort = (site: string | undefined) => { link: string; site: string } | { error: string };
+
 export interface Client { send(text: string): unknown; questions?: true; leaves?: true; grant?: Grant; owner?: true }
 
 export interface Attached { command(text: string): void; detach(): void }
@@ -89,15 +100,21 @@ export interface HubOptions {
   probe?: () => Probe;
   watch?: boolean;
   linkPort?: LinkPort;
+  room?: number;
+  atOnce?: (model: string) => number;
 }
 
 export interface Hub {
   readonly programTools: ToolDesk;
-  attach(client: Client, since: number, knownInstance?: string): Attached;
+  attach(client: Client, since: number, knownInstance?: string, open?: string): Attached;
   serveDevices(directory: DeviceDirectory): void;
   notify(kind: ComputerNoticeKind, said: string): void;
   askAboutDevice(question: { origin: string; code: string }, over: AbortSignal): Promise<DeviceChoice>;
   serveLink(port: LinkPort): void;
+  serveWeb(port: WebPort): void;
+  listening(address: string): void;
+  askpass(token: string, prompt: string): Promise<string | undefined>;
+  modelGate(token: string): Gate | undefined;
   noticeOver(kind: ComputerNoticeKind): void;
   command(text: string, reply: (text: string) => void): void;
   connected(): boolean;
@@ -110,39 +127,44 @@ export interface Hub {
   stop(): Promise<void>;
 }
 
-interface Slot {
-  lane: Lane;
-  bg: boolean;
-  id: string | undefined;
-  created: Created | undefined;
-  journal: Journal;
-  running: boolean;
-  asking: boolean;
-  turn: EngineEvent[];
-  writing: Map<string, string>;
-}
-const MOST_BACKGROUND = 4;
-
-interface Lane {
+interface Kept {
   kind: SessionKind;
-  slot?: Slot;
-  turn: EngineEvent[];
-  options: Options;
-  journal: Journal;
   storeDir: string;
   meta: SessionMetaFile;
   artifacts: ArtifactBook;
+  conversations: Conversations;
+}
+
+interface Launch { by: Client; env: Record<string, string> }
+
+interface Lane extends Kept {
+  options: Options;
+  launch?: Launch;
+  endsWith?: Client;
+  id?: string;
+  said: Entry[];
+  turn: EngineEvent[];
+  journal: Journal;
   writing: Map<string, string>;
   folderBefore?: Map<string, string>;
-  conversations: Conversations;
   created?: Created;
   error: string;
   running: boolean;
+  starting: boolean;
+  asking: boolean;
   engineModels?: Set<string>;
   engineCaps?: Extract<EngineEvent, { ev: "caps" }>;
   switchTo?: string;
   carry?: HistoryItem[];
 }
+
+interface Said { line: string; hereOnly: boolean }
+interface Entry extends Said { seq: number; kind: SessionKind; starts: boolean; caps: boolean }
+
+const NO_SERVERS_IN_THE_CLOUD = "A server is reached from your own computer, not from Navvied Cloud.";
+const STARTS_WORK: ReadonlySet<Command["cmd"]> = new Set<Command["cmd"]>(["prompt", "approve", "answer", "compact"]);
+const OF_ONE_CONVERSATION: ReadonlySet<EngineEvent["ev"]> = new Set<EngineEvent["ev"]>(["error", "notice", "done", "loaded", "forked", "caps"]);
+const keep = <T>(list: T[], item: T, most: number): void => { list.push(item); if (list.length > most) list.splice(0, list.length - most); };
 
 const versionOf = (path: string): string => {
   try {
@@ -161,8 +183,7 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
   const encoder = new EventEncoder();
   const instance = randomUUID();
   const shelf = new MediaShelf();
-  interface Said { line: string; hereOnly: boolean }
-  const history: (Said & { seq: number; kind: SessionKind; starts: boolean; caps: boolean })[] = [];
+  const shared: Entry[] = [];
   const clients = new Set<Client>();
   const answering = new Set<Client>();
   const typed = new Set<string>();
@@ -171,7 +192,16 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
     for (const t of texts) for (const v of secretsIn(t)) { typed.add(v); if (typed.size > MOST_TYPED_SECRETS) typed.delete(typed.values().next().value!); }
   };
   const isAtThisComputer = (c: Client): boolean => c.owner === true && !c.leaves;
-  const tell = (c: Client, said: Said): void => { if (!said.hereOnly || isAtThisComputer(c)) c.send(lineFor(c, said.line)); };
+  const views = new Set<Client>();
+  const asked = new AsyncLocalStorage<{ by: Client; req: string }>();
+  const sendTo = (c: Client, line: string): unknown => {
+    const request = asked.getStore();
+    return c.send(request?.by === c ? withRequestId(line, request.req) : line);
+  };
+  const tell = (c: Client, said: Said): void => {
+    if (said.hereOnly && !isAtThisComputer(c)) return;
+    sendTo(c, lineFor(c, said.line));
+  };
   const broadcast = (said: Said): void => { for (const c of clients) tell(c, said); };
   const noted = (what: string, error: unknown): void => { io.stderr.write(`navvied: ${what}: ${whyOf(error)}\n`); };
   const attempt = (what: string, work: () => void): void => { try { work(); } catch (error) { noted(what, error); } };
@@ -191,6 +221,27 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
   const primary: SessionKind = options.kind ?? "agent";
   let devices: DeviceDirectory | undefined;
   let forgetDevices: (() => void) | undefined;
+  let webPort: WebPort | undefined;
+  let ownAddress = "";
+  const placeBook = new PlaceBook(placesPath(io.env));
+  const away = new AwayWindows({
+    places: placeBook, env: io.env, version: VERSION, self: selfArgv(), site: options.site ?? io.env.NAVVIED_WEB_URL ?? DEFAULT_SITE,
+    askpass: () => ({ file: askpassFile(stateDir(io.env), selfArgv()), url: (token) => `${ownAddress}/api/askpass/${token}` }),
+    stamp: (event) => JSON.stringify(encoder.stamp(event as EngineEvent)),
+    model: (window) => forwardable(laneOf(window as Client, primary)),
+    gate: (token, gate) => { if (gate) gates.set(token, gate); else gates.delete(token); },
+    localPort: () => Number(new URL(ownAddress).port),
+  });
+  const gates = new Map<string, Gate>();
+  const forwardable = (lane: Lane): ForwardModel | "program" | undefined => {
+    const path = configPath(io.env, lane.options.config), file = loadConfig(path, io.env);
+    const made = file.ok ? resolved(lane.options.model, file.value, envOf(lane), path) : undefined;
+    if (!made?.ok) return undefined;
+    const { provider, api, window, cli, signIn, adc } = made.value;
+    if (cli || signIn || adc || !provider) return "program";
+    return { base: provider.baseUrl.replace(/\/+$/, ""), headers: { ...authHeaders(api, provider.apiKey), ...(provider.headers ?? {}) }, model: provider.model, api: api ?? "chat", window };
+  };
+  const placesOf = (added?: string): EngineEvent => ({ ev: "places", items: [...placeBook.list()], configured: configuredHosts(io.env.HOME ?? io.env.USERPROFILE), ...(added ? { added } : {}) });
   const signedIn = (): Account | undefined => readAccount(accountPath(io.env, options.config));
   let remote: SessionInfo[] = [];
   const loadRemote = async (account: Account): Promise<boolean> => {
@@ -213,24 +264,169 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
   const localVision = servers ? (config: Parameters<ModelServers["vision"]>[0]) => servers.vision(config) : undefined;
 
   let runningLocal = (): string | undefined => undefined;
-  const lanes = new Map<SessionKind, Lane>();
-  const projectName = (): string | undefined => { try { return basename(lanes.get("agent")?.created?.cwd ?? resolve(options.cwd ?? process.cwd())) || undefined; } catch { return undefined; } };
-  const laneFor = (kind: SessionKind): Lane => {
-    const had = lanes.get(kind);
-    if (had) return had;
-    const own: Options = kind === primary ? options : (() => { const { session: _session, cwd: _cwd, ...rest } = options; return { ...rest, kind, ...(kind === "agent" && options.cwd ? { cwd: options.cwd } : {}) }; })();
-    const lane: Lane = {
-      kind, options: own, error: "", running: false, turn: [],
-      storeDir: kind === "chat" ? chatSessionsDir(io.env) : sessionsDir(io.env),
-      conversations: new Conversations(kind, io.env, projectName, options.config),
-      artifacts: new ArtifactBook(join(dirname(kind === "chat" ? chatSessionsDir(io.env) : sessionsDir(io.env)), "artifacts.json")),
-      writing: new Map(),
-      meta: new SessionMetaFile(join(dirname(kind === "chat" ? chatSessionsDir(io.env) : sessionsDir(io.env)), "sessions-meta.json")),
-      journal: undefined as never,
-    };
-    lane.journal = lane.conversations.journal();
-    lanes.set(kind, lane);
+  const lanes = new Set<Lane>();
+  const front = new Map<SessionKind, Lane>();
+  const looking = new Map<Client, Map<SessionKind, Lane>>();
+  const room = hubOptions.room ?? roomHere();
+  const keptOf = (kind: SessionKind): Kept => {
+    const had = front.get(kind);
+    if (had) return { kind, storeDir: had.storeDir, meta: had.meta, artifacts: had.artifacts, conversations: had.conversations };
+    const storeDir = kind === "chat" ? chatSessionsDir(io.env) : sessionsDir(io.env);
+    return { kind, storeDir, conversations: new Conversations(kind, io.env, undefined, options.config), artifacts: new ArtifactBook(join(dirname(storeDir), "artifacts.json")), meta: new SessionMetaFile(join(dirname(storeDir), "sessions-meta.json")) };
+  };
+  const projectOf = (lane: Lane): string | undefined => {
+    const id = idOf(lane), copy = id === undefined ? undefined : copies.of(id);
+    try { return basename(copy?.folder ?? lane.created?.cwd ?? resolve(lane.options.cwd ?? process.cwd())) || undefined; } catch { return undefined; }
+  };
+  const startLane = (kind: SessionKind, own: Options): Lane => {
+    const lane: Lane = { ...keptOf(kind), options: own, error: "", running: false, starting: false, asking: false, turn: [], said: [], writing: new Map(), journal: undefined as never };
+    lane.journal = lane.conversations.journal(() => projectOf(lane));
+    lanes.add(lane);
     return lane;
+  };
+  const envOf = (lane: Lane): IO["env"] => (lane.launch ? { ...io.env, ...lane.launch.env } : io.env);
+  const optionsFor = (kind: SessionKind): Options => {
+    if (kind === primary) return options;
+    const { session: _session, cwd: _cwd, ...rest } = options;
+    return { ...rest, kind, ...(kind === "agent" && options.cwd ? { cwd: options.cwd } : {}) };
+  };
+  const laneFor = (kind: SessionKind): Lane => {
+    const had = front.get(kind);
+    if (had) return had;
+    const lane = startLane(kind, optionsFor(kind));
+    front.set(kind, lane);
+    return lane;
+  };
+  const laneOf = (c: Client | undefined, kind: SessionKind): Lane => (c && looking.get(c)?.get(kind)) ?? laneFor(kind);
+  const windowsOn = (lane: Lane): Client[] => [...clients].filter((c) => laneOf(c, lane.kind) === lane);
+  const idOf = (lane: Lane): string | undefined => lane.created?.engine.sessionId ?? lane.id;
+  const lanesWith = (kind: SessionKind, id: string): Lane[] => [...lanes].filter((l) => l.kind === kind && idOf(l) === id);
+  const line = new WaitingLine(waitingPath(io.env));
+  const isWaiting = (lane: Lane): boolean => { const id = idOf(lane); return id !== undefined && line.of(id).length > 0; };
+  const atOnce = hubOptions.atOnce ?? ((model: string): number => { const file = loadConfig(configPath(io.env, options.config), io.env); return file.ok && file.value?.models[model]?.local ? 1 : Infinity; });
+  const copies = new CopyBook(copiesPath(io.env), copiesDir(io.env));
+  const projectPlace = (lane: Lane): string => { const cwd = lane.created?.cwd ?? resolve(lane.options.cwd ?? process.cwd()); return gitProjectOf(cwd) ?? cwd; };
+  const sharesItsFolder = (lane: Lane, busy: readonly Lane[]): boolean => lane.kind === "agent" && busy.some((l) => l !== lane && l.kind === "agent" && projectPlace(l) === projectPlace(lane));
+  const mayStart = (lane: Lane): boolean => {
+    const busy = [...lanes].filter((l) => l.running || l.starting), model = lane.created!.entry;
+    const folderFree = !sharesItsFolder(lane, busy) || gitProjectOf(lane.created!.cwd) !== undefined;
+    return folderFree && busy.length < room && busy.filter((l) => l.created?.entry === model).length < atOnce(model);
+  };
+  const workIn = (lane: Lane, folder: string): void => {
+    lane.options.session = idOf(lane);
+    lane.options.cwd = folder;
+    restartLane(lane);
+  };
+  const intoACopy = async (lane: Lane): Promise<boolean> => {
+    const id = idOf(lane)!, busy = [...lanes].filter((l) => l.running || l.starting);
+    if (copies.of(id) || !sharesItsFolder(lane, busy)) return true;
+    const made = await copies.make(id, lane.created!.cwd);
+    if ("error" in made) return false;
+    workIn(lane, made.path);
+    sayIn(lane, { ev: "copy", state: "made", folder: made.path, branch: made.branch });
+    return true;
+  };
+  const fromTheCopy = async (lane: Lane, cmd: "copy.merge" | "copy.drop"): Promise<void> => {
+    const id = idOf(lane), copy: Copy | undefined = id === undefined ? undefined : copies.of(id);
+    if (!copy) { say(lane, { ev: "error", msg: "This conversation does not work in a copy of the project." }); return; }
+    if (lane.running || lane.starting) { say(lane, { ev: "error", msg: "Wait for the current reply to finish first." }); return; }
+    if (cmd === "copy.drop") { await copies.drop(copy); workIn(lane, copy.folder); sayIn(lane, { ev: "copy", state: "dropped", folder: copy.folder, branch: copy.branch }); return; }
+    const merged = await copies.merge(copy, titleOf(lane.journal.items(copy.conversation) ?? []));
+    if (merged.state === "merged") workIn(lane, copy.folder);
+    sayIn(lane, { ev: "copy", ...merged, folder: merged.state === "merged" ? copy.folder : copy.path, branch: copy.branch });
+  };
+  const start = (lane: Lane, work: readonly Asked[]): void => {
+    lane.starting = true;
+    void asked.exit(async () => {
+      if (!(await intoACopy(lane).catch((error: unknown) => { logFailure(error); return false; }))) { lane.starting = false; for (const one of work) waitInLine(lane, one); return; }
+      for (const { prompt, origin } of work) lane.created!.engine.handle(prompt, origin);
+    });
+  };
+  const waitInLine = (lane: Lane, { prompt, origin }: Asked): void => {
+    const place = line.add({ kind: lane.kind, conversation: idOf(lane)!, folder: lane.created!.cwd, ...(lane.options.model ? { model: lane.options.model } : {}), prompt, ...(origin ? { origin } : {}) });
+    sayIn(lane, { ev: "queued", qid: prompt.qid, text: prompt.text, place, ...(prompt.images?.length ? { images: prompt.images.length } : {}) });
+    tellSessions(lane);
+    tellBackground();
+  };
+  let closing = false;
+  const startWaiting = (): void => {
+    if (closing) return;
+    for (const id of new Set(line.list().map((w) => w.conversation))) {
+      const lane = [...lanes].find((l) => idOf(l) === id);
+      if (lane?.created && !lane.running && !lane.starting && mayStart(lane)) {
+        const work = line.take(id).filter((w) => !w.origin || originBook.allows([w.origin]));
+        if (work.length) start(lane, work); else letGo(lane);
+      }
+    }
+  };
+  const leaveTheLine = (lane: Lane): boolean => {
+    const id = idOf(lane), left = id === undefined ? [] : line.take(id);
+    if (!left.length) return false;
+    sayIn(lane, { ev: "dropped", qids: left.map((w) => w.prompt.qid) });
+    sayIn(lane, { ev: "done", stop: "cancelled" });
+    return true;
+  };
+  const goOnWithTheLine = (): void => {
+    for (const { conversation, kind, folder, model } of line.list()) {
+      if (lanesWith(kind, conversation).length) continue;
+      const lane = startLane(kind, { ...optionsFor(kind), session: conversation, ...(kind === "agent" ? { cwd: folder } : {}), ...(model ? { model } : {}) });
+      lane.id = conversation;
+      connect(lane);
+    }
+    startWaiting();
+  };
+  const isAnswering = (kind: SessionKind, id: string): boolean => lanesWith(kind, id).some((l) => l.running);
+  const letGo = (lane: Lane): void => {
+    if (lane.running || lane.starting || isWaiting(lane) || front.get(lane.kind) === lane || windowsOn(lane).length || !lanes.delete(lane)) return;
+    const engine = lane.created?.engine;
+    stopOnceIdle();
+    if (engine) setTimeout(() => { void engine.idle().then(() => engine.close()); }, 0);
+  };
+  const turnTo = (windows: readonly Client[], lane: Lane): void => {
+    const before = laneFor(lane.kind);
+    for (const c of clients) { const seen = looking.get(c)!; if (!seen.has(lane.kind)) seen.set(lane.kind, before); }
+    const left = new Set([before, ...windows.map((c) => laneOf(c, lane.kind))]);
+    front.set(lane.kind, lane);
+    for (const c of windows) looking.get(c)!.set(lane.kind, lane);
+    for (const l of left) letGo(l);
+    tellBackground();
+    if (lane.created) tellViewing(lane, windows);
+  };
+  const viewingOf = (lane: Lane): string => {
+    const now = lane.created;
+    return JSON.stringify({ ev: "viewing", folder: now?.cwd ?? resolve(lane.options.cwd ?? process.cwd()), model: now ? { entry: now.entry, name: now.modelName, where: now.where } : null, rules: now?.notes ?? [], ...(now?.heldSkills?.() ? { held: now.heldSkills() } : {}), ...(now || !lane.error ? {} : { error: lane.error }) });
+  };
+  const tellViewing = (lane: Lane, windows: readonly Client[] = windowsOn(lane)): void => { for (const c of windows) if (views.has(c)) c.send(viewingOf(lane)); };
+  const openView = (cmd: Extract<Command, { cmd: "view" }>, by: Client): Lane => {
+    views.add(by);
+    const kind = cmd.kind ?? primary;
+    const going = cmd.session === undefined ? undefined : lanesWith(kind, cmd.session).find((l) => l.running);
+    if (going) { turnTo([by], going); showTo([by], going); return going; }
+    const { session: _session, cwd: _cwd, model: _model, maxSteps: _maxSteps, ...rest } = optionsFor(kind);
+    const lane = startLane(kind, { ...rest, ...(cmd.folder && kind === "agent" ? { cwd: cmd.folder } : {}), ...(cmd.config ? { config: cmd.config } : {}), ...(cmd.model ? { model: cmd.model } : {}), ...(cmd.session ? { session: cmd.session } : {}), ...(cmd.maxSteps ? { maxSteps: cmd.maxSteps } : {}) });
+    if (cmd.env) lane.launch = { by, env: cmd.env };
+    if (cmd.mine) lane.endsWith = by;
+    turnTo([by], lane);
+    connect(lane);
+    tellRefusals(by);
+    return lane;
+  };
+  const laneToOpenIn = (lane: Lane, windows: readonly Client[]): Lane => {
+    if (!lane.running && !lane.starting && !isWaiting(lane) && windowsOn(lane).every((c) => windows.includes(c))) return lane;
+    const { session: _session, ...own } = lane.options;
+    const copy = idOf(lane) === undefined ? undefined : copies.of(idOf(lane)!);
+    const opened = startLane(lane.kind, copy ? { ...own, cwd: copy.folder } : own);
+    if (lane.launch && windows.includes(lane.launch.by)) opened.launch = lane.launch;
+    turnTo(windows, opened);
+    return opened;
+  };
+  const showTo = (windows: readonly Client[], lane: Lane): void => {
+    const id = idOf(lane)!;
+    const before = lane.said.findLast((e) => e.caps);
+    const waiting = line.of(id).map(({ prompt }): EngineEvent => ({ ev: "queued", qid: prompt.qid, text: prompt.text }));
+    const copy = copies.of(id);
+    const lines = [{ ev: "loaded" as const, id, items: lane.journal.items(id) ?? [] }, ...(copy ? [{ ev: "copy" as const, state: "made" as const, folder: copy.path, branch: copy.branch }] : []), ...lane.turn, ...waiting].map((e) => entryOf(lane, e));
+    for (const c of windows) for (const e of before ? [before, ...lines] : lines) tell(c, e);
   };
   const searchIndexOf = (lane: Lane): SearchIndex | undefined => lane.conversations.index;
   const meaningOf = (lane: Lane) => lane.conversations.meaning;
@@ -260,7 +456,7 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
     const path = configPath(io.env, lane.options.config);
     const file = loadConfig(path, io.env);
     if (!file.ok) return [];
-    const now = resolved(lane.options.model, file.value, io.env, path);
+    const now = resolved(lane.options.model, file.value, envOf(lane), path);
     const programNow = now.ok && !!now.value.cli;
     const added = programNow ? [] : Object.entries(file.value?.models ?? {}).filter(([id, e]) => !e.command && !lane.engineModels?.has(id) && (!e.local || id === runningLocal())).map(([id, e]) => ({ ...modelInfoOf(id, e), handover: true as const }));
     return [...added, ...otherKind(file.value, programNow, lane.kind === "chat")];
@@ -271,104 +467,79 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
     const have = file.value.models;
     return new Set([...(lane.engineModels ?? [])].filter((id) => !(id in have) || (have[id]!.local !== undefined && id !== runningLocal())));
   };
-  const pushModels = (): void => { for (const lane of lanes.values()) if (lane.engineCaps) say(lane, lane.engineCaps); };
-  const say = (lane: Lane, event: EngineEvent): void => {
-    const e: EngineEvent = event.ev === "loaded" && event.items ? { ...event, items: withQids(event.items, lane.journal.items(event.id)) } : event;
+  const pushModels = (): void => { for (const lane of lanes) if (lane.engineCaps) say(lane, lane.engineCaps); };
+  const entryOf = (lane: Lane, e: EngineEvent): Entry => {
+    const stamped = encoder.stamp(lane.kind === "agent" || e.ev === "computer.notice" ? e : { ...e, kind: lane.kind });
+    return { seq: stamped.seq, line: JSON.stringify(stamped), hereOnly: SHOWN_ONLY_HERE.has(e.ev), kind: lane.kind, starts: e.ev === "session" || e.ev === "loaded", caps: e.ev === "caps" };
+  };
+  const say = (lane: Lane, e: EngineEvent): void => {
+    if (OF_ONE_CONVERSATION.has(e.ev)) { sayIn(lane, e); return; }
+    noteTyped(e);
+    const entry = entryOf(lane, e);
+    keep(shared, entry, HISTORY);
+    broadcast(entry);
+  };
+  const withAbilities = (lane: Lane, e: Extract<EngineEvent, { ev: "caps" }>): EngineEvent => {
+    lane.engineModels = new Set((e.models ?? []).map((m) => m.id));
+    lane.engineCaps = e;
+    const folders = lane.kind === "agent" ? foldersOffered(lane) : undefined;
+    const more = otherKinds(lane), gone = removedModels(lane);
+    return { ...e, ...(more.length || gone.size ? { models: [...(e.models ?? []).filter((m) => m.current || !gone.has(m.id)), ...more] } : {}), manage: true, rowActions: true, schedule: true, plugins: true, memory: true, memoryNotes: true, media: true, a2a: true, mcpBrowse: true, pluginInstall: true, skillReview: true, toolList: true, ...(devices ? { devices: true as const } : {}), drafts: true, artifacts: true, ...(runsInCloud(options, io.env) ? {} : { places: true as const }), scheduleNote: "Tasks run only while navvied is running.", ...(folders ? { folders } : {}) };
+  };
+  const follow = (lane: Lane, e: EngineEvent): void => {
+    if (e.ev === "session" || e.ev === "loaded") lane.id = e.id;
     if (e.ev === "session" && lane.carry) { lane.journal.write(e.id, lane.carry); lane.carry = undefined; }
     lane.journal.record(e);
-    if (e.ev === "taken") { lane.running = true; lane.turn = []; } else if (e.ev === "done") { lane.running = false; void lane.created?.engine.idle().then(stopOnceIdle); }
-    if (lane.running) { lane.turn.push(e); if (lane.turn.length > 3000) lane.turn.splice(0, lane.turn.length - 3000); }
-    if (lane.slot) { if (e.ev === "approval" || e.ev === "question") lane.slot.asking = true; else if (e.ev === "tool" || e.ev === "done") lane.slot.asking = false; }
+    if (e.ev === "taken" && lane.kind === "agent" && lane.created) folderBook.used(lane.created.cwd);
+    if (e.ev === "taken") { lane.running = true; lane.starting = false; lane.turn = []; } else if (e.ev === "done") { lane.running = false; lane.starting = false; }
+    if (lane.running) keep(lane.turn, e, MOST_TURN_EVENTS);
+    if (e.ev === "approval" || e.ev === "question") lane.asking = true; else if (e.ev === "tool" || e.ev === "done") lane.asking = false;
     if (e.ev === "tool" && e.status === "running") toolUsage.add(e.name);
-    const folders = e.ev === "caps" && lane.kind === "agent" ? foldersOffered(lane) : undefined;
-    if (e.ev === "caps") { lane.engineModels = new Set((e.models ?? []).map((m) => m.id)); lane.engineCaps = e; }
-    const more = e.ev === "caps" ? otherKinds(lane) : [];
-    const gone = e.ev === "caps" ? removedModels(lane) : new Set<string>();
-    const said: EngineEvent = e.ev === "caps" ? { ...e, ...(more.length || gone.size ? { models: [...(e.models ?? []).filter((m) => m.current || !gone.has(m.id)), ...more] } : {}), manage: true, rowActions: true, schedule: true, plugins: true, memory: true, memoryNotes: true, media: true, a2a: true, mcpBrowse: true, pluginInstall: true, skillReview: true, toolList: true, ...(devices ? { devices: true as const } : {}), drafts: true, artifacts: true, scheduleNote: "Tasks run only while navvied is running.", ...(folders ? { folders } : {}) } : e;
     noteFiles(lane, e);
-    if (e.ev === "done" && lane.created) tellSessions(lane);
-    if (e.ev === "done" && lane.switchTo) { const id = lane.switchTo; lane.switchTo = undefined; queueMicrotask(() => { if (lane.running) lane.switchTo = id; else switchModel(lane, id)?.catch(logFailure); }); }
-    if (e.ev === "done" && clients.size === 0) { const id = lane.created?.engine.sessionId; if (id) lane.meta.mark((m) => { if (!m.unread.includes(id)) m.unread.push(id); }); }
+  };
+  const ended = (lane: Lane): void => {
+    void lane.created?.engine.idle().then(() => {
+      stopOnceIdle();
+      if (!lane.running) for (const c of windowsOn(lane)) if (views.has(c)) c.send(JSON.stringify({ ev: "idle" }));
+    });
+    const id = idOf(lane);
+    if (id && !windowsOn(lane).length) lane.meta.mark((m) => { if (!m.unread.includes(id)) m.unread.push(id); });
+    if (lane.created) tellSessions(lane);
+    if (!lane.switchTo) return;
+    const model = lane.switchTo;
+    lane.switchTo = undefined;
+    queueMicrotask(() => { if (lane.running) lane.switchTo = model; else switchModel(lane, model)?.catch(logFailure); });
+  };
+  const sayIn = (lane: Lane, event: EngineEvent): void => {
+    const e: EngineEvent = event.ev === "loaded" && event.items ? { ...event, items: withQids(event.items, lane.journal.items(event.id)) } : event;
+    const wasRunning = lane.running;
+    follow(lane, e);
+    if (e.ev === "done") ended(lane);
+    const said = e.ev === "caps" ? withAbilities(lane, e) : e;
     noteTyped(said);
-    const stamped = encoder.stamp(lane.kind === "agent" ? said : { ...said, kind: lane.kind });
-    const line = JSON.stringify(stamped);
-    const entry = { seq: stamped.seq, line, hereOnly: SHOWN_ONLY_HERE.has(e.ev), kind: lane.kind, starts: e.ev === "session" || e.ev === "loaded", caps: e.ev === "caps" };
-    history.push(entry);
-    if (history.length > HISTORY) history.splice(0, history.length - HISTORY);
-    broadcast(entry);
+    const entry = entryOf(lane, said);
+    keep(lane.said, entry, HISTORY);
+    const on = new Set(windowsOn(lane));
+    const aside: Said | undefined = (wasRunning || lane.running) && on.size < clients.size ? { line: JSON.stringify({ ...JSON.parse(entry.line), bg: idOf(lane) ?? "" }), hereOnly: entry.hereOnly } : undefined;
+    for (const c of clients) if (on.has(c)) tell(c, entry); else if (aside) tell(c, aside);
     if (e.ev === "taken" && lane.created) tellSessions(lane);
-  };
-
-  const sayAside = (slot: Slot, e: EngineEvent): void => {
-    const lane = slot.lane;
-    slot.journal.record(e);
-    noteTyped(e);
-    if (e.ev === "session" || e.ev === "loaded") slot.id = e.id;
-    if (e.ev === "taken") { slot.running = true; slot.turn = []; }
-    if (slot.running) { slot.turn.push(e); if (slot.turn.length > MOST_TURN_EVENTS) slot.turn.splice(0, slot.turn.length - MOST_TURN_EVENTS); }
-    if (e.ev === "approval" || e.ev === "question") slot.asking = true; else if (e.ev === "tool" || e.ev === "done") slot.asking = false;
-    if (e.ev === "tool" && e.status === "running") toolUsage.add(e.name);
-    noteFiles({ ...lane, created: slot.created, writing: slot.writing } as Lane, e);
-    broadcast({ line: JSON.stringify({ ...encoder.stamp(lane.kind === "agent" ? e : { ...e, kind: lane.kind }), bg: slot.id ?? "" }), hereOnly: SHOWN_ONLY_HERE.has(e.ev) });
-    if (e.ev === "done") finishAside(slot); else if (e.ev === "approval" || e.ev === "question") tellBackground();
-  };
-  const asideSlots = new Set<Slot>();
-  const backgroundLine = (): string => JSON.stringify(encoder.stamp({ ev: "background", items: [...asideSlots].filter((s) => s.id).map((s) => ({ id: s.id!, ...(s.lane.kind === "chat" ? { kind: "chat" as const } : {}), state: s.asking ? "approval" as const : "working" as const })) }));
-  const tellBackground = (): void => broadcast({ line: backgroundLine(), hereOnly: false });
-  const finishAside = (slot: Slot): void => {
-    slot.running = false;
-    const lane = slot.lane;
-    if (slot.id) { const id = slot.id; lane.meta.mark((m) => { if (!m.unread.includes(id)) m.unread.push(id); }); }
-    asideSlots.delete(slot);
-    const engine = slot.created?.engine;
-    slot.created = undefined;
-    stopOnceIdle();
-    if (engine) setTimeout(() => { void engine.idle().then(() => engine.close()); }, 0);
     tellBackground();
-    tellSessions(lane);
+    if (e.ev === "done") { letGo(lane); startWaiting(); }
   };
-  const putAside = (lane: Lane): boolean => {
-    if (!lane.running || !lane.created || !lane.slot) return true;
-    if (asideSlots.size >= MOST_BACKGROUND) { say(lane, { ev: "error", msg: "Too many conversations are running. Wait for one to finish." }); return false; }
-    const slot = lane.slot;
-    slot.bg = true;
-    slot.id = lane.created.engine.sessionId ?? slot.id;
-    slot.created = lane.created;
-    slot.journal = lane.journal;
-    slot.running = true;
-    slot.turn = lane.turn;
-    slot.writing = lane.writing;
-    asideSlots.add(slot);
-    lane.created = undefined; lane.slot = undefined; lane.running = false; lane.turn = []; lane.writing = new Map(); lane.folderBefore = undefined;
-    lane.journal = lane.conversations.journal();
-    tellBackground();
-    tellSessions(lane);
-    return true;
+  const backgroundFor = (c: Client): { id: string; kind?: "chat"; state: "approval" | "working" | "waiting" }[] => [...lanes].filter((l) => (l.running || isWaiting(l)) && idOf(l) && laneOf(c, l.kind) !== l)
+    .map((l) => ({ id: idOf(l)!, ...(l.kind === "chat" ? { kind: "chat" as const } : {}), state: !l.running ? "waiting" as const : l.asking ? "approval" as const : "working" as const }));
+  const NOTHING_IN_THE_BACKGROUND = "[]";
+  const toldBackground = new Map<Client, string>();
+  const tellBackgroundTo = (c: Client): void => {
+    const items = backgroundFor(c), now = JSON.stringify(items);
+    if (now === (toldBackground.get(c) ?? NOTHING_IN_THE_BACKGROUND)) return;
+    toldBackground.set(c, now);
+    c.send(JSON.stringify(encoder.stamp({ ev: "background", items })));
   };
-  const bringBack = (lane: Lane, slot: Slot): boolean => {
-    if (lane.running && !putAside(lane)) return false;
-    lane.created?.engine.close();
-    asideSlots.delete(slot);
-    slot.bg = false;
-    lane.created = slot.created; lane.slot = slot; lane.journal = slot.journal; lane.running = slot.running; lane.turn = slot.turn; lane.writing = slot.writing;
-    const show = (e: EngineEvent, starts: boolean): void => {
-      noteTyped(e);
-      const stamped = encoder.stamp(lane.kind === "agent" ? e : { ...e, kind: lane.kind });
-      const line = JSON.stringify(stamped);
-      const entry = { seq: stamped.seq, line, hereOnly: SHOWN_ONLY_HERE.has(e.ev), kind: lane.kind, starts, caps: false };
-      history.push(entry);
-      if (history.length > HISTORY) history.splice(0, history.length - HISTORY);
-      broadcast(entry);
-    };
-    show({ ev: "loaded", id: slot.id!, items: lane.journal.items(slot.id!) ?? [] }, true);
-    for (const e of lane.turn) show(e, false);
-    tellBackground();
-    tellSessions(lane);
-    return true;
-  };
+  const tellBackground = (): void => { for (const c of clients) tellBackgroundTo(c); };
   const wired = hubOptions.computer ? undefined : computerWire({
-    io, changed: () => { void tellComputer(); for (const l of lanes.values()) tellTools(l); },
-    unavailable: () => (runsInCloud(main.options, io.env) ? "Computer use is not available in a cloud session." : undefined),
+    io, changed: () => { void tellComputer(); for (const l of front.values()) tellTools(l); },
+    unavailable: () => (runsInCloud(main().options, io.env) ? "Computer use is not available in a cloud session." : undefined),
     open: (url) => { try { bunSpawn(["/usr/bin/open", url]); } catch (error) { process.emitWarning(STATE_WORDS.browserNotOpened(error instanceof Error ? error.message : String(error))); } },
     ...(hubOptions.computerPlatform ? { platform: hubOptions.computerPlatform } : {}),
   });
@@ -379,18 +550,20 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
     launch: { ...(options.config ? { config: options.config } : {}), ...(options.sandboxed ? { sandboxed: true } : {}) },
     extras: { shelf, originBook, tasks: runner, ...(localVision ? { localVision } : {}) },
   });
-  const runner: JobRunner = new JobRunner(schedules, { run: hubOptions.runner ?? inThisEngine, changed: () => { tellSchedules(); stopOnceIdle(); }, refused: (error) => { sayRefused(main, error); }, ranDue: (run) => { tellRan(run); } });
+  const runner: JobRunner = new JobRunner(schedules, { run: hubOptions.runner ?? inThisEngine, changed: () => { tellSchedules(); stopOnceIdle(); }, refused: (error) => { sayRefused(main(), error); }, ranDue: (run) => { tellRan(run); } });
   const tellRan = (run: Finished): void => {
     const line = JSON.stringify({ ev: "schedule.ran", id: run.job.id, code: run.code, said: run.text.split("\n").find(Boolean)?.slice(0, MOST_SAID_CHARS) ?? "", ...(run.file ? { file: run.file } : {}) });
     tellOwners(line);
   };
-  const refusalsSaid = new Map<string, string>();
+  const refusals = new Map<string, { version: string; said: Extract<EngineEvent, { ev: "state.refused" }> }>();
   const sayRefused = (lane: Lane, error: NotSaved, msg: string = error.message): void => {
-    const change = `${versionOf(error.path)} ${msg}`;
-    if (refusalsSaid.get(error.path) === change) return;
-    refusalsSaid.set(error.path, change);
-    say(lane, { ev: "state.refused", file: basename(error.path), msg });
+    const had = refusals.get(error.path), version = versionOf(error.path);
+    if (had?.version === version && had.said.msg === msg) return;
+    const said = { ev: "state.refused" as const, file: basename(error.path), msg };
+    refusals.set(error.path, { version, said });
+    say(lane, said);
   };
+  const tellRefusals = (c: Client): void => { for (const [path, { version, said }] of refusals) if (versionOf(path) === version) sendTo(c, JSON.stringify(encoder.stamp(said))); };
   const orSaid = (lane: Lane, tell: () => void): void => {
     try { tell(); } catch (error) {
       if (!(error instanceof NotSaved)) throw error;
@@ -410,21 +583,21 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
   const tellSessions = (lane: Lane, archived = false): void => { orSaid(lane, () => { say(lane, { ev: "sessions", items: listSessions(lane, archived) }); }); };
   const programTools = new ToolDesk();
   const engineFor = (lane: Lane, earlier?: string): ReturnType<typeof createEngine> => {
-    const slot: Slot = { lane, bg: false, id: undefined, created: undefined, journal: lane.journal, running: false, asking: false, turn: [], writing: lane.writing };
-    lane.slot = slot;
-    return createEngine(lane.options, io, (e) => { if (slot.bg) sayAside(slot, e); else say(lane, e); }, { wake: true, shelf, originBook, programTools, computer: () => computerPort?.helper?.(slot), conversations: lane.conversations, tasks: runner, ...(localVision ? { localVision } : {}), schedulesChanged: () => { tellSchedules(); }, attended: () => answering.size > 0, ...(earlier ? { earlier } : {}) });
+    const owner = {};
+    return asked.exit(() => createEngine(lane.options, { ...io, env: envOf(lane) }, (e) => { sayIn(lane, e); }, { ...(lane.launch ? { launchedFrom: lane.launch.env } : {}), wake: true, shelf, originBook, programTools, computer: () => computerPort?.helper?.(owner), conversations: lane.conversations, tasks: runner, ...(localVision ? { localVision } : {}), schedulesChanged: () => { tellSchedules(); }, attended: () => answering.size > 0, ...(earlier ? { earlier } : {}) }));
   };
 
   const connect = (lane: Lane): Created | undefined => {
     if (lane.created) return lane.created;
     const made = engineFor(lane);
-    if (made.ok) { lane.created = made.value; if (lane.kind === "agent") folderBook.used(made.value.cwd); } else lane.error = made.error;
+    if (made.ok) { lane.created = made.value; tellViewing(lane); } else lane.error = made.error;
     return lane.created;
   };
-  const main = laneFor(primary);
-  connect(main);
+  const main = (): Lane => laneFor(primary);
+  connect(main());
+  goOnWithTheLine();
   queueMicrotask(() => { void refreshRemote().then((changed) => { if (changed) relistAll(); announceImportable(); }); });
-  const watching = main.created || hubOptions.watch === false ? undefined : setInterval(() => { if (connect(main)) clearInterval(watching); }, WATCH_MS);
+  const watching = main().created || hubOptions.watch === false ? undefined : setInterval(() => { if (connect(main())) clearInterval(watching); }, WATCH_MS);
   watching?.unref?.();
 
   const listSessions = (lane: Lane, archived = false): SessionInfo[] => {
@@ -434,12 +607,13 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
     const here = [...new FileSessionStore(lane.storeDir).list().map(tag), ...lane.journal.list().map(tag)];
     const local = new Set(here.map((s) => s.id));
     for (const s of [...mine.map((s): SessionInfo => (local.has(s.id) ? s : { ...s, where: "cloud" })), ...here]) { const had = all.get(s.id); const winner = !had || s.updated > had.updated ? s : had; const project = winner.project ?? (had === winner ? s.project : had?.project); all.set(s.id, { ...winner, ...(project ? { project } : {}) }); }
+    for (const { conversation, kind, folder, prompt } of line.list()) if (kind === lane.kind && !all.has(conversation)) all.set(conversation, tag({ id: conversation, title: titleOf([{ k: "user", text: prompt.text }]), updated: Date.now(), messages: 0, project: basename(folder) }));
     const meta = lane.meta.read();
     const gone = new Set(meta.removed), pinned = new Set(meta.pinned), hidden = new Set(meta.archived), unread = new Set(meta.unread), finished = new Set(meta.done);
     const shown = [...all.values()].filter((s) => !gone.has(s.id) && hidden.has(s.id) === archived).map((s): SessionInfo => ({ ...s, ...(meta.titles[s.id] ? { title: meta.titles[s.id]! } : {}), ...(pinned.has(s.id) ? { pinned: true as const } : {}), ...(unread.has(s.id) ? { unread: true as const } : {}), ...(finished.has(s.id) ? { done: true as const } : {}), ...(archived ? { archived: true as const } : {}) }));
-    const working = new Set<string>([...asideSlots].filter((x) => x.lane === lane && x.id).map((x) => x.id!));
-    if (lane.running && lane.created?.engine.sessionId) working.add(lane.created.engine.sessionId);
-    return shown.map((s) => (working.has(s.id) ? { ...s, running: true as const } : s)).sort((a, b) => Number(b.pinned === true) - Number(a.pinned === true) || b.updated - a.updated).slice(0, MOST_LISTED);
+    const working = new Set([...lanes].filter((l) => l.kind === lane.kind && l.running).map(idOf));
+    const inLine = new Set(line.list().map((w) => w.conversation));
+    return shown.map((s) => (working.has(s.id) ? { ...s, running: true as const } : inLine.has(s.id) ? { ...s, waiting: true as const } : s)).sort((a, b) => Number(b.pinned === true) - Number(a.pinned === true) || b.updated - a.updated).slice(0, MOST_LISTED);
   };
   const adoptWatched = async (lane: Lane, id: string): Promise<void> => {
     const store = new FileSessionStore(lane.storeDir);
@@ -456,7 +630,7 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
   const switchModel = (lane: Lane, id: string): Promise<void> | undefined => {
     const path = configPath(io.env, lane.options.config);
     const file = loadConfig(path, io.env);
-    const target = checkTarget(file.ok ? file.value : null, io.env, path, id, lane.kind === "chat");
+    const target = checkTarget(file.ok ? file.value : null, envOf(lane), path, id, lane.kind === "chat");
     if (!target.ok) { say(lane, { ev: "error", msg: target.error }); return; }
     if (lane.running) { lane.switchTo = id; return; }
     return handOver(lane, id, target.program, file.ok ? file.value?.models[id]?.display?.name ?? id : id);
@@ -482,7 +656,6 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
     say(lane, { ev: "notice", msg: handedOver(name) });
   };
   const openProgramSession = (lane: Lane, id: string): void => {
-    if (lane.running) { say(lane, { ev: "error", msg: "Wait for the current reply to finish before opening another conversation." }); return; }
     const items = lane.journal.items(id);
     if (!items) { say(lane, { ev: "error", msg: remote.some((s) => s.id === id) ? "That conversation is in the cloud, not on this computer. Open it from the Cloud group, or bring it to this computer first." : "That conversation was not found." }); return; }
     lane.options.session = id;
@@ -513,7 +686,7 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
     const made = engineFor(lane, earlier);
     if (!made.ok) { lane.error = made.error; return { ok: false, error: made.error }; }
     lane.created = made.value;
-    if (lane.kind === "agent") folderBook.used(made.value.cwd);
+    tellViewing(lane);
     return { ok: true };
   };
 
@@ -550,22 +723,20 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
 
   const manage = (lane: Lane, cmd: Extract<Command, { cmd: "new" | "rename" | "remove" | "pin" | "archive" | "mark" }>): void => {
     const relist = (): void => { say(lane, { ev: "sessions", items: listSessions(lane) }); };
-    const fresh = (): boolean => {
-      if (lane.running) { say(lane, { ev: "error", msg: "Wait for the current reply to finish first." }); return false; }
-      delete (lane.options as { session?: string }).session;
-      const again = restartLane(lane);
-      if (!again.ok) { say(lane, { ev: "error", msg: again.error }); return false; }
-      return true;
+    const fresh = (over: Lane): boolean => {
+      delete (over.options as { session?: string }).session;
+      const again = restartLane(over);
+      if (!again.ok) say(over, { ev: "error", msg: again.error });
+      return again.ok;
     };
     if (cmd.cmd === "new") {
       if (cmd.folder !== undefined) {
         if (lane.kind === "chat") { say(lane, { ev: "error", msg: "A chat has no folder." }); return; }
         const path = folderBook.resolve(cmd.folder, resolve(lane.options.cwd ?? process.cwd()), namedFolders());
         if (!path) { say(lane, { ev: "error", msg: "That folder is not offered by this computer." }); return; }
-        if (lane.running) { say(lane, { ev: "error", msg: "Wait for the current reply to finish first." }); return; }
         lane.options.cwd = path;
       }
-      if (fresh()) relist();
+      if (fresh(lane)) relist();
       return;
     }
     if (!/^[A-Za-z0-9_-]{1,80}$/.test(cmd.id)) { say(lane, { ev: "error", msg: "That conversation was not found." }); return; }
@@ -581,9 +752,10 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
       return;
     }
     if (cmd.cmd === "pin") { lane.meta.update((m) => { m.pinned = m.pinned.filter((x) => x !== cmd.id); if (cmd.pinned) m.pinned.push(cmd.id); }); relist(); return; }
-    if ([...asideSlots].some((s) => s.lane === lane && s.id === cmd.id)) { say(lane, { ev: "error", msg: "Wait for the current reply to finish before deleting this conversation." }); return; }
-    const current = lane.created?.engine.sessionId === cmd.id;
-    if (current && lane.running) { say(lane, { ev: "error", msg: "Wait for the current reply to finish before deleting this conversation." }); return; }
+    if (isAnswering(lane.kind, cmd.id)) { say(lane, { ev: "error", msg: "Wait for the current reply to finish before deleting this conversation." }); return; }
+    const open = lanesWith(lane.kind, cmd.id);
+    const copy = copies.of(cmd.id);
+    if (copy) void copies.drop(copy).catch(logFailure);
     removeState(join(lane.storeDir, `${cmd.id}.json`));
     lane.journal.remove(cmd.id);
     indexed(() => { searchIndexOf(lane)?.remove(cmd.id); meaningOf(lane)?.remove(cmd.id); });
@@ -594,7 +766,7 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
     const account = signedIn();
     if (account) void deleteConversation(io.fetch, account, cmd.id).catch((error: unknown) => noted("the conversation could not be deleted from the account", error));
     remote = remote.filter((s) => s.id !== cmd.id);
-    if (current && !fresh()) return;
+    if (open.some((l) => !fresh(l))) return;
     relist();
   };
 
@@ -605,7 +777,7 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
     const count = cloudOnly().length;
     if (count === importableTold) return;
     importableTold = count;
-    say(main, { ev: "importable", count });
+    say(main(), { ev: "importable", count });
   };
 
   const bringHome = async (account: Account, entry: SessionInfo, remove: boolean): Promise<boolean> => {
@@ -625,7 +797,7 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
     }
     return true;
   };
-  const relistAll = (): void => { for (const lane of lanes.values()) tellSessions(lane); };
+  const relistAll = (): void => { for (const lane of front.values()) tellSessions(lane); };
 
   const importHosted = async (ids?: readonly string[]): Promise<number> => {
     const account = signedIn();
@@ -637,12 +809,12 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
     } catch (error) {
       unreached = true;
       noted("conversations could not be brought from the cloud", error);
-      say(main, { ev: "error", msg: ACCOUNT_UNREACHED_SAID });
+      say(main(), { ev: "error", msg: ACCOUNT_UNREACHED_SAID });
     }
     importableTold = -1;
     if (count) relistAll();
     announceImportable();
-    if (count || !unreached) say(main, { ev: "imported", count });
+    if (count || !unreached) say(main(), { ev: "imported", count });
     return count;
   };
 
@@ -655,12 +827,12 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
     return { items: hideInItems(items), ...(project ? { project } : {}) };
   };
   const dropLocal = (lane: Lane, id: string): void => {
-    const current = lane.created?.engine.sessionId === id;
+    const open = lanesWith(lane.kind, id);
     removeState(join(lane.storeDir, `${id}.json`));
     lane.journal.remove(id);
     indexed(() => { searchIndexOf(lane)?.remove(id); meaningOf(lane)?.remove(id); });
     lane.meta.update((m) => { delete m.titles[id]; m.pinned = m.pinned.filter((x) => x !== id); });
-    if (current) { delete (lane.options as { session?: string }).session; restartLane(lane); }
+    for (const l of open) { delete (l.options as { session?: string }).session; restartLane(l); }
   };
 
   const computers = async (): Promise<AccountComputer[]> => {
@@ -693,7 +865,7 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
     if (found.id === savedComputerId(keyFile)) { told(false, "That is this computer."); return; }
     const got = itemsOf(lane, cmd.id);
     if (!got) { told(false, "That conversation was not found on this computer."); return; }
-    if (!copy && lane.created?.engine.sessionId === cmd.id && lane.running) { told(false, "Wait for the current reply to finish before moving this conversation."); return; }
+    if (!copy && isAnswering(lane.kind, cmd.id)) { told(false, "Wait for the current reply to finish before moving this conversation."); return; }
     const title = lane.meta.read().titles[cmd.id] ?? titleOf(got.items);
     const parts: { k: "user" | "assistant" | "tool"; text: string }[][] = [[]];
     let size = 0;
@@ -750,27 +922,27 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
   });
   const NO_COMPUTER: ComputerState = { on: false, step: "unavailable", permissions: [], reason: "Computer use needs the desktop app." };
   const computerPort = hubOptions.computer?.(() => { void tellComputer(); }) ?? wired?.port;
-  const tellComputer = async (lane: Lane = main): Promise<void> => {
+  const tellComputer = async (lane: Lane = main()): Promise<void> => {
     const state = await (computerPort?.state() ?? Promise.resolve(NO_COMPUTER)).catch((): ComputerState => ({ ...NO_COMPUTER, reason: "The screen helper did not answer." }));
     say(lane, { ev: "computer.state", ...state, ...(state.on && !state.control ? { control: "agent" as const } : {}) });
   };
   const listSchedules = (): void => {
     scheduleWatch.hold(schedules.list().flatMap((job) => (job.off ? [] : job.origins ?? [])));
-    say(main, { ev: "schedules", items: scheduleItems() });
+    say(main(), { ev: "schedules", items: scheduleItems() });
   };
-  const tellSchedules = (): void => { orSaid(main, listSchedules); };
+  const tellSchedules = (): void => { orSaid(main(), listSchedules); };
   const scheduleWatch = new OriginWatch(originBook, () => tellSchedules());
   const refreshModels = async (): Promise<void> => {
     const account = options.sandboxed ? undefined : signedIn();
     if (!account) return;
     const file = hostedModelsPath(io.env);
     const got = await refreshHosted(io.fetch, account, file);
-    if (got.signedOut) say(main, { ev: "notice", msg: got.signedOut });
+    if (got.signedOut) say(main(), { ev: "notice", msg: got.signedOut });
     if (got.changed && signedIn()?.token === account.token) pushModels();
   };
   void refreshModels();
 
-  const jobFolder = (id: string | undefined): string | undefined => (id === undefined ? resolve(main.options.cwd ?? process.cwd()) : folderBook.resolve(id, resolve(main.options.cwd ?? process.cwd()), namedFolders()));
+  const jobFolder = (id: string | undefined): string | undefined => (id === undefined ? resolve(main().options.cwd ?? process.cwd()) : folderBook.resolve(id, resolve(main().options.cwd ?? process.cwd()), namedFolders()));
   const runAskerOf = (reply: (text: string) => void, atThisComputer: boolean): RunAsker => {
     const told = (event: EngineEvent): void => { reply(JSON.stringify(encoder.stamp(event))); };
     return {
@@ -798,10 +970,10 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
       return;
     }
     if (cmd.cmd === "schedule.due") {
-      const before = new Set(runner.runningNow());
-      const { refused, runs } = runner.startDue();
-      asker.answer(refused.length ? refused.map((e) => e.message).join(" ") : undefined, runner.runningNow().filter((id) => !before.has(id)));
-      return Promise.all(runs.map((run) => run.then((ended) => { asker.ended(ended); })));
+      const { refused } = runner.startDue();
+      const runs = runner.takeDue();
+      asker.answer(refused.length ? refused.map((e) => e.message).join(" ") : undefined, runs.map((run) => run.id));
+      return Promise.all(runs.map((run) => run.ended.then((ended) => { asker.ended(ended); })));
     }
     if (cmd.cmd === "schedule.cancel") {
       const refused = runner.cancel(cmd.id) ? undefined : "That job is not running here.";
@@ -844,14 +1016,14 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
   let mediaSeen: { media: ReturnType<typeof mediaFor>; at: number } | undefined;
   const media = (): ReturnType<typeof mediaFor> => {
     const stale = !mediaSeen || Date.now() - mediaSeen.at > 60_000;
-    if (stale) { mediaSeen = { media: mediaHere(), at: Date.now() }; void mediaSeen.media.refresh().then(() => { for (const l of lanes.values()) tellTools(l); }); }
+    if (stale) { mediaSeen = { media: mediaHere(), at: Date.now() }; void mediaSeen.media.refresh().then(() => { for (const l of front.values()) tellTools(l); }); }
     return mediaSeen!.media;
   };
   const mediaSetup = mediaSetups({
-    io, inCloud: () => runsInCloud(main.options, io.env), configFile: () => configPath(io.env, options.config),
+    io, inCloud: () => runsInCloud(main().options, io.env), configFile: () => configPath(io.env, options.config),
     ...(hubOptions.probe ? { probe: hubOptions.probe } : {}),
-    tell: (e) => { say(main, e); },
-    changed: () => { mediaSeen = undefined; for (const l of lanes.values()) tellTools(l); },
+    tell: (e) => { say(main(), e); },
+    changed: () => { mediaSeen = undefined; for (const l of front.values()) tellTools(l); },
   });
   for (const id of mediaSetup.ids) toolSetups.set(id, (_lane, mode) => { mediaSetup.start(id, mode); });
   if (wired) toolSetups.set("computer", (lane) => { void wired.setup((e) => { say(lane, e); });});
@@ -860,13 +1032,13 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
   const listAllTools = (lane: Lane): void => { const items = listTools(pluginState, toolUsage); say(lane, { ev: "tools", items, sets: listSets(items), entries: listEntries(pluginState, toolUsage, undefined, toolAvailability, new Set(toolSetups.keys())), categories: CATEGORIES.map((c) => ({ ...c })), backends: listBackends(terminalState, terminalConfig()), sandbox: sandboxInfo(sandboxSetting(sandboxState, sandboxConfig())) }); };
   const tellTools = (lane: Lane): void => { orSaid(lane, () => { listAllTools(lane); }); };
   const pluginItems = () => {
-    const file = configPath(io.env, options.config), cwd = resolve(main.options.cwd ?? process.cwd()), f = loadConfig(file, io.env);
+    const file = configPath(io.env, options.config), cwd = resolve(main().options.cwd ?? process.cwd()), f = loadConfig(file, io.env);
     const places = pluginPlaces(file);
     const trust = new SkillTrust(skillTrustPath(io.env));
     return listPlugins(pluginState, f.ok ? f.value : null, join(dirname(file), "skills"), cwd, { packs: readPacks(dirname(file), places.lock, cwd), trust, lock: places.lock });
   };
-  const tellProviders = (): void => {
-    const file = loadConfig(configPath(io.env, main.options.config));
+  const tellProviders = (lane: Lane = main()): void => {
+    const file = loadConfig(configPath(io.env, lane.options.config));
     const items = reportOf(PROVIDERS, file.ok ? (file.value?.providers ?? {}) : {});
     for (const e of PROVIDERS) {
       if (!e.adc) continue;
@@ -874,49 +1046,58 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
       const at = items.findIndex((i) => i.id === e.id);
       if (at >= 0) items[at] = { ...items[at]!, credential }; else items.push({ id: e.id, key: false, credential });
     }
-    say(main, { ev: "providers", items });
+    say(main(), { ev: "providers", items });
+  };
+  let joined = signedIn();
+  const signedInHere = async (account: Account): Promise<void> => { joined = account; await hubOptions.onSignedIn?.(account); };
+  const signedOutHere = async (account: Account): Promise<void> => { joined = undefined; await hubOptions.onSignOut?.(account); };
+  const accountRefreshed = async (): Promise<void> => {
+    const now = signedIn(), before = joined;
+    if (now?.token === before?.token) return;
+    if (now) await signedInHere(now); else if (before) await signedOutHere(before);
+    pushModels();
   };
   const accountsPage = accounts({
     io,
-    inCloud: () => runsInCloud(main.options, io.env),
+    inCloud: () => runsInCloud(main().options, io.env),
     account: signedIn,
-    tell: (e) => say(main, e),
-    models: { save: (name, entry) => { saveModel(configPath(io.env, main.options.config), name, entry); }, remove: (name) => { removeModel(configPath(io.env, main.options.config), name); }, entries: () => { const path = configPath(io.env, main.options.config), file = loadConfig(path, io.env); const value = file.ok ? file.value : null; return { models: value?.models ?? {}, inUse: main.options.model ?? value?.default }; } },
+    tell: (e) => say(main(), e),
+    models: { save: (name, entry) => { saveModel(configPath(io.env, options.config), name, entry); }, remove: (name) => { removeModel(configPath(io.env, options.config), name); }, entries: () => { const path = configPath(io.env, options.config), file = loadConfig(path, io.env); const value = file.ok ? file.value : null; return { models: value?.models ?? {}, inUse: main().options.model ?? value?.default }; } },
     session: {
-      paths: () => ({ account: accountPath(io.env, options.config), models: hostedModelsPath(io.env), log: (line: string) => { io.stderr.write(`${line}\n`); }, ...(hubOptions.onSignedIn ? { onSignedIn: hubOptions.onSignedIn } : {}), ...(hubOptions.onSignOut ? { onSignOut: hubOptions.onSignOut } : {}) }),
+      paths: () => ({ account: accountPath(io.env, options.config), models: hostedModelsPath(io.env), log: (line: string) => { io.stderr.write(`${line}\n`); }, onSignedIn: signedInHere, onSignOut: signedOutHere }),
       server: () => io.env.NAVVIED_SERVER ?? DEFAULT_SERVER,
       label: () => computerName(),
       changed: () => { pushModels(); },
     },
   });
   const mcpSignins = mcpSignin({
-    inCloud: () => runsInCloud(main.options, io.env),
-    tell: (e) => say(main, e),
-    servers: () => { const f = loadConfig(configPath(io.env, main.options.config), io.env); return f.ok ? (f.value?.mcp ?? {}) : {}; },
-    store: new OAuthStore(mcpAuthPath(io.env, main.options.config)),
+    inCloud: () => runsInCloud(main().options, io.env),
+    tell: (e) => say(main(), e),
+    servers: () => { const f = loadConfig(configPath(io.env, options.config), io.env); return f.ok ? (f.value?.mcp ?? {}) : {}; },
+    store: new OAuthStore(mcpAuthPath(io.env, options.config)),
   });
   const local = localModels({
     io,
     startServer: servers?.start,
     ...(hubOptions.probe ? { probe: hubOptions.probe } : {}),
-    inCloud: () => runsInCloud(main.options, io.env),
-    hubToken: () => { const f = loadConfig(configPath(io.env, main.options.config)); return f.ok ? f.value?.providers?.[MODEL_HUB.tokenProvider]?.key : undefined; },
-    tell: (e) => say(main, e),
-    refused: (error) => { sayRefused(main, error); },
+    inCloud: () => runsInCloud(main().options, io.env),
+    hubToken: () => { const f = loadConfig(configPath(io.env, options.config)); return f.ok ? f.value?.providers?.[MODEL_HUB.tokenProvider]?.key : undefined; },
+    tell: (e) => say(main(), e),
+    refused: (error) => { sayRefused(main(), error); },
     models: {
-      add: (name, entry) => { saveModel(configPath(io.env, main.options.config), name, entry); pushModels(); },
+      add: (name, entry) => { saveModel(configPath(io.env, options.config), name, entry); pushModels(); },
       refresh: () => { pushModels(); },
     },
   });
   runningLocal = local.running;
   if (hubOptions.engine) queueMicrotask(() => { runner.keepTime(); });
-  const tellEndpoints = (): void => {
-    const file = loadConfig(configPath(io.env, main.options.config));
-    say(main, { ev: "endpoints", items: reportEndpoints(file.ok ? file.value?.endpoints : undefined) });
+  const tellEndpoints = (lane: Lane = main()): void => {
+    const file = loadConfig(configPath(io.env, lane.options.config));
+    say(main(), { ev: "endpoints", items: reportEndpoints(file.ok ? file.value?.endpoints : undefined) });
   };
-  const tellPlugins = (): void => { say(main, { ev: "plugins", items: pluginItems() }); };
+  const tellPlugins = (): void => { say(main(), { ev: "plugins", items: pluginItems() }); };
   const review = (): Review => {
-    const file = configPath(io.env, options.config), cwd = resolve(main.options.cwd ?? process.cwd()), trust = new SkillTrust(skillTrustPath(io.env));
+    const file = configPath(io.env, options.config), cwd = resolve(main().options.cwd ?? process.cwd()), trust = new SkillTrust(skillTrustPath(io.env));
     return {
       memory: memoryPathsFor(cwd, file),
       book: new SkillBook({ user: join(dirname(file), "skills"), project: join(cwd, ".navvied", "skills"), ledger: skillLedgerPath(io.env) }, Date.now, (s) => trust.answer(s, true)),
@@ -930,7 +1111,7 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
   const devicesEvent = (from: Client | undefined, extra: { without?: string; failed?: string } = {}): string =>
     JSON.stringify({ ev: "devices", items: listedFor((devices?.list() ?? []).filter((d) => d.id !== extra.without), from?.grant?.id), ...(extra.failed ? { failed: extra.failed } : {}) });
   const answerDevices = async (cmd: Extract<Command, { cmd: "devices" | "devices.remove" }>, reply: (text: string) => void, from?: Client): Promise<void> => {
-    const answer = (extra?: { without?: string; failed?: string }): unknown => (from ? from.send(devicesEvent(from, extra)) : reply(devicesEvent(from, extra)));
+    const answer = (extra?: { without?: string; failed?: string }): unknown => (from ? sendTo(from, devicesEvent(from, extra)) : reply(devicesEvent(from, extra)));
     if (cmd.cmd === "devices") { answer(); return; }
     if (!devices || !mayRemove(cmd.id) || !devices.list().some((d) => d.id === cmd.id)) { answer({ failed: cmd.id }); return; }
     const itself = from?.grant?.id === cmd.id;
@@ -938,7 +1119,7 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
     try { devices.remove(cmd.id); } catch (error) { answer({ failed: cmd.id }); throw error; }
     if (!itself) answer();
   };
-  const atWork = (): boolean => runner.busy || asideSlots.size > 0 || [...lanes.values()].some((lane) => lane.created?.engine.busy);
+  const atWork = (): boolean => runner.busy || [...lanes].some((lane) => lane.running || lane.starting || isWaiting(lane) || lane.created?.engine.busy);
   const stopWaits = new Set<{ stop(): void; timer: ReturnType<typeof setTimeout> }>();
   const stopOnceIdle = (): void => {
     if (!stopWaits.size || atWork()) return;
@@ -948,6 +1129,7 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
   const answerStop = (cmd: Extract<Command, { cmd: "engine.stop" }>, reply: (text: string) => void, from?: Client): void => {
     const end = hubOptions.stop;
     if (!end || (from && !isAtThisComputer(from))) { reply(JSON.stringify({ ev: "error", msg: "The engine can be stopped only on its own computer." })); return; }
+    if (cmd.ifAlone && [...clients].some((c) => c !== from)) { reply(JSON.stringify({ ev: "engine.busy" })); return; }
     const stop = (): void => { reply(JSON.stringify({ ev: "engine.stopping" })); queueMicrotask(end); };
     if (!cmd.whenIdle || !atWork()) { stop(); return; }
     const busy = (): void => reply(JSON.stringify({ ev: "engine.busy" }));
@@ -999,7 +1181,8 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
       }
       reply(JSON.stringify({ ev: "error", msg: !from || isAtThisComputer(from) ? `${error.message} (${error.path})` : error.message }));
     };
-    try { carryOut(text, reply, from, told)?.catch(told); } catch (error) { told(error); }
+    const work = (): void => { try { carryOut(text, reply, from, told)?.catch(told); } catch (error) { told(error); } };
+    if (from && req !== undefined && isAtThisComputer(from)) asked.run({ by: from, req }, work); else work();
   };
 
   const carryOut = (text: string, reply: (text: string) => void, from: Client | undefined, told: (error: unknown) => void): Promise<unknown> | undefined => {
@@ -1018,20 +1201,55 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
       waiting.settle(parsed.value.choice);
       return;
     }
+    if (from && clients.has(from) && away.isAway(from) && !away.staysHere(parsed.value.cmd)) { away.forward(from, text); return; }
+    if ((parsed.value.cmd === "places" || parsed.value.cmd === "place" || parsed.value.cmd === "place.add" || parsed.value.cmd === "place.remove") && runsInCloud(options, io.env)) { reply(JSON.stringify({ ev: "error", msg: NO_SERVERS_IN_THE_CLOUD })); return; }
+    if (parsed.value.cmd === "places") { reply(JSON.stringify(encoder.stamp(placesOf()))); return; }
+    if (parsed.value.cmd === "place.add") {
+      const made = placeBook.add(parsed.value);
+      reply(JSON.stringify("error" in made ? { ev: "error", msg: made.error } : encoder.stamp(placesOf(made.id))));
+      return;
+    }
+    if (parsed.value.cmd === "place.remove") {
+      if (!placeBook.remove(parsed.value.id)) { reply(JSON.stringify({ ev: "error", msg: "That server is not on this computer's list." })); return; }
+      reply(JSON.stringify(encoder.stamp(placesOf())));
+      return;
+    }
+    if (parsed.value.cmd === "place.answer") {
+      if (!from || !away.answer(from, parsed.value.id, parsed.value.no ? undefined : parsed.value.text ?? "")) reply(JSON.stringify({ ev: "error", msg: "This question is no longer open." }));
+      return;
+    }
+    if (parsed.value.cmd === "place") {
+      if (!from || !clients.has(from)) { reply(JSON.stringify({ ev: "error", msg: "Only a window can work on a server." })); return; }
+      const refused = away.goTo(from, parsed.value.id, parsed.value.folder);
+      if (refused) reply(JSON.stringify({ ev: "error", msg: refused }));
+      return;
+    }
+    if (parsed.value.cmd === "view") {
+      if (!from || !clients.has(from)) { reply(JSON.stringify({ ev: "error", msg: "Only a window can look at a conversation." })); return; }
+      reply(viewingOf(openView(parsed.value, from)));
+      return;
+    }
+    if (parsed.value.cmd === "web.link") {
+      const made = webPort?.(parsed.value.site) ?? { error: "This engine serves no page." };
+      reply(JSON.stringify("error" in made ? { ev: "error", msg: made.error } : { ev: "web.link", ...made }));
+      return;
+    }
+    if (parsed.value.cmd === "account.refresh") return accountRefreshed();
     if (parsed.value.cmd === "remote.link") {
       const port = hubOptions.linkPort;
       if (!port) { reply(JSON.stringify({ ev: "error", msg: "This engine makes no links." })); return; }
       void port.pair(parsed.value.label).then((made) => reply(JSON.stringify({ ev: "remote.link", ...made }))).catch(told);
       return;
     }
-    const lane = laneFor(parsed.value.kind ?? primary);
+    const looked = laneOf(from, parsed.value.kind ?? primary);
+    const opens = parsed.value.cmd === "load" || parsed.value.cmd === "new";
+    const windows = from && clients.has(from) ? [from] : windowsOn(looked);
     if (parsed.value.cmd === "load") {
-      const id = parsed.value.id;
-      const there = [...asideSlots].find((s) => s.lane === lane && s.id === id);
-      if (there) { bringBack(lane, there); return; }
-      if (lane.running && !putAside(lane)) return;
+      const there = lanesWith(looked.kind, parsed.value.id).find((l) => l.running || l !== looked);
+      if (there) { turnTo(windows, there); showTo(windows, there); return; }
     }
-    if (parsed.value.cmd === "new" && lane.running && !putAside(lane)) return;
+    const command = parsed.value;
+    const lane = opens ? laneToOpenIn(looked, windows) : looked;
     const now = parsed.value.cmd === "new" && !lane.created ? undefined : connect(lane);
     if (parsed.value.cmd === "sessions") {
       const archived = parsed.value.archived === true;
@@ -1041,7 +1259,7 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
     if (parsed.value.cmd === "import") { if (!signedIn()) { say(lane, { ev: "error", msg: "Sign in to bring conversations from the cloud." }); return; } return importHosted(parsed.value.ids); }
     if (parsed.value.cmd === "move" || parsed.value.cmd === "copy") return transfer(lane, parsed.value);
     if (isScheduleCommand(parsed.value)) return schedule(lane, parsed.value, from?.grant ? [from.grant.id] : [], runAskerOf(reply, !from || isAtThisComputer(from)));
-    const page = pageCommand(parsed.value, { env: io.env, config: configPath(io.env, options.config), memory: () => memoryPathsFor(resolve(main.options.cwd ?? process.cwd()), configPath(io.env, options.config)), shelf, inCloud: () => runsInCloud(main.options, io.env), plugins: () => ({ ev: "plugins", items: pluginItems() }), today: () => new Date().toISOString().slice(0, 10), fetch: io.fetch });
+    const page = pageCommand(parsed.value, { env: io.env, config: configPath(io.env, lane.options.config), memory: () => memoryPathsFor(resolve(lane.options.cwd ?? process.cwd()), configPath(io.env, lane.options.config)), shelf, inCloud: () => runsInCloud(main().options, io.env), plugins: () => ({ ev: "plugins", items: pluginItems() }), today: () => new Date().toISOString().slice(0, 10), fetch: io.fetch });
     if (page) {
       const answer = (a: { say: EngineEvent[]; reply: EngineEvent[] }): void => { for (const e of a.say) say(lane, e); for (const e of a.reply) reply(JSON.stringify(encoder.stamp(e))); };
       if ("then" in page) return page.then(answer);
@@ -1059,18 +1277,18 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
     if (parsed.value.cmd === "memory.pending") { const r = review(), c = parsed.value; for (const e of c.action && c.id ? answerMemory(r, c.action, c.id, new Date().toISOString().slice(0, 10)) : [memoryPending(r)]) say(lane, e); return; }
     if (parsed.value.cmd === "skill.review") { const r = review(), c = parsed.value; for (const e of c.id && c.accept !== undefined ? answerSkill(r, c.id, c.accept) : [skillReview(r)]) say(lane, e); return; }
     if (parsed.value.cmd === "skill.rollback") { for (const e of rollbackSkill(review(), parsed.value.id)) say(lane, e); return; }
-    if (parsed.value.cmd === "providers") { tellProviders(); return; }
+    if (parsed.value.cmd === "providers") { tellProviders(lane); return; }
     if (local.command(parsed.value)) return;
     if (accountsPage.command(parsed.value)) return;
     if (mcpSignins.command(parsed.value)) return;
     if (parsed.value.cmd === "endpoints" || parsed.value.cmd === "endpoint.save" || parsed.value.cmd === "endpoint.remove" || parsed.value.cmd === "endpoint.models") {
       const cmd = parsed.value;
-      const path = configPath(io.env, main.options.config);
+      const path = configPath(io.env, lane.options.config);
       const file = loadConfig(path);
       const fail = (msg: string): void => { say(lane, { ev: "error", msg }); };
       if (!file.ok) { fail(file.error); return; }
-      if (cmd.cmd === "endpoints") { tellEndpoints(); return; }
-      if (main.options.sandboxed || file.value?.webProxy) { fail(ONLY_ON_A_COMPUTER); return; }
+      if (cmd.cmd === "endpoints") { tellEndpoints(lane); return; }
+      if (main().options.sandboxed || file.value?.webProxy) { fail(ONLY_ON_A_COMPUTER); return; }
       const known = file.value?.endpoints ?? {};
       const headersFor = (key: string | undefined) => (api: EndpointRecord["api"]): Record<string, string> => authHeaders(api, key);
       const lookup = async (baseUrl: string, api: "auto" | EndpointRecord["api"], key: string | undefined): Promise<{ api: EndpointRecord["api"]; items: { id: string; window?: number }[] } | { error: string }> => {
@@ -1091,7 +1309,7 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
         if (!known[cmd.id]) { fail("That endpoint is not there."); return; }
         const written = saveEndpoint(path, cmd.id, undefined);
         if (!written.ok) { fail(written.error); return; }
-        tellEndpoints();
+        tellEndpoints(lane);
         pushModels();
         return;
       }
@@ -1100,7 +1318,7 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
       const keep = (api: EndpointRecord["api"]): void => {
         const written = saveEndpoint(path, id, { name: cmd.name, baseUrl: cmd.baseUrl, api, ...(key ? { key } : {}), models: cmd.models });
         if (!written.ok) { fail(written.error); return; }
-        tellEndpoints();
+        tellEndpoints(lane);
         pushModels();
       };
       if (cmd.api !== "auto") { keep(cmd.api); return; }
@@ -1108,12 +1326,12 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
     }
     if (parsed.value.cmd === "provider.save" || parsed.value.cmd === "provider.remove" || parsed.value.cmd === "provider.models" || parsed.value.cmd === "provider.use") {
       const cmd = parsed.value;
-      const path = configPath(io.env, main.options.config);
+      const path = configPath(io.env, lane.options.config);
       const file = loadConfig(path);
       const fail = (msg: string): void => { say(lane, { ev: "error", msg }); };
       const entry = PROVIDERS.find((p) => p.id === cmd.id);
       if (!file.ok) { fail(file.error); return; }
-      if (main.options.sandboxed || file.value?.webProxy) { fail(ONLY_ON_A_COMPUTER); return; }
+      if (main().options.sandboxed || file.value?.webProxy) { fail(ONLY_ON_A_COMPUTER); return; }
       if (!entry) { fail("That provider is not known."); return; }
       const before = file.value?.providers?.[entry.id];
       if (cmd.cmd === "provider.save" || cmd.cmd === "provider.remove") {
@@ -1122,7 +1340,7 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
         const commit = (): boolean => {
           const written = saveProvider(path, entry.id, next.saved);
           if (!written.ok) { fail(written.error); return false; }
-          tellProviders();
+          tellProviders(lane);
           return true;
         };
         const where = next.saved && cmd.cmd === "provider.save" && cmd.key !== undefined && !entry.adc ? baseOf(entry, next.saved) : undefined;
@@ -1234,9 +1452,24 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
     if (parsed.value.cmd === "search") { search(lane, parsed.value.query, parsed.value.limit ?? 10, parsed.value.includeArchived === true); return; }
     if (parsed.value.cmd === "load") { const id = parsed.value.id; orSaid(lane, () => { if (lane.meta.read().unread.includes(id)) lane.meta.mark((m) => { m.unread = m.unread.filter((x) => x !== id); }); }); }
     if (parsed.value.cmd === "load" && now?.program) { openProgramSession(lane, parsed.value.id); return; }
-    if (parsed.value.cmd === "load" && now) { const id = parsed.value.id; return adoptWatched(lane, id).then(() => { lane.created?.engine.handle({ cmd: "load", id }); }); }
+    if (parsed.value.cmd === "load" && now) {
+      const id = parsed.value.id, copy = copies.of(id);
+      return adoptWatched(lane, id).then(() => { if (copy && lane.kind === "agent") { lane.options.session = id; lane.options.cwd = copy.path; restartLane(lane); } lane.created?.engine.handle({ cmd: "load", id }); if (copy && lane.kind === "agent") sayIn(lane, { ev: "copy", state: "made", folder: copy.path, branch: copy.branch }); });
+    }
     if (parsed.value.cmd === "model" && now && lane.engineModels && !lane.engineModels.has(parsed.value.id)) return switchModel(lane, parsed.value.id);
-    if (now) now.engine.handle(parsed.value, from?.grant?.id);
+    if (parsed.value.cmd === "approve" && parsed.value.pattern) {
+      const saved = rememberBashPattern(configPath(io.env, lane.options.config), parsed.value.pattern);
+      if (!saved.ok) say(lane, { ev: "error", msg: saved.error });
+    }
+    if (now && command.cmd === "cancel" && leaveTheLine(lane)) return;
+    if (command.cmd === "copy.merge" || command.cmd === "copy.drop") return fromTheCopy(lane, command.cmd);
+    if (now && command.cmd === "prompt" && !lane.running && !lane.starting) {
+      const work: Asked = { prompt: { ...command, qid: command.qid ?? randomUUID() }, ...(from?.grant ? { origin: from.grant.id } : {}) };
+      if (isWaiting(lane) || !mayStart(lane)) waitInLine(lane, work); else start(lane, [work]);
+      return;
+    }
+    const handOver = (): void => { now?.engine.handle(command, from?.grant?.id); };
+    if (now && STARTS_WORK.has(command.cmd)) asked.exit(handOver); else if (now) handOver();
     else if (parsed.value.cmd === "prompt") { say(lane, { ev: "error", msg: noModel(lane) }); say(lane, { ev: "done", stop: "error" }); }
   };
 
@@ -1246,53 +1479,62 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
     noticeOver(kind) { standing.delete(kind); },
     askAboutDevice,
     serveLink(port) { hubOptions.linkPort = port; },
+    serveWeb(port) { webPort = port; },
+    listening(address) { ownAddress = address; },
+    askpass: (token, prompt) => away.asked(token, prompt),
+    modelGate: (token) => gates.get(token),
     programTools,
-    attach(client, since, knownInstance) {
+    attach(client, since, knownInstance, open) {
       client.send(JSON.stringify({ ev: "engine", instance }));
+      const seen = new Map(front);
+      const wanted = open === undefined ? undefined : [...lanes].find((l) => idOf(l) === open);
+      if (wanted) seen.set(wanted.kind, wanted);
+      looking.set(client, seen);
       const missedFrom = knownInstance === undefined || knownInstance === instance ? since : 0;
-      if (missedFrom > 0) {
-        for (const h of history) if (h.seq > missedFrom) tell(client, h);
-      } else {
-        const from = new Map<SessionKind, number>();
-        history.forEach((h, i) => { if (h.starts) from.set(h.kind, i); });
-        const abilities = new Map<SessionKind, number>();
-        history.forEach((h, i) => { if (h.caps) abilities.set(h.kind, i); });
-        for (const [kind, i] of abilities) if (i < (from.get(kind) ?? 0)) tell(client, history[i]!);
-        history.forEach((h, i) => { if (i >= (from.get(h.kind) ?? 0)) tell(client, h); });
+      const startOf = (kind: SessionKind): number => seen.get(kind)?.said.findLast((e) => e.starts)?.seq ?? 0;
+      const all = [...shared, ...[...seen.values()].flatMap((l) => l.said)].sort((a, b) => a.seq - b.seq);
+      if (missedFrom > 0) for (const e of all) { if (e.seq > missedFrom) tell(client, e); }
+      else {
+        for (const l of seen.values()) { const abilities = l.said.findLast((e) => e.caps); if (abilities && abilities.seq < startOf(l.kind)) tell(client, abilities); }
+        for (const e of all) if (e.seq >= startOf(e.kind)) tell(client, e);
       }
-      if (asideSlots.size) client.send(backgroundLine());
-      client.send(JSON.stringify({ ev: "synced", windows: true, version: VERSION, running: [...lanes].filter(([, l]) => l.running).map(([k]) => k) }));
+      tellBackgroundTo(client);
+      client.send(JSON.stringify({ ev: "synced", windows: true, version: VERSION, running: [...seen].filter(([, l]) => l.running).map(([k]) => k) }));
       clients.add(client);
       if (isAtThisComputer(client)) { for (const [kind, said] of standing) client.send(noticeLine(kind, said)); for (const { line } of deviceQuestions.values()) client.send(line); }
       if (client.questions) answering.add(client);
+      const kept = open === undefined || wanted ? undefined : [...front.values()].find((l) => listSessions(l).some((s) => s.id === open));
+      if (kept) run(JSON.stringify({ cmd: "load", id: open, kind: kept.kind }), (line) => { client.send(lineFor(client, line)); }, client);
       return {
         command: (text) => run(text, (line) => { client.send(lineFor(client, line)); }, client),
-        detach: () => { clients.delete(client); answering.delete(client); },
+        detach: () => { away.leave(client); const left = [...(looking.get(client)?.values() ?? [])]; clients.delete(client); answering.delete(client); looking.delete(client); views.delete(client); toldBackground.delete(client); for (const l of lanes) if (l.endsWith === client && !leaveTheLine(l)) l.created?.engine.handle({ cmd: "cancel" }); left.forEach(letGo); },
       };
     },
     command(text, reply) { run(text, reply); },
-    connected: () => connect(main) !== undefined,
-    created: () => main.created,
-    error: () => main.error,
+    connected: () => connect(main()) !== undefined,
+    created: () => main().created,
+    error: () => main().error,
     refreshModels,
-    cancel() { for (const lane of lanes.values()) lane.created?.engine.handle({ cmd: "cancel" }); for (const slot of asideSlots) slot.created?.engine.handle({ cmd: "cancel" }); },
+    cancel() { for (const lane of lanes) if (!leaveTheLine(lane)) lane.created?.engine.handle({ cmd: "cancel" }); },
     restart() {
       let result: { ok: true } | { ok: false; error: string } = { ok: true };
-      for (const lane of lanes.values()) { if (lane !== main && !lane.created) continue; const again = restartLane(lane); if (lane === main) result = again; }
+      for (const lane of lanes) { if (front.get(lane.kind) !== lane && lane.running) continue; if (lane !== main() && !lane.created) continue; const again = restartLane(lane); if (lane === main()) result = again; }
       return result;
     },
     info() {
-      const now = connect(main);
+      const now = connect(main());
       return { model: now?.modelName ?? null, cwd: now?.cwd ?? resolve(options.cwd ?? process.cwd()), session: now?.engine.sessionId ?? null };
     },
     async stop() {
+      closing = true;
+      away.leaveAll();
+      for (const lane of lanes) lane.created?.engine.handle({ cmd: "cancel" });
       clearInterval(watching);
       await runner.close();
       await local.stop();
       await servers?.stop();
-      for (const slot of asideSlots) { await slot.created?.engine.idle(); slot.created?.engine.close(); }
-      asideSlots.clear();
-      for (const lane of lanes.values()) { await lane.created?.engine.idle(); lane.created?.engine.close(); lane.conversations.close(); }
+      for (const lane of lanes) { await lane.created?.engine.idle(); lane.created?.engine.close(); }
+      for (const lane of front.values()) lane.conversations.close();
       scheduleWatch.release();
       forgetDevices?.();
     },

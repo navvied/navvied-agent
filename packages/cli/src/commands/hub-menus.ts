@@ -30,7 +30,7 @@ const bytes = (n: number): string => (n < 1024 ? `${n} B` : n < 1_048_576 ? `${(
 
 export function hubMenus(c: MenuContext) {
   const { io } = c;
-  const link = new HubLink(c.toHub, c.replied);
+  const link = new HubLink(c.toHub, c.replied, undefined, "to the request");
   const choose = async (title: string, heading: string, rows: Row[]): Promise<number | undefined> => {
     if (!io.choose) { c.say(`${heading}\n${rows.map((r, i) => `${i + 1}. ${r.label}${r.hint ? `  ${r.hint}` : ""}`).join("\n")}`); return undefined; }
     const answer = await io.choose(title, rows, 0, { heading: [paint(io.color, "cyan", paint(io.color, "bold", heading)), paint(io.color, "dim", "Pick with ↑ ↓ and Enter. Esc goes back.")] });
@@ -99,6 +99,7 @@ export function hubMenus(c: MenuContext) {
   const parse = (arg: string): string[] => arg.trim().split(/\s+/).filter(Boolean);
 
   return {
+    link,
     onEvent(e: EngineEvent): boolean {
       if (e.ev === "computer.state") { screen = { on: e.on, ...(e.control ? { control: e.control } : {}) }; c.refresh?.(); }
       if (e.ev === "mcp.signin" && e.state === "needed") c.say(`${paint(io.color, "yellow", "!")} ${e.server} needs you to sign in. /plugins opens it.`);

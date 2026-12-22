@@ -1,4 +1,4 @@
-import { PROTOCOL_VERSION, parseEvent } from "@navvied/protocol";
+import { PROTOCOL_VERSION } from "@navvied/protocol";
 import { randomBytes } from "node:crypto";
 import type { Options } from "../args.ts";
 import { selfArgv } from "../create.ts";
@@ -9,12 +9,11 @@ import { VERSION } from "../help.ts";
 import type { IO } from "../io.ts";
 import { ALREADY_RUNNING_EXIT, READY_LINE, engineAnswers, reachEngine } from "../reach-engine.ts";
 import { startHttpServer, type HttpDeps, type HttpServer } from "./serve-http.ts";
+import { CLOSES_WITHIN_MS, askToStop } from "../stop-engine.ts";
 import { EXIT } from "./run.ts";
 
 const TOKEN_BYTES = 32;
 const BUSY_EXIT = 74;
-const CLOSES_WITHIN_MS = 10_000;
-const KEY_PROTOCOL = "navvied-key.";
 const STOPPED_LINE = "navvied-stopped";
 const USAGE = "usage: navvied engine          run this computer's engine\n       navvied engine reach    start it if it is not running, and say where it listens\n       navvied engine autostart on|off   start it when you sign in, or no longer\n       navvied engine stop     stop it; --when-idle leaves it alone while it works, --wait <seconds> lets it finish first\n";
 
@@ -25,10 +24,10 @@ export async function startEngine(options: Options, io: IO, deps: HttpDeps = {})
     return { ok: false, code: ALREADY_RUNNING_EXIT, error: `navvied's engine is already running${running ? ` (process ${running.pid}, port ${running.port})` : ""}.` };
   }
   const asked = Promise.withResolvers<void>();
-  const token = randomBytes(TOKEN_BYTES).toString("base64url");
-  const listen = (port: number): ReturnType<typeof startHttpServer> => startHttpServer({ ...options, host: "127.0.0.1", port }, { ...io, env: { ...io.env, NAVVIED_SERVE_TOKEN: token } }, { ...deps, stop: asked.resolve });
+  const token = io.env.NAVVIED_SERVE_TOKEN ?? randomBytes(TOKEN_BYTES).toString("base64url");
+  const listen = (port: number): ReturnType<typeof startHttpServer> => startHttpServer({ ...options, host: options.host ?? "127.0.0.1", port }, { ...io, env: { ...io.env, NAVVIED_SERVE_TOKEN: token } }, { ...deps, engine: true, stop: asked.resolve });
   try {
-    const started = await listenWherePossible(listen, readEngineRecord(io.env)?.port);
+    const started = await (options.port === undefined ? listenWherePossible(listen, readEngineRecord(io.env)?.port) : listen(options.port));
     if (!started.ok) { lock.release(); return { ok: false, code: EXIT.failed, error: started.error }; }
     writeEngineRecord(io.env, { pid: process.pid, port: started.server.port, token, version: VERSION, protocol: PROTOCOL_VERSION });
     return { ok: true, server: started.server, asked: asked.promise, stop: async () => { await started.server.stop(); lock.release(); } };
@@ -83,22 +82,6 @@ async function stopEngine(options: Options, io: IO): Promise<number> {
   return EXIT.ok;
 }
 
-function askToStop(record: EngineRecord, options: Options): Promise<"running" | "busy" | "lost"> {
-  const waitSeconds = options.waitSeconds ?? 0;
-  return new Promise((resolve) => {
-    const socket = new WebSocket(`ws://127.0.0.1:${record.port}/ws?since=${Number.MAX_SAFE_INTEGER}`, [`${KEY_PROTOCOL}${record.token}`]);
-    let stopping = false;
-    const end = (answer: "running" | "busy" | "lost"): void => { clearTimeout(limit); resolve(answer); socket.close(); };
-    const limit = setTimeout(() => end("lost"), waitSeconds * 1000 + CLOSES_WITHIN_MS);
-    socket.addEventListener("open", () => socket.send(JSON.stringify({ cmd: "engine.stop", ...(options.whenIdle ? { whenIdle: true, waitSeconds } : {}) })));
-    socket.addEventListener("message", (message) => {
-      const said = parseEvent(String(message.data));
-      if (said.ok && said.value.ev === "engine.busy") end("busy");
-      if (said.ok && said.value.ev === "engine.stopping") stopping = true;
-    });
-    socket.addEventListener("close", () => end(stopping ? "running" : "lost"));
-  });
-}
 
 function turnAutostart(to: "on" | "off", autostart: Autostart, io: IO): number {
   const answer = to === "on" ? autostart.on() : autostart.off();

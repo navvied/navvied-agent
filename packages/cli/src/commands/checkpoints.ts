@@ -1,6 +1,6 @@
 import type { Command, EngineEvent } from "@navvied/protocol";
 import type { Options } from "../args.ts";
-import { createEngine } from "../create.ts";
+import { openConversation } from "../conversation.ts";
 import type { IO } from "../io.ts";
 import { Renderer } from "../render.ts";
 import { EXIT } from "./run.ts";
@@ -10,11 +10,11 @@ async function withEngine(options: Options, io: IO, act: (send: (command: Comman
   const renderer = new Renderer(io, { thinking: false });
   let failed = false;
   const emit = (e: EngineEvent): void => { renderer.handle(e); if (e.ev === "error") failed = true; };
-  const created = createEngine(options, io, emit);
-  if (!created.ok) { io.stderr.write(`error: ${created.error}\n`); return EXIT.usage; }
-  const { engine } = created.value;
+  const opened = await openConversation(options, io, emit);
+  if (!opened.ok) { io.stderr.write(`error: ${opened.error}\n`); return EXIT.usage; }
+  const engine = opened.value;
   await act(async (command) => { engine.handle(command); await engine.idle(); });
-  created.value.dispose();
+  await engine.leave();
   return failed ? EXIT.failed : EXIT.ok;
 }
 

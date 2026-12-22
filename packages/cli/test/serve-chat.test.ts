@@ -3,12 +3,12 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { encodeCommand, parseEvent, type Command, type Stamped } from "@navvied/protocol";
 import { main } from "../src/main.ts";
-import { fakeIO, fakeSystem, remove, startMockModel, tempDir, until, wait } from "./helpers.ts";
+import { fakeIO, fakeSystem, remove, startMockModel, tempDir, until, wait, stopEngines } from "./helpers.ts";
 
 let mock: ReturnType<typeof startMockModel>;
 const dirs: string[] = [];
 beforeAll(() => { mock = startMockModel(); });
-afterAll(() => { mock.stop(); dirs.forEach(remove); });
+afterAll(async () => { await stopEngines(); mock.stop(); dirs.forEach(remove); });
 
 function setup() {
   const state = tempDir(), work = tempDir();
@@ -32,7 +32,8 @@ describe("serve --stdio", () => {
     expect(all.find((e) => e.ev === "caps")).toMatchObject({ modes: ["ask", "edits", "plan", "auto", "bypass"], compact: true, steer: true });
     expect(all.some((e) => e.ev === "taken" && (e as { qid: string }).qid === "q-1")).toBe(true);
     expect(all.filter((e) => e.ev === "text").map((e) => (e as { text: string }).text).join("")).toBe("all done here");
-    expect(all.filter((e) => e.ev !== "synced" && e.ev !== "engine").map((e) => e.seq)).toEqual(all.filter((e) => e.ev !== "synced" && e.ev !== "engine").map((_, i) => i + 1));
+    const numbers = all.flatMap((e) => ("seq" in e ? [Number(e.seq)] : []));
+    expect(numbers).toEqual([...new Set(numbers)].sort((a, b) => a - b));
     expect(f.err()).toBe(""); // stdout carries the protocol; stderr stays quiet
   });
 

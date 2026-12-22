@@ -1,43 +1,37 @@
-import { relayLog } from "../relay-log.ts";
-import { NotSaved, STATE_WORDS, expandCommand, findCommand, keep } from "@navvied/engine";
 import { showWarningsOn } from "../screen-warnings.ts";
+import { NotSaved, STATE_WORDS, expandCommand, findCommand } from "@navvied/engine";
 import type { ToHub } from "../providers/link.ts";
-import { PERM_MODES, encodeQr, parseEvent, qrText, type CheckpointInfo, type EngineEvent, type PermMode } from "@navvied/protocol";
+import { resolve } from "node:path";
+import { PERM_MODES, encodeQr, qrText, type CheckpointInfo, type EngineEvent, type PermMode } from "@navvied/protocol";
 import type { Options } from "../args.ts";
 import { MODE_LABEL, renderBanner } from "../banner.ts";
 import { customCommands, PluginState, SkillTrust } from "../plugins.ts";
-import { lookRefusal, saveLook } from "../look.ts";
-import { relayLogPath, accountPath, configPath, pluginStatePath, skillTrustPath, devicesPath, computerKeyPath, hostedModelsPath, isConfigured, loadConfig, rememberBashPattern, updateStampPath } from "../config.ts";
-import { signInReplacing, DEFAULT_SERVER, readAccount, type Account } from "../account.ts";
+import { lookRefusal } from "../look.ts";
+import { accountPath, configPath, pluginStatePath, skillTrustPath, computerKeyPath, hostedModelsPath, isConfigured, loadConfig, updateStampPath } from "../config.ts";
+import { DEFAULT_SERVER, readAccount } from "../account.ts";
 import { ensureHostedModels } from "../hosted-refresh.ts";
-import { disconnectThisComputer, joinFailure, relayUrlFor } from "../computer.ts";
 import { savedComputerId } from "../computer-identity.ts";
-import { DeviceDirectory } from "../device-list.ts";
-import { NEW_DEVICE_TITLE, linkedDeviceName, newDeviceSaid } from "@navvied/protocol";
 import { login, signOutScreen } from "../login-ui.ts";
 import { autoUpdate } from "./auto-update.ts";
 import { makeSuggest } from "../complete.ts";
 import { SLASH_COMMANDS } from "../slash.ts";
-import type { Created } from "../create.ts";
 import { askApproval, askPlan } from "../approval-ui.ts";
 import { answeredLines, askQuestions } from "../question-ui.ts";
 import { effortLabel, effortRows, modelRows } from "../model-ui.ts";
 import { openScreen } from "../open-screen.ts";
 import { Presenter } from "../presenter.ts";
-import { createHub } from "./hub.ts";
 import { hubMenus } from "./hub-menus.ts";
 import { listComputers } from "../account-client.ts";
-import { DEFAULT_SITE, askToPair, openWeb, type OpenedWeb } from "./web.ts";
-import { DeviceStore } from "../devices.ts";
+import { askToPair } from "./web.ts";
 import { showDevices } from "../devices-ui.ts";
-import { RelayHost } from "../relay-host.ts";
-import { whyOf } from "../why.ts";
+import { launchOf } from "../conversation.ts";
+import { EngineWindow } from "../engine-window.ts";
 import { ensureFile, memoryPathsFor, memoryRows } from "../memory-ui.ts";
 import { VERSION } from "../help.ts";
 import type { Dock, IO } from "../io.ts";
 import { expandMentions, extractAttachments, previewChips } from "../mentions.ts";
 import { Renderer, ago, paint } from "../render.ts";
-import { currentTheme } from "../theme.ts";
+import { currentTheme, resolveTheme, setTheme } from "../theme.ts";
 import { EXIT } from "./run.ts";
 
 const NAMES_ITS_OWN_FILE = /^(Read|Wrote|Changed|Could not (read|write|change))\b/;
@@ -67,7 +61,10 @@ Keys
 
 export async function chatCommand(initial: string | undefined, options: Options, io: IO): Promise<number> {
   let mode: PermMode = options.mode ?? "auto";
-  let current: Created | undefined;
+  let current: { entry: string; modelName: string; where: string; notes: string[]; cwd: string } | undefined;
+  let conversation: string | undefined;
+  let failure = "";
+  let away: { id: string; name: string } | undefined;
   const cwd = options.cwd ?? process.cwd();
   const shown = new Map<string, string>();
   const renderer = new Renderer(io, { thinking: options.thinking, status: () => ({ model: current?.modelName ?? "", mode }) });
@@ -99,13 +96,44 @@ export async function chatCommand(initial: string | undefined, options: Options,
 
   let menus: ReturnType<typeof hubMenus> | undefined;
   let modelReady: (() => void) | undefined;
+  let atRest = (): void => {};
+  const heldBack: string[] = [];
+  const sayBetweenReplies = (text: string): void => { if (busy) heldBack.push(text); else say(text); };
   const emit = (e: EngineEvent): void => {
     if ((e as { bg?: string }).bg !== undefined) {
       if (e.ev === "done") say(`${paint(io.color, "cyan", "✓")} A conversation finished in the background. /resume opens it.`);
       else if (e.ev === "approval" || e.ev === "question") say(`${paint(io.color, "yellow", "!")} A conversation in the background waits for your answer. /resume opens it.`);
       return;
     }
-    if (e.ev === "session" || e.ev === "loaded") { busy = false; approval = undefined; }
+    if (e.ev === "session" || e.ev === "loaded") { busy = false; approval = undefined; conversation = e.id; }
+    if (e.ev === "viewing") {
+      failure = e.error ?? "";
+      current = e.model ? { entry: e.model.entry, modelName: e.model.name, where: e.model.where, notes: e.rules, cwd: e.folder } : undefined;
+      if (current) modelReady?.();
+      dock?.refresh();
+      return;
+    }
+    if (e.ev === "place.asking") { void answerServer(e); return; }
+    if (e.ev === "place.asked") return;
+    if (e.ev === "place.state") {
+      const name = placeNames.get(e.place) ?? "the server";
+      if (e.state === "ready") { away = { id: e.place, name }; say(`${paint(io.color, "cyan", "✓")} Working on ${paint(io.color, "bold", name)}. /ssh goes back to this computer.`); }
+      else if (e.state === "installing") say(paint(io.color, "dim", "Installing navvied on the server."));
+      else if (e.state === "connecting") say(paint(io.color, "dim", `Connecting to ${name}.`));
+      else if (e.state === "lost") warn(`The connection to ${name} was lost. Connecting again.`);
+      else { away = undefined; warn(e.said ?? `${name} could not be reached.`); }
+      dock?.refresh();
+      marker();
+      return;
+    }
+    if (e.ev === "places") { for (const p of e.items) placeNames.set(p.id, p.name); return; }
+    if (e.ev === "device.asking") { void answerDevice(e); return; }
+    if (e.ev === "device.asked") { deviceAsked.get(e.id)?.abort(); return; }
+    if (e.ev === "device.added") { warn(`${e.title}. ${e.said}`); return; }
+    if (e.ev === "computer.notice") { warn(e.said); return; }
+    if (e.ev === "look") { setTheme(resolveTheme({ theme: e.theme, accent: e.accent }, io.env)); dock?.refresh(); return; }
+    if (e.ev === "copy") say(paint(io.color, "dim", e.state === "made" ? "This conversation works in a copy of the project, because another conversation is working in this folder. /merge brings its changes into the folder; /discard deletes them." : e.state === "merged" ? `Merged into the folder: ${e.files?.join(", ") || "nothing had changed"}.` : e.state === "dropped" ? "The copy was discarded." : `Nothing was merged: ${e.files?.length ? `${e.files.join(", ")} changed in both places` : e.said ?? "the folder has changes that are in the way"}.`));
+    if (e.ev === "queued" && e.place !== undefined) say(paint(io.color, "dim", e.place > 1 ? `Waiting for its turn: ${e.place - 1} ahead.` : "Waiting for its turn. It starts when another conversation is done."));
     if (e.ev === "taken") busy = true;
     if (menus?.onEvent(e)) return;
     view.handle(e);
@@ -113,13 +141,14 @@ export async function chatCommand(initial: string | undefined, options: Options,
     if (e.ev === "caps") {
       const before = capsNow;
       capsNow = e;
+      const named = e.models?.find((m) => m.current)?.name;
+      if (away && current && named) current = { ...current, modelName: named };
       modes = e.modes;
-      queueMicrotask(() => { current = hub.created() ?? current; if (current) modelReady?.(); });
       const was = before?.models?.find((m) => m.current), now = e.models?.find((m) => m.current);
       if (switching && now && now.id !== was?.id) {
         switching = false;
         if (switchingHandover) switchingHandover = false;
-        else say(`${paint(io.color, "cyan", "✓")} Now using ${paint(io.color, "bold", now.name)}. Your next message goes to it.`);
+        else sayBetweenReplies(`${paint(io.color, "cyan", "✓")} Now using ${paint(io.color, "bold", now.name)}. Your next message goes to it.`);
         if (summarised) say(paint(io.color, "dim", "The conversation was longer than its memory, so the earliest messages were summarised.\nNothing was deleted: /checkpoints still has every change."));
       }
       if (before && e.effort !== before.effort) say(`${paint(io.color, "cyan", "✓")} Effort is now ${e.effort ? effortLabel(e.effort) : "Auto"}. Your next message uses it.`);
@@ -134,8 +163,6 @@ export async function chatCommand(initial: string | undefined, options: Options,
     if (e.ev === "checkpoints") { listed = e.items; if (checkpointsAsked) { checkpointsAsked = false; void chooseCheckpoint(e.items); } }
     if (e.ev === "found" && searchAsked === e.query) { searchAsked = undefined; void chooseHit(e.query, e.items); }
     if (e.ev === "sessions" && listAsked) { listAsked = false; void menus?.conversations(e.items); }
-    if (e.ev === "session") current = hub.created() ?? current;
-    if (e.ev === "loaded") current = hub.created() ?? current;
     if (e.ev === "loaded") say(`${paint(io.color, "cyan", "✓")} Opened ${e.items ? `a conversation of ${e.items.length} step${e.items.length === 1 ? "" : "s"}` : "a conversation"}. Your next message continues it.${e.items?.length ? `\n${e.items.slice(-4).map((i) => paint(io.color, "dim", `  ${i.k === "user" ? "you" : i.k === "assistant" ? "navvied" : "tool"}: ${i.text.replace(/\s+/g, " ").slice(0, 100)}`)).join("\n")}` : ""}`);
     if (e.ev === "restore" && e.preview && e.changes.length) {
       restoring = e.id;
@@ -148,68 +175,69 @@ export async function chatCommand(initial: string | undefined, options: Options,
         : paint(io.color, "dim", "Nothing changed."));
       marker();
     }
-    if (e.ev === "done") { busy = false; approval = undefined; switching = false; if (proposed && mode === "plan" && presenter && io.choose) void answerPlan(); else marker(); }
+    if (e.ev === "done") { busy = false; heldBack.splice(0).forEach(say); atRest(); approval = undefined; switching = false; if (proposed && mode === "plan" && presenter && io.choose) void answerPlan(); else marker(); }
   };
 
   if (io.interactive) await ensureHostedModels(io, options);
-  const devices = new DeviceStore(devicesPath(io.env));
-  const stopShowingWarnings = io.interactive ? showWarningsOn((text) => say(`${paint(io.color, "yellow", "!")} ${text}`)) : undefined;
-  const hub = createHub(options, io, { watch: false, devices, engine: io.interactive === true, onSignedIn: (a) => joinAccount(a), onSignOut: (a) => leaveAccountHere(a) });
-  const parsedTo = (take: (e: EngineEvent) => void) => (line: string): void => { const parsed = parseEvent(line); if (parsed.ok) take(parsed.value); };
-  const toHub: ToHub = (cmd, reply) => { hub.command(JSON.stringify(cmd), parsedTo(reply)); };
+  const warn = (said: string): void => say(`${paint(io.color, "yellow", "!")} ${said}`);
+  const stopShowingWarnings = io.interactive ? showWarningsOn(warn) : undefined;
+  const deviceAsked = new Map<string, AbortController>();
+  const placeNames = new Map<string, string>();
+  const answerServer = async (e: Extract<EngineEvent, { ev: "place.asking" }>): Promise<void> => {
+    const print = /(SHA256:[A-Za-z0-9+/=]+|MD5(?::[0-9a-f]{2})+)/.exec(e.prompt)?.[1];
+    if (e.secret) {
+      const typed = await io.secret?.(e.prompt, { heading: [paint(io.color, "cyan", paint(io.color, "bold", placeNames.get(e.place) ?? "The server"))] });
+      command({ cmd: "place.answer", id: e.id, ...(typeof typed === "string" ? { text: typed } : { no: true }) });
+      return;
+    }
+    const heading = [paint(io.color, "cyan", paint(io.color, "bold", placeNames.get(e.place) ?? "The server")), print ? "This server is new to this computer. Check its fingerprint before you trust it." : e.prompt];
+    const picked = await io.choose?.("Trust this server?", [{ label: "Trust it" }, { label: "No" }], 1, { heading, ...(print ? { body: [print] } : {}) });
+    command({ cmd: "place.answer", id: e.id, text: picked === 0 ? "yes" : "no" });
+  };
+  const chooseServer = async (): Promise<void> => {
+    const got = await link.call("places", { cmd: "places" });
+    if (typeof got === "string") { warn(got); marker(); return; }
+    for (const p of got.items) placeNames.set(p.id, p.name);
+    const saved = got.items, picks = got.configured.filter((host) => !saved.some((p) => p.host === host));
+    const rows = [{ label: "This computer", ...(away ? {} : { hint: "In use now." }) }, ...saved.map((p) => ({ label: p.name, hint: away?.id === p.id ? "In use now." : p.host })), ...picks.map((host) => ({ label: host, hint: "From your SSH configuration" })), { label: "Add a server" }];
+    if (!io.choose) { say(rows.map((r) => r.label).join("\n")); marker(); return; }
+    const picked = await io.choose("Where should it run?", rows, 0, { heading: [paint(io.color, "cyan", paint(io.color, "bold", "Where should it run?"))] });
+    if (typeof picked !== "number") { marker(); return; }
+    if (picked === 0) { if (away) { command({ cmd: "place" }); say(`${paint(io.color, "cyan", "✓")} Back on this computer.`); away = undefined; } marker(); return; }
+    const place = saved[picked - 1];
+    const host = place ? undefined : picked - 1 - saved.length < picks.length ? picks[picked - 1 - saved.length] : await io.text?.("Server", "", { heading: [paint(io.color, "cyan", paint(io.color, "bold", "Add a server")), "user@hostname, or a name from your SSH configuration"] });
+    if (place) { command({ cmd: "place", id: place.id }); return; }
+    if (typeof host !== "string" || !host.trim()) { marker(); return; }
+    const added = await link.call("places", { cmd: "place.add", host: host.trim() });
+    if (typeof added === "string") { warn(added); marker(); return; }
+    for (const p of added.items) placeNames.set(p.id, p.name);
+    if (added.added) command({ cmd: "place", id: added.added });
+  };
+  const answerDevice = async (e: Extract<EngineEvent, { ev: "device.asking" }>): Promise<void> => {
+    const withdrawn = new AbortController();
+    deviceAsked.set(e.id, withdrawn);
+    const choice = await askToPair(io, { origin: e.origin, code: e.code }, withdrawn.signal);
+    deviceAsked.delete(e.id);
+    if (!withdrawn.signal.aborted) command({ cmd: "device.answer", id: e.id, choice });
+  };
+  const launch = (model?: string): object => ({ ...launchOf({ ...options, session: undefined, cwd }, io), ...(model ? { model } : {}) });
+  const engine = new EngineWindow(io, {
+    event: (e) => emit(e),
+    questions: Boolean(presenter && io.choose),
+    conversation: () => conversation,
+    launch: (earlier) => { busy = false; return { ...launch(), ...((earlier ?? options.session) ? { session: earlier ?? options.session } : {}) }; },
+    lost: (error) => { warn(error.message); requestQuit(); },
+  });
+  const toHub: ToHub = (cmd, reply) => { engine.send(options.kind && !("kind" in cmd) ? { ...cmd, kind: options.kind } : cmd, reply); };
   const replied = (e: EngineEvent): void => { if (e.ev === "error") view.handle(e); else emit(e); };
   const command = (cmd: object): void => { toHub(cmd, replied); };
   menus = hubMenus({
     io, toHub, replied, say, marker, busy: () => busy, refresh: () => dock?.refresh(), switching: (handover) => { switching = true; switchingHandover = handover; summarised = false; },
     computers: async () => { const account = readAccount(accountPath(io.env, options.config)); return account ? (await listComputers(io.fetch, account)).filter((c) => c.id !== savedComputerId(computerKeyPath(io.env))).map((c) => ({ id: c.id, name: c.name })) : []; },
   });
-  let web: OpenedWeb | undefined;
-  const directory = new DeviceDirectory(devices);
-  hub.serveDevices(directory);
-  let remote: RelayHost | undefined;
-  const keyFile = computerKeyPath(io.env);
-  const linkLog = relayLog(relayLogPath(io.env), (said) => { io.stderr.write(`${said}\n`); });
-  const relay = (): RelayHost => (remote ??= new RelayHost({
-    url: io.env.NAVVIED_RELAY_URL ?? relayUrlFor(readAccount(accountPath(io.env, options.config))?.server ?? DEFAULT_SITE), site: options.site ?? io.env.NAVVIED_WEB_URL ?? DEFAULT_SITE, hub, store: devices, devices: directory, keyFile, send: io.fetch, ask: (q, withdrawn) => askToPair(io, q, withdrawn),
-    replaced: () => say("Another navvied is now using this computer's link, so this one stopped sharing. Close the other one, or run /remote here again."),
-    newDevice: ({ name }) => say(`${paint(io.color, "yellow", "!")} ${NEW_DEVICE_TITLE}. ${newDeviceSaid({ name, via: "account" })}`),
-    signedOut: (ended) => {
-      const newer = signInReplacing(accountPath(io.env, options.config), ended);
-      if (newer) void joinAccount(newer);
-      else say("You were signed out of your navvied account. Type /login to sign in again.");
-    },
-    warned: (_kind, said) => warn(said),
-    log: linkLog,
-  }));
-  const warn = (said: string): void => say(`${paint(io.color, "yellow", "!")} ${said}`);
-  const startFailed = (error: unknown): void => linkLog(`navvied relay: the link to the relay could not be started: ${whyOf(error)}`);
-  const joinAccount = async (account: Account): Promise<void> => {
-    try { await relay().join(account); } catch (error) {
-      const { said, detail } = joinFailure(error);
-      warn(said);
-      linkLog(detail);
-      await relay().start().catch(startFailed);
-    }
-  };
-  const leaveAccountHere = async (account: Account): Promise<void> => {
-    relay().leave();
-    await disconnectThisComputer(io.fetch, account, keyFile).catch((error: unknown) => linkLog(`navvied: this computer could not be removed from the account: ${whyOf(error)}`));
-  };
-  const signedIn = io.interactive ? readAccount(accountPath(io.env, options.config)) : undefined;
-  if (signedIn) void joinAccount(signedIn);
-  else if (io.interactive && devices.list().some((d) => d.kind === "relay")) void relay().start().catch(startFailed);
-  const broadcast = parsedTo(emit);
-  hub.attach({ owner: true, send: (line) => { broadcast(String(line)); }, ...(presenter && io.choose ? { questions: true as const } : {}) }, 0);
-  const start = (): boolean => {
-    const restarted = hub.restart();
-    if (!restarted.ok) { say(`${paint(io.color, "yellow", "!")} ${restarted.error}`); return false; }
-    current = hub.created();
-    return true;
-  };
-  if (isConfigured(options, io)) {
-    if (!hub.created()) { say(`${paint(io.color, "yellow", "!")} ${hub.error()}`); stopShowingWarnings?.(); return EXIT.usage; }
-    current = hub.created();
-  }
+  const { link } = menus;
+  try { await engine.join(); } catch (error) { warn(error instanceof Error ? error.message : String(error)); stopShowingWarnings?.(); return EXIT.failed; }
+  if (!current && isConfigured(options, io)) { warn(failure); engine.leave(); stopShowingWarnings?.(); return EXIT.usage; }
   const welcome = (): void => {
     io.stderr.write(`${renderBanner({
       version: VERSION, cwd: current?.cwd ?? cwd, mode, home: io.env.HOME ?? io.env.USERPROFILE, ...(options.kind === "chat" ? { chat: true } : {}),
@@ -258,17 +286,14 @@ export async function chatCommand(initial: string | undefined, options: Options,
   const answerApproval = async (e: Extract<EngineEvent, { ev: "approval" }>): Promise<void> => {
     const answer = await askApproval(io, e, presenter?.pendingTool, current?.cwd ?? cwd, process.stdout.columns ?? 80);
     approval = undefined;
-    if (answer.pattern) {
-      const saved = rememberBashPattern(configPath(io.env, options.config), answer.pattern);
-      say(saved.ok ? `${paint(io.color, "cyan", "✓")} Will always allow "${answer.pattern}" from now on.` : `${paint(io.color, "yellow", "!")} Could not save that: ${saved.error}`);
-    }
-    current?.engine.handle({ cmd: "approve", id: e.id, optionId: answer.optionId, ...(answer.input !== undefined ? { input: answer.input } : {}) });
+    if (answer.pattern) say(`${paint(io.color, "cyan", "✓")} Will always allow "${answer.pattern}" from now on.`);
+    command({ cmd: "approve", id: e.id, optionId: answer.optionId, ...(answer.pattern ? { pattern: answer.pattern } : {}), ...(answer.input !== undefined ? { input: answer.input } : {}) });
   };
 
   const answerQuestion = async (e: Extract<EngineEvent, { ev: "question" }>): Promise<void> => {
     const answers = await askQuestions(io, e);
     for (const line of answeredLines(io.color, e, answers)) say(line);
-    current?.engine.handle({ cmd: "answer", id: e.id, answers });
+    command({ cmd: "answer", id: e.id, answers });
   };
 
   const answerPlan = async (): Promise<void> => {
@@ -291,7 +316,7 @@ export async function chatCommand(initial: string | undefined, options: Options,
     proposed = false;
     const qid = crypto.randomUUID();
     shown.set(qid, text);
-    current.engine.handle({ cmd: "prompt", ...attach(text, current.cwd), qid, mode, ...(effortFlag ? { effort: effortFlag } : {}) });
+    command({ cmd: "prompt", ...attach(text, current.cwd), qid, mode, ...(effortFlag ? { effort: effortFlag } : {}) });
   };
 
   const setMode = (m: PermMode): void => { mode = m; if (m !== "plan") before = m; };
@@ -300,7 +325,7 @@ export async function chatCommand(initial: string | undefined, options: Options,
   let wake!: (v: typeof QUIT) => void;
   const quitSignal = new Promise<typeof QUIT>((resolve) => { wake = resolve; });
   const requestQuit = (): void => { quit = true; wake(QUIT); };
-  const slash = (line: string): void => {
+  const slash = async (line: string): Promise<void> => {
     const [name = "", arg = ""] = line.slice(1).trim().split(/\s+/, 2);
     switch (name) {
       case "help": say(CHAT_HELP); break;
@@ -312,20 +337,20 @@ export async function chatCommand(initial: string | undefined, options: Options,
       case "go":
         if (!proposed) { say("there is no plan to approve"); break; }
         setMode(before); send("The plan is approved. Implement it now."); return;
-      case "compact": current?.engine.handle({ cmd: "compact" }); busy = true; working(); return;
+      case "compact": command({ cmd: "compact" }); busy = true; working(); return;
       case "checkpoints":
         if (io.choose) checkpointsAsked = true;
-        current?.engine.handle({ cmd: "checkpoints" });
+        command({ cmd: "checkpoints" });
         break;
       case "restore": {
         const target = listed[Number(arg) - 1];
         if (!listed.length) say("Run /checkpoints first to see the list, then /restore <number>.");
         else if (!target) say(`There is no checkpoint ${arg || "(none given)"}. Pick a number from /checkpoints.`);
-        else current?.engine.handle({ cmd: "restore", id: target.id, preview: true });
+        else { const shown = await link.call("restore", { cmd: "restore", id: target.id, preview: true }); if (typeof shown === "string") warn(shown); }
         break;
       }
-      case "clear": if (!current) say("nothing to clear yet"); else if (busy) { command({ cmd: "new" }); current = hub.created() ?? current; say("new conversation (the one being answered goes on in the background)"); } else if (start()) say("new conversation"); break;
-      case "session": say(current?.engine.sessionId ?? ""); break;
+      case "clear": if (!current) say("nothing to clear yet"); else { say(busy ? "new conversation (the one being answered goes on in the background)" : "new conversation"); command({ cmd: "new" }); } break;
+      case "session": say(conversation ?? ""); break;
       case "steps": {
         const log = presenter?.steps ?? [];
         if (!log.length) { say("No steps yet in this turn."); break; }
@@ -338,17 +363,20 @@ export async function chatCommand(initial: string | undefined, options: Options,
         else say(`${paint(io.color, "bold", last.title)}\n${last.text.trimEnd()}`);
         break;
       }
+      case "ssh": void chooseServer().catch(sayNotSaved); return;
+      case "merge": command({ cmd: "copy.merge" }); return;
+      case "discard": command({ cmd: "copy.drop" }); return;
       case "schedule": menus?.schedule(); return;
       case "folder": void menus?.folder(); return;
       case "plugins": menus?.plugins(); return;
       case "providers": void connect().catch(sayNotSaved); return;
       case "tools": menus?.tools(); return;
       case "agents": menus?.agents(); return;
-      case "screen": menus?.screen(() => current?.engine.handle({ cmd: "cancel" })); return;
+      case "screen": menus?.screen(() => command({ cmd: "cancel" })); return;
       case "open": void openScreen(io, presenter?.files.list() ?? [], say).then(marker); return;
       case "artifacts": menus?.artifacts(); return;
       case "import": menus?.import(); return;
-      case "move": case "copy": menus?.transfer(name as "move" | "copy", arg, current?.engine.sessionId ?? null); return;
+      case "move": case "copy": menus?.transfer(name as "move" | "copy", arg, conversation ?? null); return;
       case "search":
         if (!arg.trim()) say("usage: /search <words>   finds earlier conversations by what was said in them");
         else if (!current) say("add a model first: /providers");
@@ -378,12 +406,6 @@ export async function chatCommand(initial: string | undefined, options: Options,
     marker();
   };
 
-  const stopAndWait = async (): Promise<void> => {
-    if (!busy || !current) return;
-    current.engine.handle({ cmd: "cancel" });
-    await current.engine.idle();
-  };
-
   const chooseHit = async (query: string, hits: readonly { id: string; title: string; snippet: string; updated: number }[]): Promise<void> => {
     if (!hits.length) { say(`Nothing found for "${query}".`); marker(); return; }
     if (!io.choose) { say(hits.map((h, i) => `${i + 1}. ${h.title}\n   ${h.snippet}`).join("\n")); marker(); return; }
@@ -402,7 +424,7 @@ export async function chatCommand(initial: string | undefined, options: Options,
     const answer = await io.choose("Which checkpoint?", rows, 0, { heading: head });
     const picked = typeof answer === "number" ? items[answer] : undefined;
     if (!picked) { marker(); return; }
-    current?.engine.handle({ cmd: "restore", id: picked.id, preview: true });
+    command({ cmd: "restore", id: picked.id, preview: true });
   };
 
   const confirmRestore = async (e: Extract<EngineEvent, { ev: "restore" }>): Promise<void> => {
@@ -412,7 +434,7 @@ export async function chatCommand(initial: string | undefined, options: Options,
     const head = [paint(io.color, "cyan", paint(io.color, "bold", "Restore this checkpoint?")), paint(io.color, "dim", "This changes files in your project; it never touches the conversation.")];
     const answer = await io.choose?.(`Restore ${e.changes.length} file${e.changes.length === 1 ? "" : "s"}?`, [{ label: "Yes, restore" }, { label: "No, keep it as it is" }], 1, { heading: head, body });
     restoring = undefined;
-    if (answer === 0) current?.engine.handle({ cmd: "restore", id: e.id });
+    if (answer === 0) command({ cmd: "restore", id: e.id });
     else marker();
   };
 
@@ -431,13 +453,15 @@ export async function chatCommand(initial: string | undefined, options: Options,
       command({ cmd: "model", id: action.id });
       return;
     }
-    await stopAndWait();
+    if (busy) command({ cmd: "cancel" });
     options.model = action.name;
     effortFlag = undefined;
-    if (start()) {
+    await engine.look(launch());
+    if (!current) warn(failure);
+    else {
       dock?.clear();
       welcome();
-      say(`${paint(io.color, "cyan", "✓")} Now using ${paint(io.color, "bold", current?.modelName ?? action.name)}. This is a new conversation, because it runs in a different program.`);
+      say(`${paint(io.color, "cyan", "✓")} Now using ${paint(io.color, "bold", current.modelName)}. This is a new conversation, because it runs in a different program.`);
     }
     marker();
   };
@@ -449,7 +473,7 @@ export async function chatCommand(initial: string | undefined, options: Options,
     const head = [paint(io.color, "cyan", paint(io.color, "bold", "Effort")), paint(io.color, "dim", "Pick with ↑ ↓ and Enter. Applies from your next message.")];
     const answer = await io.choose("How hard should it think?", rows, Math.max(0, rows.findIndex((r) => r.level === (capsNow?.effort ?? "auto"))), { heading: head });
     const row = typeof answer === "number" ? rows[answer] : undefined;
-    if (row) { effortFlag = undefined; current?.engine.handle({ cmd: "effort", level: row.level }); }
+    if (row) { effortFlag = undefined; command({ cmd: "effort", level: row.level }); }
     marker();
   };
 
@@ -457,14 +481,13 @@ export async function chatCommand(initial: string | undefined, options: Options,
     if (!io.choose || !io.text || !io.secret || !io.work) { say("Signing in needs a terminal. Run navvied in a terminal and type /login."); marker(); return; }
     const paths = {
       account: accountPath(io.env, options.config), models: hostedModelsPath(io.env),
-      onSignedIn: joinAccount,
-      onSignOut: leaveAccountHere,
-      log: linkLog,
+      log: (line: string) => { io.stderr.write(`${line}\n`); },
     };
     const account = readAccount(paths.account);
     if (logout && !account) { say("You are not signed in."); marker(); return; }
     const c = io.color;
     const outcome = logout && account ? await signOutScreen(io, account, paths) : await login(io, paths, account, io.env.NAVVIED_SERVER ?? DEFAULT_SERVER);
+    command({ cmd: "account.refresh" });
     if (outcome.kind === "choose-model") return chooseModel();
     if (outcome.kind === "signed-in") {
       const names = outcome.models;
@@ -477,8 +500,8 @@ export async function chatCommand(initial: string | undefined, options: Options,
     try { return `\n\n${qrText(encodeQr(link, "L")).split("\n").map((l) => `  ${l}`).join("\n")}`; } catch { return ""; }
   };
   const pairDevice = async (): Promise<void> => {
-    const made = await relay().pair(linkedDeviceName(devices.list().filter((d) => d.kind === "relay").length + 1)).catch((e: Error) => e);
-    if (made instanceof Error) say(`${paint(io.color, "yellow", "!")} ${made.message}`);
+    const made = await link.call("remote.link", { cmd: "remote.link" });
+    if (typeof made === "string") warn(made);
     else {
       const c = io.color;
       say(`${paint(c, "cyan", "✓")} Open this address on the other device. It carries the key, so keep it private:\n\n  ${paint(c, "bold", made.link)}${qrUnder(made.link)}\n\n  ${paint(c, "dim", `It works for ${Math.round(made.expiresInSeconds / 60)} minutes. You will be asked here before it connects.`)}`);
@@ -503,8 +526,7 @@ export async function chatCommand(initial: string | undefined, options: Options,
       else if (action?.kind === "add") {
         const note = await io.text?.("What should it remember?", "", { heading: head });
         if (typeof note === "string" && note.trim()) {
-          const result = keep(paths, { action: "add", scope: "project", text: note }, { today: new Date().toISOString().slice(0, 10), origin: "user" });
-          say(`${result.startsWith("Remembered") ? `${paint(io.color, "cyan", "✓")} Remembered for this project: ${note.replace(/\s+/g, " ").trim()}` : result}`);
+          command({ cmd: "memory.add", scope: "project", text: note });
         }
       }
       break;
@@ -513,33 +535,34 @@ export async function chatCommand(initial: string | undefined, options: Options,
   };
 
   const manageDevices = async (): Promise<void> => {
-    await showDevices(io, directory, say);
+    const listed = async (cmd: object): Promise<Extract<EngineEvent, { ev: "devices" }> | string> => link.call("devices", cmd);
+    await showDevices(io, {
+      list: async () => { const got = await listed({ cmd: "devices" }); return typeof got === "string" ? [] : got.items; },
+      remove: async (id) => { const got = await listed({ cmd: "devices.remove", id }); return typeof got !== "string" && got.failed === undefined; },
+    }, say);
     marker();
   };
 
   const openPage = async (): Promise<void> => {
-    if (web) { io.system.open(web.link); say(`The page is open. It shows this conversation: ${paint(io.color, "dim", web.site)}`); marker(); return; }
-    const opened = await openWeb(options, io, hub, devices);
-    if (!opened.ok) say(`${paint(io.color, "yellow", "!")} ${opened.error}`);
+    const made = await link.call("web.link", { cmd: "web.link", ...(options.site ? { site: options.site } : {}) });
+    if (typeof made === "string") warn(made);
     else {
-      web = opened.opened;
-      say(`Opening ${paint(io.color, "bold", web.site)} in your browser. It will ask you here before it connects.\nIt shows this same conversation, so you can keep going there.`);
+      io.system.open(made.link);
+      say(`Opening ${paint(io.color, "bold", made.site)} in your browser.\nIt shows this same conversation, so you can keep going there.`);
     }
     marker();
   };
 
   const look = (name: string, arg: string): void => {
-    const path = configPath(io.env, options.config);
-    const refusal = lookRefusal(name === "theme" ? { theme: arg } : { accent: arg }, currentTheme());
+    const change = name === "theme" ? { theme: arg } : { accent: arg };
+    const refusal = lookRefusal(change, currentTheme());
     if (refusal) { say(refusal); return; }
-    const saved = saveLook(path, io.env, name === "theme" ? { theme: arg } : { accent: arg });
-    if (!saved.ok) { say(`${paint(io.color, "yellow", "!")} ${saved.error}`); return; }
-    say(`${paint(io.color, "cyan", "●")} ${name} is now ${arg}`);
+    void link.call("look", { cmd: "look.set", ...change }).then((now) => { say(typeof now === "string" ? `${paint(io.color, "yellow", "!")} ${now}` : `${paint(io.color, "cyan", "●")} ${name} is now ${arg}`); });
   };
 
   let interrupts = 0;
   const off = io.onInterrupt(() => {
-    if (busy && interrupts === 0) { interrupts = 1; current?.engine.handle({ cmd: "cancel" }); say("cancelling…"); setTimeout(() => { interrupts = 0; }, 2000).unref?.(); }
+    if (busy && interrupts === 0) { interrupts = 1; command({ cmd: "cancel" }); say("cancelling…"); setTimeout(() => { interrupts = 0; }, 2000).unref?.(); }
     else requestQuit();
   });
 
@@ -561,7 +584,7 @@ export async function chatCommand(initial: string | undefined, options: Options,
       return;
     }
     if (key === "escape") {
-      if (busy && interrupts === 0) { current?.engine.handle({ cmd: "cancel" }); say("cancelling…"); }
+      if (busy && interrupts === 0) { command({ cmd: "cancel" }); say("cancelling…"); }
       return;
     }
     const next = modes[(modes.indexOf(mode) + 1) % modes.length];
@@ -574,21 +597,21 @@ export async function chatCommand(initial: string | undefined, options: Options,
   const answerOrSend = (line: string): void | Promise<void> => {
     if (!line.trim()) { if (!current && !busy) return connect(); marker(); return; }
     if (restoring && /^(y|yes|n|no)$/i.test(line)) {
-      if (/^y/i.test(line)) current?.engine.handle({ cmd: "restore", id: restoring }); else say("not restored");
+      if (/^y/i.test(line)) command({ cmd: "restore", id: restoring }); else say("not restored");
       restoring = undefined;
       marker();
     } else if (approval && /^(y|yes|n|no)$/i.test(line)) {
-      current?.engine.handle({ cmd: "approve", id: approval, optionId: /^y/i.test(line) ? "allow" : "deny" });
+      command({ cmd: "approve", id: approval, optionId: /^y/i.test(line) ? "allow" : "deny" });
       approval = undefined;
     } else if (/^\/model\s*$/.test(line)) return chooseModel();
     else if (/^\/(connect|setup)\s*$/.test(line)) return busy ? say("wait for the current turn to finish") : connect();
-    else if (line.startsWith("/")) slash(line);
+    else if (line.startsWith("/")) return slash(line);
     else if (!current) return connect(line);
     else if (busy) {
       const qid = crypto.randomUUID();
       shown.set(qid, line);
       presenter?.queue(qid, line);
-      current?.engine.handle({ cmd: "prompt", ...(current ? attach(line, current.cwd) : { text: line }), qid, mode });
+      command({ cmd: "prompt", ...(current ? attach(line, current.cwd) : { text: line }), qid, mode });
     }
     else send(line);
   };
@@ -604,13 +627,11 @@ export async function chatCommand(initial: string | undefined, options: Options,
     await answerOrSend(next.value);
   }
 
-  if (quit && busy) current?.engine.handle({ cmd: "cancel" });
+  if (!quit && busy) await Promise.race([new Promise<void>((done) => { atRest = done; }), quitSignal]);
   off();
   offKeys?.();
   presenter?.stop();
-  await web?.server.stop();
-  remote?.stop();
-  await hub.stop();
+  engine.leave();
   stopChecking();
   dock?.release();
   stopShowingWarnings?.();

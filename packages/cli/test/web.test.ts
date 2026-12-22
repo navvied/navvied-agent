@@ -1,6 +1,7 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { main } from "../src/main.ts";
-import { askToPair, connectLink } from "../src/commands/web.ts";
+import { askToPair } from "../src/commands/web.ts";
+import { connectLink } from "../src/connect-link.ts";
 import { fakeIO, fakeSystem, remove, startMockModel, tempDir, until } from "./helpers.ts";
 
 const mock = startMockModel();
@@ -17,7 +18,7 @@ describe("navvied web", () => {
   test("starts the engine, opens the page with the address and key after the #, and stops on Ctrl+C", async () => {
     const system = fakeSystem();
     const f = fakeIO({ env: env(), system });
-    const running = main(["web", "--port", "0", "--site", "https://beta.example"], f.io);
+    const running = main(["web", "--site", "https://beta.example"], f.io);
     await until(() => system.opened.length > 0);
     const link = new URL(system.opened[0]!);
     expect(link.origin).toBe("https://beta.example");

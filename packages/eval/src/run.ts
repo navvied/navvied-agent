@@ -1,4 +1,5 @@
-import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { enginePath } from "../../cli/src/config.ts";
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { gitEnv } from "../../engine/src/git-env.ts";
 import { join } from "node:path";
 import { LineSplitter, parseEvent, type PlanEntry } from "@navvied/protocol";
@@ -233,6 +234,7 @@ export async function runTask(task: Task, opts: RunOptions): Promise<TaskResult>
     stderr += err;
     if (exitCode !== 0) break;
   }
+  if (!other && existsSync(enginePath(env))) await Bun.spawn([program!, ...base, "engine", "stop"], { env, stdin: "ignore", stdout: "ignore", stderr: "ignore" }).exited;
   config.remove();
   // A secret the agent was given never reaches a result, a trace or a kept folder, whatever the agent or the model printed.
   const secrets = secretsOf([opts.env?.NAVVIED_API_KEY, opts.key], process.env, opts.env ?? {});

@@ -29,6 +29,7 @@ const unstarted = (job: Job) => (error: unknown): Finished => {
 
 export class JobRunner implements TaskDesk {
   readonly #going = new Map<string, Going>();
+  readonly #due = new Map<string, Promise<Finished>>();
   readonly #refused = new Set<string>();
   #watch: OriginWatch | undefined;
   #timer: ReturnType<typeof setTimeout> | undefined;
@@ -62,7 +63,12 @@ export class JobRunner implements TaskDesk {
       .then((f) => { this.#keepEnd(job.id, f, began); return f; })
       .finally(() => { this.#going.delete(job.id); this.o.changed?.(); this.#arm(); });
     going.ended = ended;
+    if (due !== undefined) this.#due.set(job.id, ended);
     return ended;
+  }
+
+  takeDue(): { id: string; ended: Promise<Finished> }[] {
+    return [...this.#due].map(([id, ended]) => { this.#due.delete(id); return { id, ended }; });
   }
 
   startDue(): DueRound {

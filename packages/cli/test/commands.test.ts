@@ -7,12 +7,12 @@ import { skillHash } from "../../engine/src/index.ts";
 import { skillTrustPath } from "../src/config.ts";
 import { SkillTrust } from "../src/plugins.ts";
 import { main } from "../src/main.ts";
-import { fakeIO, remove, startMockModel, tempDir, until } from "./helpers.ts";
+import { fakeIO, remove, startMockModel, tempDir, until, stopEngines } from "./helpers.ts";
 
 let mock: ReturnType<typeof startMockModel>;
 const dirs: string[] = [];
 beforeAll(() => { mock = startMockModel(); });
-afterAll(() => { mock.stop(); dirs.forEach(remove); });
+afterAll(async () => { await stopEngines(); mock.stop(); dirs.forEach(remove); });
 
 /** An isolated environment: the mock model, and state kept in a throw-away directory. */
 function setup(extra: Record<string, string> = {}) {

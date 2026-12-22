@@ -3,12 +3,13 @@ import { paint } from "../render.ts";
 import type { IO } from "../io.ts";
 import type { Decision } from "../pairing.ts";
 import { EXIT } from "./run.ts";
-import type { DeviceStore } from "../devices.ts";
-import type { Hub } from "./hub.ts";
-import { parseOrigin, startHttpServer, type HttpServer } from "./serve-http.ts";
+import type { EngineEvent } from "@navvied/protocol";
+import { isConfigured } from "../config.ts";
+import { leaveEngine } from "../conversation.ts";
+import { viewEngine, type EngineView } from "../engine-view.ts";
+import { engineRuns, reachEngine } from "../reach-engine.ts";
 
 export const DEFAULT_SITE = "https://navvied.com";
-const PORTS = [8787, 8788, 8789, 8790];
 
 export async function askToPair(io: IO, question: { origin: string; code: string }, withdrawn?: AbortSignal): Promise<Decision> {
   if (!io.choose) return "no";
@@ -30,39 +31,39 @@ export async function askToPair(io: IO, question: { origin: string; code: string
   return answer === 0 ? "once" : answer === 1 ? "always" : "no";
 }
 
-export function connectLink(site: string, address: string, token: string): string {
-  return `${site.replace(/\/+$/, "")}/#connect=${encodeURIComponent(address)}&key=${token}`;
-}
-
-export interface OpenedWeb { server: HttpServer; link: string; site: string }
-
-export async function openWeb(options: Options, io: IO, hub?: Hub, store?: DeviceStore): Promise<{ ok: true; opened: OpenedWeb } | { ok: false; error: string }> {
-  const site = parseOrigin(options.site ?? io.env.NAVVIED_WEB_URL ?? DEFAULT_SITE);
-  if (!site) return { ok: false, error: "--site must be a web address such as https://navvied.com" };
-  const ports = options.port !== undefined ? [options.port] : PORTS;
-  let failure = "";
-  for (const port of ports) {
-    try {
-      const started = await startHttpServer({ ...options, http: true, port, allowOrigins: [...(options.allowOrigins ?? []), site] }, io, { ask: (q, withdrawn) => askToPair(io, q, withdrawn), ...(hub ? { hub } : {}), ...(store ? { store } : {}) });
-      if (!started.ok) return { ok: false, error: started.error };
-      const link = connectLink(site, `http://127.0.0.1:${started.server.port}`, started.server.token);
-      io.system.open(link);
-      return { ok: true, opened: { server: started.server, link, site } };
-    } catch (e) { failure = e instanceof Error ? e.message : String(e); }
-  }
-  return { ok: false, error: failure.includes("EADDRINUSE") || failure.includes("in use") ? `navvied is already running on ports ${ports.join(", ")}. Close it first, or choose another with --port.` : failure };
-}
+type Asking = Extract<EngineEvent, { ev: "device.asking" }>;
 
 export async function webCommand(options: Options, io: IO): Promise<number> {
-  const opened = await openWeb(options, io);
-  if (!opened.ok) { io.stderr.write(`error: ${opened.error}\n`); return EXIT.usage; }
-  const { server, link, site } = opened.opened;
   const c = io.color;
-  io.stderr.write(`\n  ${paint(c, "cyan", "⬢")} ${paint(c, "bold", "navvied is running on this computer")}\n\n  Opening ${paint(c, "bold", site)} in your browser.\n  It will ask you here, in this window, before it can connect.\n\n`);
-  if (!server.connected()) io.stderr.write("  No model is connected yet. Run navvied init in another window; this one picks it up by itself.\n\n");
-  io.stderr.write(`  ${paint(c, "dim", "The page did not open? Open this address yourself. It carries the key, so keep it private:")}\n  ${paint(c, "dim", link)}\n\n`);
-  io.stderr.write(`  ${paint(c, "dim", "Press Ctrl+C to stop.")}\n`);
-  await new Promise<void>((done) => { const off = io.onInterrupt(() => { off(); done(); }); });
-  await server.stop();
-  return EXIT.ok;
+  const ran = await engineRuns(io.env);
+  const ended = Promise.withResolvers<number>();
+  const asked = new Map<string, AbortController>();
+  const answer = async (e: Asking): Promise<void> => {
+    const withdrawn = new AbortController();
+    asked.set(e.id, withdrawn);
+    const choice = await askToPair(io, { origin: e.origin, code: e.code }, withdrawn.signal);
+    asked.delete(e.id);
+    if (!withdrawn.signal.aborted) view.send({ cmd: "device.answer", id: e.id, choice }, () => undefined);
+  };
+  const view: EngineView = await viewEngine(await (io.reach?.() ?? reachEngine(io.env)), {
+    event: (e) => {
+      if (e.ev === "device.asking") void answer(e);
+      else if (e.ev === "device.asked") asked.get(e.id)?.abort();
+    },
+    lost: () => { io.stderr.write("error: navvied's engine stopped.\n"); ended.resolve(EXIT.failed); },
+    fresh: () => undefined,
+  }, "from now on");
+  const made = await new Promise<Extract<EngineEvent, { ev: "web.link" }> | string>((done) => {
+    view.send({ cmd: "web.link", ...(options.site ? { site: options.site } : {}) }, (e) => { if (e.ev === "web.link") done(e); else if (e.ev === "error") done(e.msg); });
+  });
+  if (typeof made === "string") { io.stderr.write(`error: ${made}\n`); await leaveEngine(view, ran); return EXIT.usage; }
+  io.system.open(made.link);
+  io.stderr.write(`\n  ${paint(c, "cyan", "⬢")} ${paint(c, "bold", "navvied is running on this computer")}\n\n  Opening ${paint(c, "bold", made.site)} in your browser.\n  It will ask you here, in this window, before it can connect.\n\n`);
+  if (!isConfigured(options, io)) io.stderr.write("  No model is connected yet. Run navvied init in another window; this one picks it up by itself.\n\n");
+  io.stderr.write(`  ${paint(c, "dim", "The page did not open? Open this address yourself. It carries the key, so keep it private:")}\n  ${paint(c, "dim", made.link)}\n\n  ${paint(c, "dim", "Press Ctrl+C to stop.")}\n`);
+  const off = io.onInterrupt(() => { ended.resolve(EXIT.ok); });
+  const code = await ended.promise;
+  off();
+  await leaveEngine(view, ran);
+  return code;
 }

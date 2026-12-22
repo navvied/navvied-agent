@@ -44,6 +44,10 @@ export interface Options {
   /** `serve --http`: print one line, `navvied-ready {"port":N}`, once listening, and nothing that holds the key. For a program that starts this one. */
   readyLine?: boolean;
   whenIdle?: boolean;
+  /** `serve --stdio`: leave the engine running afterwards, even one this command started. */
+  keep?: boolean;
+  /** `serve --stdio`: the first line of standard input is the environment of the conversation (names and values), held in memory only. */
+  envFromStdin?: boolean;
   waitSeconds?: number;
 }
 
@@ -54,7 +58,7 @@ export type ParseResult =
 const fail = (error: string): ParseResult => ({ ok: false, error });
 
 const VALUE_FLAGS = new Set(["mode", "model", "effort", "cwd", "session", "schema", "answers", "max-steps", "config", "port", "host", "web", "allow-origin", "site", "kind", "wait"]);
-const BOOLEAN_FLAGS = new Set(["when-idle", "last", "json", "yes", "thinking", "no-color", "color", "stdio", "http", "a2a", "help", "version", "ready-line", "sandboxed"]);
+const BOOLEAN_FLAGS = new Set(["keep", "env-from-stdin", "when-idle", "last", "json", "yes", "thinking", "no-color", "color", "stdio", "http", "a2a", "help", "version", "ready-line", "sandboxed"]);
 const TAKE_WORDS: ReadonlySet<CommandName> = new Set(["run", "schedule", "plugin", "a2a", "chat", "restore", "update", "engine"]);
 const SHORT: Record<string, string> = { h: "help", v: "version", m: "model", y: "yes" };
 
@@ -90,6 +94,8 @@ export function parseArgs(argv: readonly string[]): ParseResult {
         case "help": help = true; break;
         case "version": version = true; break;
         case "ready-line": options.readyLine = true; break;
+        case "env-from-stdin": options.envFromStdin = true; break;
+        case "keep": options.keep = true; break;
         case "when-idle": options.whenIdle = true; break;
         case "http": options.http = true; break;
         case "a2a": options.a2a = true; break;

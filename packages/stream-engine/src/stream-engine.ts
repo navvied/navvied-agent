@@ -39,6 +39,7 @@ export interface StreamEngineOptions {
   rules?: Rules;
   env?: Record<string, string>;
   signIn?: readonly string[];
+  base?: NodeJS.ProcessEnv;
   /** How long to wait for the agent to stop after a cancel before killing it (ms, default 5000). */
   cancelGraceMs?: number;
   heartbeatMs?: number;
@@ -284,7 +285,7 @@ export class StreamEngine implements AgentEngine {
     this.#killTimer = setTimeout(() => { try { this.#child?.kill("SIGKILL"); } catch { /* gone */ } }, this.#o.cancelGraceMs ?? 5000);
   }
 
-  #handed(): ChildEnv { return ChildEnv.scrubbed(process.env, this.#o.signIn ? { keep: this.#o.signIn } : {}).with(this.#o.env); }
+  #handed(): ChildEnv { return ChildEnv.scrubbed(this.#o.base ?? process.env, this.#o.signIn ? { keep: this.#o.signIn } : {}).with(this.#o.env); }
 
   #endLending(): void {
     this.#lending.close();

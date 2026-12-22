@@ -37,10 +37,10 @@ export class Conversations {
   }
 
   /** A record of one conversation's events that keeps the index up to date as it is saved. */
-  journal(): Journal {
+  journal(project: () => string | undefined = this.project): Journal {
     return new Journal(this.#journalDir, (id, items) => {
       try { this.index?.put(id, titleOf(items), Date.now(), items); void this.meaning?.index(id, items).catch(() => undefined); } catch { /* searching is a convenience: it never stops a conversation */ }
-    }, this.kind === "agent" ? this.project : () => undefined);
+    }, this.kind === "agent" ? project : () => undefined);
   }
 
   /** The first time, everything already kept is put into the index. */

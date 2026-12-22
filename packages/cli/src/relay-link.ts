@@ -30,6 +30,7 @@ export interface Peer {
 export interface Hello {
   navvied?: unknown;
   since?: unknown;
+  open?: unknown;
   key?: unknown;
   proof?: unknown;
   name?: unknown;
@@ -258,7 +259,7 @@ export class Link {
     const still = this.mayServe(id, peer);
     if (!still) return;
     const since = typeof hello.since === "number" && hello.since > 0 ? hello.since : 0;
-    peer.attached = this.host.hub.attach({ leaves: true, grant: still.grant, send: (line) => (peer.queue = peer.queue.then(() => this.deliver(id, peer, line)).catch((error: unknown) => this.#failed("an event could not be sent to a device", error))) }, since);
+    peer.attached = this.host.hub.attach({ leaves: true, grant: still.grant, send: (line) => (peer.queue = peer.queue.then(() => this.deliver(id, peer, line)).catch((error: unknown) => this.#failed("an event could not be sent to a device", error))) }, since, undefined, typeof hello.open === "string" ? hello.open : undefined);
     this.#whenRevoked(id, peer, still);
   }
 

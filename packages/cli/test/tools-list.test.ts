@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { defaultTools } from "@navvied/engine";
 import { createHub } from "../src/commands/hub.ts";
@@ -56,19 +57,13 @@ describe("the tools of the agent", () => {
     // What the computer has is told to the code, not asked of it: starting Docker can take seconds on some systems.
     const nothing = (): boolean => false;
     const none = listBackends(state, undefined, nothing);
-    expect(none.map((b) => b.id)).toEqual(["local", "docker", "ssh"]);
+    expect(none.map((b) => b.id)).toEqual(["local", "docker"]);
     expect(none[0]).toMatchObject({ ready: true, using: true });
     expect(none[1]).toMatchObject({ ready: false });
-    expect(none[2]).toMatchObject({ ready: false, using: false });
-    expect(none[2]!.hint).toContain("config.json");
-    expect(listBackends(state, { ssh: { host: "example.test" } }, nothing)[2]!.hint).toContain("ssh program");
     expect(listBackends(state, undefined, (p) => p === "podman")[1]).toMatchObject({ ready: true });
-    expect(listBackends(state, { ssh: { host: "example.test" } }, (p) => p === "ssh")[2]).toMatchObject({ ready: true });
-    // Choosing a place that cannot be used falls back to this computer.
-    state.set("ssh");
+    writeFileSync(join(dir, "terminal.json"), JSON.stringify({ version: 1, backend: "ssh" }));
+    expect(state.chosen()).toBe("local");
     expect(backendFor(state, undefined, nothing).id).toBe("local");
-    expect(backendFor(state, { ssh: { host: "example.test" } }, nothing).id).toBe("ssh");
-    expect(backendFor(state, { ssh: { host: "example.test", user: "me", dir: "/srv/app" } }, nothing).prepare("ls", "/w").argv.slice(-2)).toEqual(["me@example.test", "cd '/srv/app' && ls"]);
     state.set("docker");
     expect(backendFor(state, undefined, nothing).id).toBe("local");
     expect(backendFor(state, undefined, (p) => p === "docker").id).toBe("docker");
@@ -80,7 +75,7 @@ describe("the tools of the agent", () => {
     const hub = createHub({ json: false, yes: false, thinking: false, cwd: work } as never, fakeIO({ env }).io, { watch: false });
     const got: { ev: string; [k: string]: unknown }[] = [];
     hub.attach({ send: (line) => { got.push(JSON.parse(String(line))); } }, 0);
-    const send = (cmd: object): void => hub.command(JSON.stringify(cmd), () => undefined);
+    const send = (cmd: object): void => hub.command(JSON.stringify(cmd), (line) => { got.push(JSON.parse(String(line))); });
     type Tools = { items: { name: string; enabled: boolean }[]; sets: { id: string; enabled: boolean }[]; backends: { id: string; using: boolean }[] };
     const last = () => got.filter((e) => e.ev === "tools").at(-1) as unknown as Tools;
     send({ cmd: "tools" });
@@ -96,7 +91,7 @@ describe("the tools of the agent", () => {
     send({ cmd: "tool.toggle", name: "Nope", enabled: false });
     await until(() => got.some((e) => e.ev === "error" && e.msg === "That tool is not one of the agent's."));
     send({ cmd: "terminal.use", backend: "ssh" });
-    await until(() => got.some((e) => e.ev === "error" && String(e.msg).includes("config.json")));
+    await until(() => got.some((e) => e.ev === "error" && String(e.msg).includes("terminal.use.backend must be local or docker")));
     expect(new TerminalState(terminalStatePath(env)).chosen()).toBe("local");
     expect(got.find((e) => e.ev === "caps")).toMatchObject({ toolList: true });
     expect(toolUsagePath(env)).toContain("tool-usage.json");

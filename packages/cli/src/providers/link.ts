@@ -20,7 +20,7 @@ export class HubLink implements Link {
   #asks: Waiter[] = [];
   #watchers = new Set<(e: EngineEvent) => void>();
 
-  constructor(private readonly toHub: ToHub, private readonly unclaimed: (e: EngineEvent) => void, private readonly answerWithinMs: number = LONGEST_ANSWER_MS) {}
+  constructor(private readonly toHub: ToHub, private readonly unclaimed: (e: EngineEvent) => void, private readonly answerWithinMs: number = LONGEST_ANSWER_MS, private readonly answered: "by name" | "to the request" = "by name") {}
 
   send(cmd: object): void { this.toHub(cmd, this.unclaimed); }
 
@@ -38,7 +38,10 @@ export class HubLink implements Link {
 
   #await(list: Waiter[], waiter: Waiter, cmd: object, claim: (refusal: string) => boolean): void {
     list.push(waiter);
-    this.toHub(cmd, (e) => { if (!(e.ev === "error" && this.#over(list, waiter) && claim(e.msg))) this.unclaimed(e); });
+    this.toHub(cmd, (e) => {
+      if (this.answered === "to the request" && e.ev === waiter.ev && this.#over(list, waiter)) (waiter.resolve as (answer: EngineEvent) => void)(e);
+      if (!(e.ev === "error" && this.#over(list, waiter) && claim(e.msg))) this.unclaimed(e);
+    });
   }
 
   #over(list: Waiter[], waiter: Waiter): boolean {
@@ -54,6 +57,7 @@ export class HubLink implements Link {
 
   onEvent(e: EngineEvent): boolean {
     for (const fn of this.#watchers) fn(e);
+    if (this.answered === "to the request") return SCREEN_ONLY(e.ev);
     if (e.ev === "error") {
       const first = this.#calls.shift();
       if (!first) return false;

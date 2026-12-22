@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { jsonIn, validateJson } from "@navvied/engine";
 import { EventEncoder, type EngineEvent } from "@navvied/protocol";
 import type { Options } from "../args.ts";
-import { createEngine, type EngineExtras } from "../create.ts";
+import { openConversation, type Conversation, type OpenConversation } from "../conversation.ts";
 import { ensureHostedModels } from "../hosted-refresh.ts";
 import type { IO } from "../io.ts";
 import { Renderer } from "../render.ts";
@@ -16,7 +16,7 @@ async function readAll(stdin: AsyncIterable<string>): Promise<string> {
   return text;
 }
 
-export async function runCommand(prompt: string | undefined, options: Options, io: IO, extras: EngineExtras = {}): Promise<number> {
+export async function runCommand(prompt: string | undefined, options: Options, io: IO, open: OpenConversation = openConversation): Promise<number> {
   // The task is the argument, or (when piped) standard input: `echo "fix it" | navvied run`.
   const task = (prompt ?? (io.interactive ? "" : await readAll(io.stdin))).trim();
   if (!task) { io.stderr.write('error: no task given. Usage: navvied run "fix the failing test"\n'); return EXIT.usage; }
@@ -30,7 +30,7 @@ export async function runCommand(prompt: string | undefined, options: Options, i
   const answer = new FinalAnswer();
   const encoder = new EventEncoder();
   let failed = false, stop = "end_turn", note = false;
-  let created: ReturnType<typeof createEngine> | undefined;
+  let conversation: Conversation | undefined;
 
   const scripted = [...(options.answers ?? [])];
   const emit = (e: EngineEvent): void => {
@@ -39,17 +39,14 @@ export async function runCommand(prompt: string | undefined, options: Options, i
     else if (e.ev === "error" || e.ev === "notice") io.stderr.write(`${e.ev === "error" ? "error: " : ""}${e.msg}\n`);
     if (e.ev === "error") failed = true;
     if (e.ev === "done") stop = e.stop;
-    if (!created?.ok) return;
-    if (answerWithNobodyThere(created.value.engine, e, { yes: options.yes, answers: scripted }) && !note && !options.json) { note = true; io.stderr.write("denied: no one to ask. Use --yes to allow tool calls, or --mode bypass.\n"); }
+    if (!conversation) return;
+    if (answerWithNobodyThere(conversation, e, { yes: options.yes, answers: scripted }) && !note && !options.json) { note = true; io.stderr.write("denied: no one to ask. Use --yes to allow tool calls, or --mode bypass.\n"); }
   };
 
   await ensureHostedModels(io, options);
-  created = createEngine(options, io, emit, { ...(options.answers ? { attended: () => true } : {}), ...extras });
-  if (!created.ok) { io.stderr.write(`error: ${created.error}\n`); return EXIT.usage; }
-  const { engine } = created.value;
-  // A skill that was held back is said, so a run never leaves out something of the project without telling.
-  const held = created.value.heldSkills?.();
-  if (held) emit({ ev: "notice", msg: held });
+  const opened = await open(options, io, emit);
+  if (!opened.ok) { io.stderr.write(`error: ${opened.error}\n`); return EXIT.usage; }
+  const engine = conversation = opened.value;
 
   let interrupts = 0;
   let force!: () => void;
@@ -73,7 +70,7 @@ export async function runCommand(prompt: string | undefined, options: Options, i
     }
   } else if (options.last && !options.json) io.stdout.write(`${answer.text.trim()}\n`);
   off();
-  created.value.dispose();
+  await engine.leave();
 
   if (interrupts > 1 || stop === "cancelled") return EXIT.cancelled;
   return failed || schemaFailed || stop === "error" ? EXIT.failed : EXIT.ok;

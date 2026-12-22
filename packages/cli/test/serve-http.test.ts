@@ -1,4 +1,5 @@
-import { openWeb } from "../src/commands/web.ts";
+import { webCommand } from "../src/commands/web.ts";
+import { readEngineRecord } from "../src/engine-registry.ts";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -7,7 +8,7 @@ import { parseOrigin, startHttpServer, type HttpDeps, type HttpServer } from "..
 import type { Options } from "../src/args.ts";
 import { SIGN_IN_PROGRAMS } from "../src/presets.ts";
 import { pluginStatePath } from "../src/config.ts";
-import { fakeIO, fakeSystem, remove, startMockModel, tempDir, until } from "./helpers.ts";
+import { fakeIO, fakeSystem, remove, startMockModel, tempDir, until, stopEngines } from "./helpers.ts";
 
 let mock: ReturnType<typeof startMockModel>;
 const dirs: string[] = [];
@@ -210,7 +211,7 @@ describe("serve --http", () => {
     a.close(); b.close();
   });
 
-  test("one window lists the saved conversations and opens one, and every window sees the same", async () => {
+  test("one window lists the saved conversations and opens one; the other window stays where it is", async () => {
     const { ws } = await start();
     const a = ws(), b = ws();
     const ga = collect(a), gb = collect(b);
@@ -222,13 +223,14 @@ describe("serve --http", () => {
     const listed = ga.find((e) => e.ev === "sessions") as unknown as { items: { id: string; title: string }[] };
     expect(listed.items[0]!.title).toContain("alpha topic");
     b.send(JSON.stringify({ cmd: "load", id: listed.items[0]!.id }));
-    await until(() => ga.some((e) => e.ev === "loaded") && gb.some((e) => e.ev === "loaded"));
-    const opened1 = ga.find((e) => e.ev === "loaded") as unknown as { items: { k: string; text: string }[] };
+    await until(() => gb.some((e) => e.ev === "loaded"));
+    expect(ga.some((e) => e.ev === "loaded")).toBe(false);
+    const opened1 = gb.find((e) => e.ev === "loaded") as unknown as { items: { k: string; text: string }[] };
     expect(opened1.items[0]).toMatchObject({ k: "user", text: "remember the alpha topic" });
     a.close(); b.close();
   });
 
-  test("a model reached through a program: its conversations are listed and opened for every window too", async () => {
+  test("a model reached through a program: its conversations are listed for every window and opened in the one that asked", async () => {
     const dir = tempDir(); dirs.push(dir);
     const config = join(dir, "config.json");
     writeFileSync(config, JSON.stringify({ default: "prog", models: { prog: { command: "bun", args: [join(import.meta.dir, "../../stream-engine/test/fake-agent.ts")], window: 100000 } } }));
@@ -243,7 +245,8 @@ describe("serve --http", () => {
     const listed = ga.find((e) => e.ev === "sessions") as unknown as { items: { id: string; title: string; messages: number }[] };
     expect(listed.items[0]).toMatchObject({ title: "hello from the program" });
     a.send(JSON.stringify({ cmd: "load", id: listed.items[0]!.id }));
-    await until(() => ga.some((e) => e.ev === "loaded") && gb.some((e) => e.ev === "loaded"));
+    await until(() => ga.some((e) => e.ev === "loaded"));
+    expect(gb.some((e) => e.ev === "loaded")).toBe(false);
     const opened1 = ga.find((e) => e.ev === "loaded") as unknown as { items: { k: string; text: string }[] };
     expect(opened1.items[0]).toMatchObject({ k: "user", text: "hello from the program" });
     expect(typeof (opened1.items[0] as { qid?: unknown }).qid).toBe("string");
@@ -418,14 +421,17 @@ describe("a website that asks to be let in, instead of being handed a token", ()
     const menus: AbortSignal[] = [];
     const base_ = fakeIO({ env: { HOME: state, XDG_STATE_HOME: state, XDG_CONFIG_HOME: state, NAVVIED_BASE_URL: mock.url, NAVVIED_MODEL: "mock-model", NAVVIED_WINDOW: "100000" }, interactive: true, system: fakeSystem() });
     const io = { ...base_.io, choose: (_title: string, _items: unknown, _at?: number, _frame?: unknown, _watch?: unknown, closed?: AbortSignal) => new Promise<undefined>((done) => { menus.push(closed!); closed!.addEventListener("abort", () => done(undefined)); }) };
-    const opened = await openWeb({ json: false, yes: false, thinking: false, port: 0, cwd: state, site: SITE }, io);
-    if (!opened.ok) throw new Error(opened.error);
-    const base = `http://127.0.0.1:${opened.opened.server.port}`;
+    const left = webCommand({ json: false, yes: false, thinking: false, site: SITE }, io);
+    await until(() => base_.err().includes("Open this address yourself"));
+    const base = `http://127.0.0.1:${readEngineRecord(io.env)!.port}`;
     const { id } = (await (await post(base, SITE)).json()) as { id: string };
+    await until(() => menus.length === 1);
     expect(menus.map((m) => m.aborted)).toEqual([false]);
     expect((await fetch(`${base}/api/pair/${id}`, { method: "DELETE", headers: { origin: SITE } })).status).toBe(204);
-    expect(menus.map((m) => m.aborted)).toEqual([true]);
-    await opened.opened.server.stop();
+    await until(() => menus[0]!.aborted);
+    base_.interrupt();
+    expect(await left).toBe(0);
+    await stopEngines();
   });
 
   const requested = async (base: string) => ((await (await post(base, SITE)).json()) as { id: string }).id;
@@ -520,10 +526,17 @@ describe("a website that asks to be let in, instead of being handed a token", ()
     const { id } = (await (await post(base, SITE)).json()) as { id: string };
     expect(await answered(base, id, SITE)).toEqual({ state: "denied" });
   });
-  test("with no way to ask, every request is a no", async () => {
-    const { base } = await start({ allowOrigins: [SITE] });
-    const { id } = (await (await post(base, SITE)).json()) as { id: string };
+  test("with no window to ask, the request waits for one: the first window of this computer is asked", async () => {
+    const { base, server } = await start({ allowOrigins: [SITE] });
+    const { id, code } = (await (await post(base, SITE)).json()) as { id: string; code: string };
+    const window = new WebSocket(`ws://127.0.0.1:${server.port}/ws`, [`navvied-key.${server.token}`]);
+    const got = collect(window);
+    await until(() => got.some((e) => e.ev === "device.asking"));
+    const question = got.find((e) => e.ev === "device.asking") as unknown as { id: string; origin: string; code: string };
+    expect(question).toMatchObject({ origin: SITE, code });
+    window.send(JSON.stringify({ cmd: "device.answer", id: question.id, choice: "no" }));
     expect(await answered(base, id, SITE)).toEqual({ state: "denied" });
+    window.close();
   });
   test("a website that is removed while its socket is open is cut off: the next thing it sends is not carried out and the socket closes", async () => {
     const { base, server } = await start({ allowOrigins: [SITE] }, {}, { ask: async () => "always" });

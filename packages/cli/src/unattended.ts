@@ -1,5 +1,5 @@
-import type { AgentEngine } from "@navvied/engine";
 import type { EngineEvent } from "@navvied/protocol";
+import type { Conversation } from "./conversation.ts";
 
 export class FinalAnswer {
   text = "";
@@ -12,7 +12,7 @@ export class FinalAnswer {
   }
 }
 
-export function answerWithNobodyThere(engine: AgentEngine, e: EngineEvent, o: { yes: boolean; answers: string[][] }): "denied" | undefined {
+export function answerWithNobodyThere(engine: Pick<Conversation, "handle">, e: EngineEvent, o: { yes: boolean; answers: string[][] }): "denied" | undefined {
   if (e.ev === "question") engine.handle({ cmd: "answer", id: e.id, answers: e.questions.map(() => o.answers.shift() ?? []) });
   if (e.ev !== "approval") return undefined;
   engine.handle({ cmd: "approve", id: e.id, ...(o.yes ? { optionId: "allow" } : { optionId: "deny", unasked: true }) });

@@ -2,7 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Jobs, defaultTools, dockerBackend, localBackend, removeContainers, sshBackend } from "../src/index.ts";
+import { Jobs, defaultTools, dockerBackend, localBackend, removeContainers } from "../src/index.ts";
 import type { Backend } from "../src/backend.ts";
 import type { ToolContext } from "../src/types.ts";
 import { stopAllJobs } from "../src/index.ts";
@@ -69,9 +69,4 @@ describe("where Bash runs its commands", () => {
     expect(out).toBe("Error: The container could not be started: no such image");
   });
 
-  test("ssh runs the command on the other computer, quoted, in the folder given there", () => {
-    const b = sshBackend({ host: "box.example", user: "me", dir: "/srv/it's here" });
-    expect(b.prepare("ls -la", "/w").argv).toEqual(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "me@box.example", "cd '/srv/it'\\''s here' && ls -la"]);
-    expect(sshBackend({ host: "box.example" }).prepare("uptime", "/w").argv.at(-1)).toBe("uptime");
-  });
 });

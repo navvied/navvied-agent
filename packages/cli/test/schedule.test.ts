@@ -100,5 +100,6 @@ describe("navvied schedule", () => {
     writeFileSync(join(dir, "unused"), "");
     const again = Bun.spawn([process.execPath, join(import.meta.dir, "../src/main.ts"), "schedule", "run-due", "--cwd", dir], { env: { ...process.env, ...env(dir) }, stdout: "pipe", stderr: "pipe" });
     expect(await new Response(again.stdout).text()).toContain("Nothing is due");
+    expect(await Bun.spawn([process.execPath, join(import.meta.dir, "../src/main.ts"), "engine", "stop"], { env: { ...process.env, ...env(dir) }, stdout: "ignore", stderr: "ignore" }).exited).toBe(0);
   }, 30_000);
 });

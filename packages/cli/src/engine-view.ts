@@ -9,13 +9,16 @@ export interface EngineAddress { port: number; token: string }
 
 export interface ViewEvents { event(e: Stamped): void; lost(): void; fresh(): void }
 
-export interface Seen { instance: string; seq: number }
+export interface Seen { instance: string; seq: number; open?: string }
 
 export interface EngineView { send: ToHub; connected(): boolean; seen(): Seen | undefined; close(): void }
 
-export function viewEngine(at: EngineAddress, on: ViewEvents, seen?: Seen): Promise<EngineView> {
-  const since = seen?.seq ?? 0;
-  const address = `ws://127.0.0.1:${at.port}/ws?since=${since}${seen ? `&instance=${encodeURIComponent(seen.instance)}` : ""}`;
+const FROM_NOW_ON = Number.MAX_SAFE_INTEGER;
+
+export function viewEngine(at: EngineAddress, on: ViewEvents, seen?: Seen | "from now on"): Promise<EngineView> {
+  const before = seen === "from now on" ? undefined : seen;
+  const since = seen === "from now on" ? FROM_NOW_ON : seen?.seq ?? 0;
+  const address = `ws://127.0.0.1:${at.port}/ws?since=${since}${before ? `&instance=${encodeURIComponent(before.instance)}` : ""}${before?.open ? `&open=${encodeURIComponent(before.open)}` : ""}`;
   const socket = new WebSocket(address, [`${KEY_PROTOCOL}${at.token}`]);
   let known: Seen | undefined;
   const answers = new Map<string, (e: EngineEvent) => void>();
@@ -37,8 +40,8 @@ export function viewEngine(at: EngineAddress, on: ViewEvents, seen?: Seen): Prom
     const { req } = parsed.value as { req?: string };
     if ((parsed.value as { ev?: string }).ev === "engine") {
       const instance = (parsed.value as { instance?: string }).instance ?? "";
-      if (seen !== undefined && seen.instance !== instance) on.fresh();
-      known = { instance, seq: seen?.instance === instance ? seen.seq : 0 };
+      if (before !== undefined && before.instance !== instance) on.fresh();
+      known = { instance, seq: before?.instance === instance ? before.seq : 0 };
     } else if ("seq" in parsed.value) {
       known = { ...(known ?? { instance: "", seq: 0 }), seq: Math.max(known?.seq ?? 0, parsed.value.seq) };
     }

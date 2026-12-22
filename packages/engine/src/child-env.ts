@@ -4,7 +4,7 @@ import { secretsNow } from "./redact.ts";
 const NAME = /(KEY|TOKEN|SECRET|PASSW(OR)?D|CREDENTIAL)/i;
 
 /** What a command may not inherit: the names listed, and the keys navvied itself was configured with. `keep` is what the person said a command may have anyway. */
-export interface EnvPolicy { drop?: readonly string[]; keep?: readonly string[] }
+export interface EnvPolicy { drop?: readonly string[]; keep?: readonly string[]; from?: NodeJS.ProcessEnv }
 
 /** The names in `env` that look like secrets: what the program passes as `drop`. */
 export const secretNames = (env: NodeJS.ProcessEnv = process.env): string[] => Object.keys(env).filter((k) => NAME.test(k));

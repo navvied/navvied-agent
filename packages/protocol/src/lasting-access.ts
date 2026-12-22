@@ -42,7 +42,7 @@ export const CREATES_LASTING_ACCESS: Readonly<Record<Command["cmd"], boolean | (
   "provider.remove": false,
   "prompt": false,
   "cancel": false,
-  "approve": false,
+  "approve": (command) => command.cmd === "approve" && command.pattern !== undefined,
   "answer": false,
   "window": false,
   "compact": false,
@@ -86,6 +86,16 @@ export const CREATES_LASTING_ACCESS: Readonly<Record<Command["cmd"], boolean | (
   "devices.remove": false,
   "device.answer": true,
   "remote.link": true,
+  "view": true,
+  "web.link": true,
+  "account.refresh": true,
+  "copy.merge": false,
+  "places": false,
+  "place": false,
+  "place.add": true,
+  "place.remove": true,
+  "place.answer": false,
+  "copy.drop": false,
   "tool.toggle": false,
   "look.set": false,
   "tool.setup": false,
@@ -122,6 +132,6 @@ export const createsLastingAccess = (command: Command): boolean => {
   return typeof rule === "function" ? rule(command) : rule !== false;
 };
 
-export const SHOWN_ONLY_HERE: ReadonlySet<EngineEvent["ev"]> = new Set<EngineEvent["ev"]>(["account.login", "account.signin", "a2a.token"]);
+export const SHOWN_ONLY_HERE: ReadonlySet<EngineEvent["ev"]> = new Set<EngineEvent["ev"]>(["account.login", "account.signin", "a2a.token", "places"]);
 
 export const KEPT_HERE_SAID = "Only navvied itself on this computer can do that, because it would still give access after this device is removed.";

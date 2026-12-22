@@ -5,7 +5,7 @@
  */
 import { LineSplitter, type EngineEvent, type PermMode } from "@navvied/protocol";
 import type { Options } from "../args.ts";
-import { createEngine, type Created } from "../create.ts";
+import { openConversation, type Conversation } from "../conversation.ts";
 import type { IO } from "../io.ts";
 import { VERSION } from "../help.ts";
 import { EXIT } from "./run.ts";
@@ -16,7 +16,7 @@ const isObject = (v: unknown): v is Json => typeof v === "object" && v !== null 
 const KIND: Record<string, string> = { Read: "read", Write: "edit", Edit: "edit", Bash: "execute", Glob: "search", Grep: "search", WebFetch: "fetch", WebSearch: "fetch" };
 const PLAN_STATUS: Record<string, string> = { pending: "pending", in_progress: "in_progress", completed: "completed" };
 
-interface Session { id: string; created: Created; cwd: string; running?: { resolve(stop: string): void }; announced: Set<string>; mode: PermMode }
+interface Session { id: string; engine: Conversation; cwd: string; running?: { resolve(stop: string): void }; announced: Set<string>; mode: PermMode }
 
 export async function acpCommand(options: Options, io: IO): Promise<number> {
   const sessions = new Map<string, Session>();
@@ -59,15 +59,15 @@ export async function acpCommand(options: Options, io: IO): Promise<number> {
     });
     const outcome = isObject(answer) && isObject(answer.outcome) ? answer.outcome : undefined;
     const picked = outcome?.outcome === "selected" && typeof outcome.optionId === "string" ? outcome.optionId : "deny";
-    s.created.engine.handle({ cmd: "approve", id: e.id, optionId: picked });
+    s.engine.handle({ cmd: "approve", id: e.id, optionId: picked });
   };
 
-  const create = (cwd: string): Session | string => {
+  const create = async (cwd: string): Promise<Session | string> => {
     const id = crypto.randomUUID();
     const holder: { session?: Session } = {};
-    const made = createEngine({ ...options, cwd }, io, (e) => { if (holder.session) forward(holder.session, e); });
+    const made = await openConversation({ ...options, cwd }, io, (e) => { if (holder.session) forward(holder.session, e); });
     if (!made.ok) return made.error;
-    const session: Session = { id, created: made.value, cwd, announced: new Set(), mode: options.mode ?? "ask" };
+    const session: Session = { id, engine: made.value, cwd, announced: new Set(), mode: options.mode ?? "ask" };
     holder.session = session;
     sessions.set(id, session);
     return session;
@@ -81,7 +81,7 @@ export async function acpCommand(options: Options, io: IO): Promise<number> {
       reply(id, { protocolVersion: 1, agentCapabilities: { loadSession: false, promptCapabilities: { image: false, audio: false, embeddedContext: true } }, authMethods: [], agentInfo: { name: "navvied", version: VERSION } });
     } else if (method === "session/new") {
       const cwd = typeof params.cwd === "string" && params.cwd ? params.cwd : options.cwd ?? process.cwd();
-      const s = create(cwd);
+      const s = await create(cwd);
       if (typeof s === "string") fail(id, -32000, s); else reply(id, { sessionId: s.id });
     } else if (method === "session/prompt") {
       const s = typeof params.sessionId === "string" ? sessions.get(params.sessionId) : undefined;
@@ -90,11 +90,11 @@ export async function acpCommand(options: Options, io: IO): Promise<number> {
       const parts = Array.isArray(params.prompt) ? params.prompt : [];
       const text = parts.map((p) => (isObject(p) && p.type === "text" && typeof p.text === "string" ? p.text : isObject(p) && p.type === "resource" && isObject(p.resource) && typeof p.resource.text === "string" ? `\n[${String(p.resource.uri ?? "file")}]\n${p.resource.text}` : "")).join("\n").trim();
       if (!text) { fail(id, -32602, "the message has no text"); return; }
-      const stop = await new Promise<string>((resolve) => { s.running = { resolve }; s.created.engine.handle({ cmd: "prompt", text, qid: crypto.randomUUID(), mode: s.mode }); });
+      const stop = await new Promise<string>((resolve) => { s.running = { resolve }; s.engine.handle({ cmd: "prompt", text, qid: crypto.randomUUID(), mode: s.mode }); });
       reply(id, { stopReason: stop });
     } else if (method === "session/cancel") {
       const s = typeof params.sessionId === "string" ? sessions.get(params.sessionId) : undefined;
-      s?.created.engine.handle({ cmd: "cancel" });
+      s?.engine.handle({ cmd: "cancel" });
     } else if (id !== undefined) fail(id, -32601, `method not supported: ${method}`);
   };
 
@@ -106,6 +106,6 @@ export async function acpCommand(options: Options, io: IO): Promise<number> {
   };
   for await (const chunk of io.stdin) { try { for (const line of lines.push(chunk)) run(line); } catch { write({ id: null, error: { code: -32700, message: "message too long" } }); } }
   for (const line of lines.flush()) run(line);
-  for (const s of sessions.values()) { await s.created.engine.idle().catch(() => undefined); s.created.dispose(); }
+  for (const s of sessions.values()) { await s.engine.idle(); await s.engine.leave(); }
   return EXIT.ok;
 }
