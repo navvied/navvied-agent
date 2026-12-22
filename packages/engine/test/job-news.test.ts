@@ -42,7 +42,7 @@ describe("the news reaches the model, once", () => {
   test("the next request after the job ended says so; the one after that does not", async () => {
     const r = rig((req) => (req.messages.at(-1)?.role === "tool" ? { text: "ok" } : req.messages.filter((m) => m.role === "user").length === 1 ? { calls: [{ name: "Bash", args: { command: "sleep 0.3; echo hi", run_in_background: true } }] } : { text: "fine" }));
     await r.turn(prompt("start it", { mode: "auto" }));
-    await Bun.sleep(900);
+    await r.when(() => r.of("job").some((e) => e.id === "job1" && e.status === "done"));
     await r.turn(prompt("what now", { mode: "auto" }));
     await r.turn(prompt("and now", { mode: "auto" }));
     const told = lines(r).filter(Boolean);
@@ -60,7 +60,7 @@ describe("the news reaches the model, once", () => {
       return { text: "fine" };
     });
     await r.turn(prompt("start it", { mode: "auto" }));
-    await Bun.sleep(400);
+    await r.when(() => r.of("job").some((e) => e.id === "job1" && e.status === "done"));
     await r.turn(prompt("read it", { mode: "auto" }));
     await r.turn(prompt("again", { mode: "auto" }));
     expect(lines(r).filter(Boolean).length).toBeLessThanOrEqual(1);

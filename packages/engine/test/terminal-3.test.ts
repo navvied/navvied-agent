@@ -7,7 +7,7 @@ import { Jobs, defaultTools, secretNames, stopAllJobs } from "../src/index.ts";
 import { answers } from "../src/pty.ts";
 import { registerSecrets } from "../src/redact.ts";
 import type { Tool, ToolContext } from "../src/types.ts";
-import { HOOK_MS, cleanupAll, prompt, rig, until, wait } from "./helpers.ts";
+import { HOOK_MS, cleanupAll, prompt, rig, until } from "./helpers.ts";
 import { hook, removeTree } from "../../protocol/test/support/cleanup.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "navvied-term3-"));
@@ -26,8 +26,7 @@ describe("asking for a job again and again", () => {
     const c = ctx(jobs);
     await bash(node("console.log('first'); setTimeout(() => { console.log('late line'); }, 1500); setTimeout(() => {}, 2500)"), { run_in_background: true }, c);
     const read = (a: Record<string, unknown> = {}) => tool("BashOutput").run({ job_id: "job1", ...a }, c);
-    await until(() => (jobs.read("job1", true)?.output ?? "").includes("first") || true);
-    await wait(200);
+    await until(() => jobs.tail("job1").includes("first"));
     expect(await read()).toContain("first");
     const second = await read();
     expect(second).toContain("(no new output)");
@@ -140,14 +139,13 @@ describe.skipIf(!posix)("a program you type to has a terminal of its own", () =>
 
   test("it can be stopped with everything it started", async () => {
     const jobs = new Jobs(() => undefined);
+    const running = (): string[] => Bun.spawnSync(["ps", "-eo", "stat,args"]).stdout.toString().split("\n").filter((l) => /sleep 31\.[78]/.test(l) && !l.startsWith("Z") && !l.includes("ps -eo"));
     await bash("sleep 31.7 & sleep 31.8", { interactive: true }, ctx(jobs));
-    await wait(300);
+    await until(() => running().length === 2);
     jobs.stop("job1");
     await until(() => jobs.list()[0]?.status === "stopped");
-    await wait(300);
-    // A killed program may stay in the process table, unreaped, for a moment: it is not running.
-    const left = Bun.spawnSync(["ps", "-eo", "stat,args"]).stdout.toString().split("\n").filter((l) => /sleep 31\.[78]/.test(l) && !l.startsWith("Z") && !l.includes("ps -eo"));
-    expect(left).toEqual([]);
+    await until(() => running().length === 0);
+    expect(running()).toEqual([]);
     jobs.close();
   });
 
