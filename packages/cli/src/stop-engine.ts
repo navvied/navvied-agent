@@ -3,6 +3,21 @@ import type { EngineRecord } from "./engine-registry.ts";
 
 export const CLOSES_WITHIN_MS = 10_000;
 const KEY_PROTOCOL = "navvied-key.";
+const LOOK_AGAIN_MS = 20;
+
+const isRunning = (pid: number): boolean => {
+  try { process.kill(pid, 0); return true; } catch (error) { return (error as { code?: string }).code === "EPERM"; }
+};
+
+export async function untilGone(pid: number | undefined): Promise<boolean> {
+  if (pid === undefined || pid === process.pid) return true;
+  const end = Date.now() + CLOSES_WITHIN_MS;
+  while (isRunning(pid)) {
+    if (Date.now() > end) return false;
+    await new Promise((done) => setTimeout(done, LOOK_AGAIN_MS));
+  }
+  return true;
+}
 
 export function askToStop(record: EngineRecord, options: { whenIdle?: boolean; waitSeconds?: number }): Promise<"running" | "busy" | "lost"> {
   const waitSeconds = options.waitSeconds ?? 0;

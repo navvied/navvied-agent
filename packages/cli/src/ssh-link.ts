@@ -1,5 +1,5 @@
 import { ChildEnv, spawn, writeAtomically, type ChildProcess } from "@navvied/engine";
-import { readFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Place } from "./places.ts";
 
@@ -11,6 +11,22 @@ const MISSED_BEFORE_LOST = 3;
 const ASKPASS_FILE = { posix: "askpass", win32: "askpass.cmd" } as const;
 
 export interface Forward { remote: number; local: number }
+
+const SHARED_BASE = "/tmp";
+const SOCKET_PATH_LIMIT = 104;
+const CONNECTION_HASH_LENGTH = 40;
+const OPEN_TO_OTHERS = 0o077;
+
+export function sharedConnections(uid: number, base = SHARED_BASE): string | undefined {
+  const folder = join(base, `navvied-ssh-${uid}`);
+  if (folder.length + 1 + CONNECTION_HASH_LENGTH >= SOCKET_PATH_LIMIT) return undefined;
+  try { mkdirSync(folder, { mode: 0o700 }); } catch (error) { if ((error as { code?: string }).code !== "EEXIST") return undefined; }
+  const made = lstatSync(folder, { throwIfNoEntry: false });
+  return made?.isDirectory() && made.uid === uid && (made.mode & OPEN_TO_OTHERS) === 0 ? folder : undefined;
+}
+
+export const sharingOptions = (folder: string | undefined, keptOpenSeconds: number): string[] =>
+  folder ? ["-o", "ControlMaster=auto", "-o", `ControlPath=${join(folder, "%C")}`, "-o", `ControlPersist=${keptOpenSeconds}`] : [];
 
 const quoted = (word: string, windows: boolean): string => (windows ? `"${word.replace(/"/g, '""')}"` : `'${word.replace(/'/g, `'\\''`)}'`);
 

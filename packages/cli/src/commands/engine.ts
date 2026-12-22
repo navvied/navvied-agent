@@ -9,7 +9,7 @@ import { VERSION } from "../help.ts";
 import type { IO } from "../io.ts";
 import { ALREADY_RUNNING_EXIT, READY_LINE, engineAnswers, reachEngine } from "../reach-engine.ts";
 import { startHttpServer, type HttpDeps, type HttpServer } from "./serve-http.ts";
-import { CLOSES_WITHIN_MS, askToStop } from "../stop-engine.ts";
+import { askToStop, untilGone } from "../stop-engine.ts";
 import { EXIT } from "./run.ts";
 
 const TOKEN_BYTES = 32;
@@ -75,9 +75,8 @@ async function stopEngine(options: Options, io: IO): Promise<number> {
   const record = readEngineRecord(io.env);
   const was = record && (await engineAnswers(record)) ? await askToStop(record, options) : "none";
   if (was === "busy") { io.stderr.write("navvied is still working.\n"); return BUSY_EXIT; }
-  const place = was === "running" ? holdTheEngine(io.env, CLOSES_WITHIN_MS) : undefined;
-  place?.release();
-  if (was === "lost" || (was === "running" && !place)) { io.stderr.write("error: navvied's engine did not answer.\n"); return EXIT.failed; }
+  const gone = was !== "running" || (await untilGone(record?.pid));
+  if (was === "lost" || !gone) { io.stderr.write("error: navvied's engine did not answer.\n"); return EXIT.failed; }
   io.stdout.write(`${STOPPED_LINE} ${JSON.stringify({ was })}\n`);
   return EXIT.ok;
 }

@@ -1,11 +1,10 @@
-import { mkdirSync, createReadStream } from "node:fs";
-import { tmpdir } from "node:os";
+import { createReadStream } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import type { ChildProcess } from "@navvied/engine";
 import { LineSplitter, type Command } from "@navvied/protocol";
 import type { Place, PlaceBook } from "./places.ts";
-import { openSsh, sshArgv, type Forward } from "./ssh-link.ts";
+import { openSsh, sharedConnections, sharingOptions, sshArgv, type Forward } from "./ssh-link.ts";
 
 type Env = Record<string, string | undefined>;
 type State = "connecting" | "installing" | "ready" | "lost" | "failed";
@@ -50,7 +49,6 @@ export class AwayWindows {
   readonly #going = new Map<AwayWindow, Going>();
   readonly #tokens = new Map<string, AwayWindow>();
   readonly #questions = new Map<string, Question>();
-  readonly #shared = join(tmpdir(), `navvied-ssh-${process.getuid?.() ?? "me"}`);
 
   constructor(private readonly d: AwayDeps) {}
 
@@ -93,7 +91,8 @@ export class AwayWindows {
   leaveAll(): void { for (const window of [...this.#going.keys()]) this.leave(window); }
 
   #closeShared(going: Going): void {
-    if (process.platform === "win32") return;
+    const uid = process.getuid?.();
+    if (uid === undefined || !sharedConnections(uid)) return;
     const ssh = this.#ssh(going, "", undefined, ["-O", "exit"]);
     ssh.stdin?.end();
   }
@@ -123,8 +122,8 @@ export class AwayWindows {
 
   #ssh(going: Going, remote: string, forward?: Forward, control: readonly string[] = []): ChildProcess {
     const askpass = this.d.askpass();
-    mkdirSync(this.#shared, { recursive: true, mode: 0o700 });
-    const sharing = process.platform === "win32" ? [] : ["-o", "ControlMaster=auto", "-o", `ControlPath=${join(this.#shared, "%C")}`, "-o", `ControlPersist=${KEPT_OPEN_S}`];
+    const uid = process.getuid?.();
+    const sharing = sharingOptions(uid === undefined ? undefined : sharedConnections(uid), KEPT_OPEN_S);
     const [program, ...rest] = sshArgv(going.place, [remote], this.d.env, forward);
     return openSsh([program!, ...sharing, ...control, ...rest], this.d.env, { file: askpass.file, url: askpass.url(going.token) });
   }

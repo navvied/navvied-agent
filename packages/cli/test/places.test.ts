@@ -135,3 +135,27 @@ describe("in Navvied Cloud", () => {
     await hub.stop();
   });
 });
+
+describe("the connection shared by the windows on a server", () => {
+  test.skipIf(process.platform === "win32")("lives in a short folder of this person only, never in one another person made or opened", async () => {
+    const { chmodSync, mkdirSync, symlinkSync } = await import("node:fs");
+    const { sharedConnections, sharingOptions } = await import("../src/ssh-link.ts");
+    const uid = process.getuid!();
+    const base = tempDir();
+    dirs.push(base);
+    const made = sharedConnections(uid, base)!;
+    expect(made).toBe(join(base, `navvied-ssh-${uid}`));
+    expect(sharingOptions(made, 60).find((o) => o.startsWith("ControlPath="))!.length - "ControlPath=".length - "%C".length + 40).toBeLessThan(104);
+    expect(sharedConnections(uid, join(base, "a".repeat(80)))).toBeUndefined();
+    const open = tempDir();
+    dirs.push(open);
+    mkdirSync(join(open, `navvied-ssh-${uid}`));
+    chmodSync(join(open, `navvied-ssh-${uid}`), 0o777);
+    expect(sharedConnections(uid, open)).toBeUndefined();
+    const linked = tempDir();
+    dirs.push(linked);
+    symlinkSync(made, join(linked, `navvied-ssh-${uid}`));
+    expect(sharedConnections(uid, linked)).toBeUndefined();
+    expect(sharingOptions(undefined, 60)).toEqual([]);
+  });
+});

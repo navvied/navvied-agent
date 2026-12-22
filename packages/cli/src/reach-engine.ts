@@ -4,9 +4,9 @@ import { homedir } from "node:os";
 import { dirname } from "node:path";
 import { engineLogPath, enginePath } from "./config.ts";
 import { selfArgv } from "./create.ts";
-import { holdTheEngine, readEngineRecord, type EngineRecord } from "./engine-registry.ts";
+import { readEngineRecord, type EngineRecord } from "./engine-registry.ts";
 import { VERSION } from "./help.ts";
-import { CLOSES_WITHIN_MS, askToStop } from "./stop-engine.ts";
+import { askToStop, untilGone } from "./stop-engine.ts";
 
 type Env = Record<string, string | undefined>;
 
@@ -40,7 +40,7 @@ export function isOlder(version: string, than: string): boolean {
 async function stopOlder(env: Env, record: EngineRecord): Promise<void> {
   const said = await askToStop(record, { whenIdle: true, waitSeconds: IDLE_WAIT_S });
   if (said === "busy" || (said === "lost" && (await engineAnswers(record)))) throw new Error(OLDER_ENGINE_BUSY);
-  holdTheEngine(env, CLOSES_WITHIN_MS)?.release();
+  await untilGone(record.pid);
 }
 
 async function runningEngine(env: Env): Promise<EngineRecord | undefined> {

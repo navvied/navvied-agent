@@ -160,7 +160,7 @@ describe.skipIf(process.platform === "win32")("a scheduled task that cannot be r
       finally { chmodSync(dirname(schedulesPath(p.env)), 0o700); }
     });
     expect(code).not.toBe(0);
-    expect(f.err()).toContain("schedules.json was not saved");
+    expect(f.err()).toMatch(/\.(json|txt) was not saved: the system refused it \(EACCES\)/);
     expect(f.out()).not.toContain("Nothing is due.");
     expect(f.out()).not.toContain("exit null");
   });

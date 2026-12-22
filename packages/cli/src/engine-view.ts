@@ -5,7 +5,7 @@ const KEY_PROTOCOL = "navvied-key.";
 const OPEN_WAIT_MS = 5_000;
 const MOST_AWAITING_AN_ANSWER = 512;
 
-export interface EngineAddress { port: number; token: string }
+export interface EngineAddress { port: number; token: string; pid?: number }
 
 export interface ViewEvents { event(e: Stamped): void; lost(): void; fresh(): void }
 

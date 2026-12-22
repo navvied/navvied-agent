@@ -1117,7 +1117,7 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
     const itself = from?.grant?.id === cmd.id;
     if (itself) await answer({ without: cmd.id });
     try { devices.remove(cmd.id); } catch (error) { answer({ failed: cmd.id }); throw error; }
-    if (!itself) answer();
+    if (!itself && (!from || asked.getStore()?.by === from)) answer();
   };
   const atWork = (): boolean => runner.busy || [...lanes].some((lane) => lane.running || lane.starting || isWaiting(lane) || lane.created?.engine.busy);
   const stopWaits = new Set<{ stop(): void; timer: ReturnType<typeof setTimeout> }>();

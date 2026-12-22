@@ -1,7 +1,8 @@
 import type { Command, EngineEvent, Result } from "@navvied/protocol";
 import { resolve } from "node:path";
 import type { Options } from "./args.ts";
-import { viewEngine, type EngineView } from "./engine-view.ts";
+import { viewEngine, type EngineAddress, type EngineView } from "./engine-view.ts";
+import { untilGone } from "./stop-engine.ts";
 import type { IO } from "./io.ts";
 import { engineRuns, reachEngine } from "./reach-engine.ts";
 
@@ -26,9 +27,10 @@ export const launchOf = (options: Options, io: IO): Extract<Command, { cmd: "vie
   env: Object.fromEntries(Object.entries(io.env).filter((v): v is [string, string] => v[1] !== undefined)),
 });
 
-export async function leaveEngine(view: EngineView, ran: boolean): Promise<void> {
-  if (!ran && view.connected()) await new Promise<void>((done) => { view.send({ cmd: "engine.stop", whenIdle: true, ifAlone: true }, () => done()); });
+export async function leaveEngine(view: EngineView, ran: boolean, at: EngineAddress): Promise<void> {
+  const stopping = !ran && view.connected() && await new Promise<boolean>((done) => { view.send({ cmd: "engine.stop", whenIdle: true, ifAlone: true }, (e) => done(e.ev === "engine.stopping")); });
   view.close();
+  if (stopping) await untilGone(at.pid);
 }
 
 export const openConversation: OpenConversation = async (options, io, emit) => {
@@ -51,7 +53,7 @@ export const openConversation: OpenConversation = async (options, io, emit) => {
   if (options.answers) view.send({ cmd: "window", questions: true }, take);
   const leave = async (): Promise<void> => {
     left = true;
-    await leaveEngine(view, ran);
+    await leaveEngine(view, ran, at);
   };
   const opened = await new Promise<Extract<EngineEvent, { ev: "viewing" }> | string>((done) => {
     view.send({ ...launchOf(options, io), mine: true }, (e) => { if (e.ev === "viewing") done(e); else if (e.ev === "error") done(e.msg); else take(e); });

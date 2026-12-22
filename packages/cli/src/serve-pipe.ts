@@ -3,6 +3,7 @@ import type { Options } from "./args.ts";
 import { launchOf } from "./conversation.ts";
 import type { IO } from "./io.ts";
 import { engineRuns, reachEngine } from "./reach-engine.ts";
+import { untilGone } from "./stop-engine.ts";
 
 const FROM_NOW_ON = Number.MAX_SAFE_INTEGER;
 const VIEW = "the-view";
@@ -35,7 +36,7 @@ export async function servePipe(options: Options, io: IO): Promise<"done" | "los
   const ran = options.keep === true || await engineRuns(io.env);
   const at = await (io.reach?.() ?? reachEngine(io.env));
   const socket = new WebSocket(`ws://127.0.0.1:${at.port}/ws?since=${FROM_NOW_ON}`, [`navvied-key.${at.token}`]);
-  const opened = Promise.withResolvers<string | undefined>(), left = Promise.withResolvers<void>(), lost = Promise.withResolvers<"lost">();
+  const opened = Promise.withResolvers<string | undefined>(), left = Promise.withResolvers<boolean>(), lost = Promise.withResolvers<"lost">();
   const first: string[] = [];
   let synced = "", passing = false, working = false, leaving = false, atRest = (): void => {};
   socket.onopen = () => { socket.send(JSON.stringify({ ...launchOf(options, { ...io, env: { ...io.env, ...given } }), req: VIEW })); };
@@ -45,7 +46,7 @@ export async function servePipe(options: Options, io: IO): Promise<"done" | "los
   };
   socket.onmessage = ({ data }) => {
     const { req, ...said } = JSON.parse(String(data)) as Said;
-    if (req === LEAVE) { left.resolve(); return; }
+    if (req === LEAVE) { left.resolve(said.ev === "engine.stopping"); return; }
     if (said.ev === "idle") { working = false; atRest(); }
     if (req === VIEW && said.ev === "viewing") opened.resolve(said.model ? undefined : said.error ?? "no model is connected yet. Run navvied init to connect one.");
     if (FOR_THE_PIPE_ONLY.has(said.ev ?? "")) return;
@@ -54,8 +55,9 @@ export async function servePipe(options: Options, io: IO): Promise<"done" | "los
   };
   const leave = async (): Promise<void> => {
     leaving = true;
-    if (!ran && socket.readyState === WebSocket.OPEN) { socket.send(JSON.stringify({ cmd: "engine.stop", whenIdle: true, ifAlone: true, req: LEAVE })); await left.promise; }
+    const stopping = !ran && socket.readyState === WebSocket.OPEN && (socket.send(JSON.stringify({ cmd: "engine.stop", whenIdle: true, ifAlone: true, req: LEAVE })), await left.promise);
     socket.close();
+    if (stopping) await untilGone(at.pid);
   };
 
   const failed = await Promise.race([opened.promise, lost.promise]);
