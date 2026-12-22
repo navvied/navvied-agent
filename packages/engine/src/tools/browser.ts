@@ -189,10 +189,10 @@ export const browser: Tool = {
         await s.cdp.send("Target.activateTarget", { targetId: target.targetId }).catch(() => undefined);
       }
       if (action === "dialog") {
-        const announced = tab.dialog;
         const accepted = a.accept !== false;
         const answered = await tab.answerDialog(accepted, a.text !== undefined ? str(a.text) : undefined);
-        if (answered !== "answered") return `There is no dialog open. The browser says: ${answered.refused}`;
+        if ("refused" in answered) return `There is no dialog open. The browser says: ${answered.refused}`;
+        const announced = answered.answered;
         s.say({ what: "dialog", state: "answered", type: announced?.type ?? "unannounced", accepted });
         await tab.settle();
         const reading = await tab.read();

@@ -8,6 +8,7 @@ export interface Dialog { type: string; message: string; defaultPrompt?: string 
 /** A dialog is open: the page does nothing until it is answered, so no other command is sent. */
 const TOOK_TOO_LONG = /took too long$/;
 const MOST_WAITED_FOR = 3;
+const A_DIALOG_ARRIVES_WITHIN_MS = 1500;
 
 export const stillWaitedFor = (addresses: Iterable<string>): string => {
   const shown = [...addresses].slice(0, MOST_WAITED_FOR).map((address) => { try { const url = new URL(address); return `${url.host}${url.pathname}`; } catch { return "an address that cannot be read"; } });
@@ -159,11 +160,20 @@ export class Tab {
     finally { this.#watchers.delete(watcher); }
   }
 
-  async answerDialog(accept: boolean, promptText?: string): Promise<"answered" | { refused: string }> {
-    const announced = this.dialog !== undefined;
+  async answerDialog(accept: boolean, promptText?: string): Promise<{ answered: DialogOpen["dialog"] | undefined } | { refused: string }> {
+    if (!this.dialog) await this.#dialogWithin(A_DIALOG_ARRIVES_WITHIN_MS);
+    const announced = this.dialog;
     try { await this.send("Page.handleJavaScriptDialog", { accept, ...(promptText !== undefined ? { promptText } : {}) }); }
     catch (e) { if (announced || !(e instanceof Error)) throw e; return { refused: e.message }; }
-    return "answered";
+    return { answered: announced };
+  }
+
+  #dialogWithin(ms: number): Promise<boolean> {
+    return new Promise((done) => {
+      const arrived = (): void => { clearTimeout(limit); this.#watchers.delete(arrived); done(true); };
+      const limit = setTimeout(() => { this.#watchers.delete(arrived); done(false); }, ms);
+      this.#watchers.add(arrived);
+    });
   }
 
   async eval<T>(expression: string): Promise<T> {

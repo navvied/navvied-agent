@@ -6,6 +6,8 @@ import type { QuestionItem } from "@navvied/protocol";
 import type { Part } from "../src/types.ts";
 import { browser, closeBrowser } from "../src/tools/browser.ts";
 import { web } from "../src/tools/web-guard.ts";
+
+const DIALOG_COMES_LATER_MS = 100;
 import { FakeBrowser, type FakePage, type Site } from "./fake-cdp.ts";
 import { until } from "./helpers.ts";
 
@@ -164,6 +166,15 @@ describe("dialogs", () => {
     await withAlert("beforeunload", "Leave site?");
     expect(await run({ action: "click", ref: 4 })).toContain("beforeunload dialog is open");
     expect(await run({ action: "dialog" })).toContain("dialog was accepted");
+  });
+
+  test("a dialog that opens just after the click that caused it is waited for and answered", async () => {
+    await open();
+    const page = [...fake.pages.values()][0]!;
+    const answering = run({ action: "dialog" });
+    setTimeout(() => fake.openDialog(page, "confirm", "Place the order?"), DIALOG_COMES_LATER_MS);
+    expect(await answering).toContain("dialog was accepted");
+    expect(fake.calls("Page.handleJavaScriptDialog")).toHaveLength(1);
   });
 
   test("answering when there is none says so, with the browser's own words", async () => {
