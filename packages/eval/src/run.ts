@@ -215,6 +215,7 @@ export async function runTask(task: Task, opts: RunOptions): Promise<TaskResult>
   const said = other ? [{ text: prompt }] : [...(task.earlier ?? []).map((text) => ({ text, session: crypto.randomUUID() })), { text: prompt, ...(task.then?.length ? { session: same } : {}) }, ...(task.then ?? []).map((text) => ({ text, session: same }))];
   const env = { ...gitEnv(), ...secret, NAVVIED_TERMINAL_ENV: "BENCH_SECRET", ...opts.env, ...config.env, ...taskEnv(dir, task), ...counted, ...other?.env };
   if (task.trust) trustSkills(dir, env);
+  const engineWasRunning = !other && (await engineRuns(env));
   let timedOut = false, current: ReturnType<typeof Bun.spawn> | undefined;
   const timer = setTimeout(() => { timedOut = true; current?.kill("SIGKILL"); }, task.timeoutSeconds * 1000);
   let stdout = "", stderr = "", exitCode: number | null = null;
@@ -234,7 +235,7 @@ export async function runTask(task: Task, opts: RunOptions): Promise<TaskResult>
     stderr += err;
     if (exitCode !== 0) break;
   }
-  if (!other && (await engineRuns(env))) await Bun.spawn([program!, ...base, "engine", "stop"], { env, stdin: "ignore", stdout: "ignore", stderr: "ignore" }).exited;
+  if (!other && !engineWasRunning && (await engineRuns(env))) await Bun.spawn([program!, ...base, "engine", "stop"], { env, stdin: "ignore", stdout: "ignore", stderr: "ignore" }).exited;
   config.remove();
   // A secret the agent was given never reaches a result, a trace or a kept folder, whatever the agent or the model printed.
   const secrets = secretsOf([opts.env?.NAVVIED_API_KEY, opts.key], process.env, opts.env ?? {});

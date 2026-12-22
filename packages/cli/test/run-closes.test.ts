@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { main } from "../src/main.ts";
 import { Conversations } from "../src/conversations.ts";
 import { searchIndexPath } from "../src/config.ts";
-import { fakeIO, remove, startMockModel, tempDir, until } from "./helpers.ts";
+import { fakeIO, remove, startMockModel, stopEngines, tempDir, until } from "./helpers.ts";
 
 let mock: ReturnType<typeof startMockModel>;
 const dirs: string[] = [];
@@ -24,11 +24,12 @@ const stillOpen = (folder: string): string[] => readdirSync("/proc/self/fd").fla
   } catch { return []; }
 });
 
-describe("a command that has ended holds no file of its own", () => {
+describe("a command that has ended, with the engine it started, holds no file of its own", () => {
   test("run saves its conversation, then lets the search database go, so its folder can be removed on every system", async () => {
     const s = setup();
     expect(await main(["run", "say hello", "--cwd", s.work], fakeIO({ env: s.env }).io)).toBe(0);
     expect(existsSync(searchIndexPath(s.env))).toBe(true);
+    await stopEngines();
     if (process.platform === "linux") expect(stillOpen(s.state)).toEqual([]);
   });
 
@@ -47,6 +48,7 @@ describe("a command that has ended holds no file of its own", () => {
     expect(existsSync(searchIndexPath(s.env))).toBe(true);
     f.input.end();
     expect(await done).toBe(0);
+    await stopEngines();
     if (process.platform === "linux") expect(stillOpen(s.state)).toEqual([]);
   });
 

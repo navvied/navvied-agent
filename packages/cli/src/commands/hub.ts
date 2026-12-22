@@ -268,9 +268,15 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
   const front = new Map<SessionKind, Lane>();
   const looking = new Map<Client, Map<SessionKind, Lane>>();
   const room = hubOptions.room ?? roomHere();
+  const keptByKind = new Map<SessionKind, Kept>();
   const keptOf = (kind: SessionKind): Kept => {
-    const had = front.get(kind);
-    if (had) return { kind, storeDir: had.storeDir, meta: had.meta, artifacts: had.artifacts, conversations: had.conversations };
+    const had = keptByKind.get(kind);
+    if (had) return had;
+    const made = newKept(kind);
+    keptByKind.set(kind, made);
+    return made;
+  };
+  const newKept = (kind: SessionKind): Kept => {
     const storeDir = kind === "chat" ? chatSessionsDir(io.env) : sessionsDir(io.env);
     return { kind, storeDir, conversations: new Conversations(kind, io.env, undefined, options.config), artifacts: new ArtifactBook(join(dirname(storeDir), "artifacts.json")), meta: new SessionMetaFile(join(dirname(storeDir), "sessions-meta.json")) };
   };
@@ -377,6 +383,7 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
   };
   const isAnswering = (kind: SessionKind, id: string): boolean => lanesWith(kind, id).some((l) => l.running);
   const letGo = (lane: Lane): void => {
+    if (lane.endsWith && !clients.has(lane.endsWith) && front.get(lane.kind) === lane) front.delete(lane.kind);
     if (lane.running || lane.starting || isWaiting(lane) || front.get(lane.kind) === lane || windowsOn(lane).length || !lanes.delete(lane)) return;
     const engine = lane.created?.engine;
     stopOnceIdle();
@@ -1534,7 +1541,7 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
       await local.stop();
       await servers?.stop();
       for (const lane of lanes) { await lane.created?.engine.idle(); lane.created?.engine.close(); }
-      for (const lane of front.values()) lane.conversations.close();
+      for (const kept of keptByKind.values()) kept.conversations.close();
       scheduleWatch.release();
       forgetDevices?.();
     },

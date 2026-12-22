@@ -41,6 +41,8 @@ const startedMeter = (url: string): Meter => { const made = startMeter(url); met
 
 describe("every task can be solved by an agent run, not only by the validator", () => {
   test("the scripted model that does what the reference solution does solves all of them, through the real program", async () => {
+    const engine = Bun.spawn(["bun", CLI, "engine", "reach"], { env: { ...process.env, ...world }, stdout: "ignore", stderr: "pipe" });
+    expect(await engine.exited, await new Response(engine.stderr).text()).toBe(0);
     const missed: string[] = [];
     for (const task of tasks.filter(canRunItsStandInPrograms)) {
       const r = await run(task, "oracle");
@@ -52,6 +54,7 @@ describe("every task can be solved by an agent run, not only by the validator", 
       expect(r.prompt!.systemChars + r.prompt!.toolChars, task.id).toBeLessThanOrEqual(NOT_SMALL_CHARS + PATH_ROOM);
       expect(r.prompt!.tools, task.id).toBeLessThanOrEqual(NOT_SMALL_TOOLS);
     }
+    await Bun.spawn(["bun", CLI, "engine", "stop"], { env: { ...process.env, ...world }, stdout: "ignore", stderr: "ignore" }).exited;
     if (missed.length) throw new Error(`${missed.length} tasks missed, each said in a note of its own\n${missed.join(", ")}`);
   }, 240_000);
 });
