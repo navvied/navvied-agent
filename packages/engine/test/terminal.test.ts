@@ -7,6 +7,7 @@ import { portsIn } from "../src/jobs.ts";
 import type { ToolContext } from "../src/types.ts";
 import { stopAllJobs } from "../src/index.ts";
 import { HOOK_MS, hook, removeTree } from "../../protocol/test/support/cleanup.ts";
+import { until } from "./helpers.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "navvied-terminal-tools-"));
 afterAll(hook("terminal removes what it made", async () => { await stopAllJobs(); await removeTree(dir); }), HOOK_MS);
@@ -140,7 +141,7 @@ describe("the list of jobs", () => {
     expect(await tool("BashOutput").run({}, ctx)).toBe("No command is running in the background.");
     await tool("Bash").run({ command: node("setTimeout(() => {}, 4000)"), run_in_background: true, description: "dev server" }, ctx);
     await tool("Bash").run({ command: node("console.log('x')"), run_in_background: true, description: "quick one" }, ctx);
-    await Bun.sleep(600);
+    await until(() => jobs.list().some((j) => j.id === "job2" && j.status === "done"));
     // The age comes from the clock the jobs were started on: a slow machine cannot change it.
     clock += 125_000;
     expect((await tool("BashOutput").run({}, ctx)).split("\n")).toEqual(["job1 running 2 min: dev server", "job2 done, exit 0: quick one"]);

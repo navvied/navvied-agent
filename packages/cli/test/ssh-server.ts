@@ -31,5 +31,5 @@ export async function startSshServer(serverEnv: Record<string, string>) {
   void (async () => { for await (const part of sshd.stderr) said += new TextDecoder().decode(part); })();
   const end = Date.now() + 10_000;
   while (!said.includes("Server listening") && Date.now() < end) await Bun.sleep(20);
-  return { dir, home, work, config, command: `ssh -F ${config}`, said: () => said, stop: () => { sshd.kill(); } };
+  return { dir, home, work, config, command: `ssh -F ${config}`, said: () => said, stop: () => { sshd.kill(); Bun.spawnSync([process.execPath, MAIN, "engine", "stop"], { env: { ...process.env, ...vars }, stdout: "ignore", stderr: "ignore" }); } };
 }

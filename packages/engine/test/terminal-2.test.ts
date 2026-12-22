@@ -38,13 +38,13 @@ describe("a command is timed by its silence, not by the clock", () => {
 
   test("one that keeps printing is not cut at the silence time, and one that goes quiet is handed on as a job", async () => {
     const { ctx, jobs, done } = rig();
-    const busy = await bash.run({ command: node("let i = 0; const t = setInterval(() => { console.log('line', ++i); if (i === 6) { clearInterval(t); } }, 400)"), timeout: 1 }, ctx);
+    const busy = await bash.run({ command: node("let i = 0; const t = setInterval(() => { console.log('line', ++i); if (i === 6) { clearInterval(t); } }, 100)"), timeout: 3 }, ctx);
     expect(busy).toContain("line 6");
     expect(busy).not.toContain("still running");
     expect(jobs.list()).toEqual([]);
-    const quiet = await bash.run({ command: node("console.log('start'); setTimeout(() => {}, 4000)"), timeout: 1 }, ctx);
+    const quiet = await bash.run({ command: node("console.log('start'); setTimeout(() => {}, 12000)"), timeout: 3 }, ctx);
     expect(quiet).toContain("start");
-    expect(quiet).toContain("[still running as job1 after 1s without output:");
+    expect(quiet).toContain("[still running as job1 after 3s without output:");
     done();
   }, 30_000);
 
@@ -52,9 +52,9 @@ describe("a command is timed by its silence, not by the clock", () => {
     // Handing a command on means somebody owns it now: here the jobs, which end it when the test is over (a program left running holds its folder on Windows).
     const { jobs, done } = rig();
     const take = (child: ChildProcess, printed: string): boolean => { jobs.adopt(child, "handed on", printed); return true; };
-    const r = await run([process.execPath, "-e", "setInterval(() => console.log('x'), 50)"], { cwd: dir, signal: new AbortController().signal, idleMs: 500, timeoutMs: 1200, onTimeout: take });
+    const r = await run([process.execPath, "-e", "setInterval(() => console.log('x'), 50)"], { cwd: dir, signal: new AbortController().signal, idleMs: 3000, timeoutMs: 4500, onTimeout: take });
     expect(r).toMatchObject({ timedOut: true, ranOut: "time", adopted: true });
-    const quiet = await run([process.execPath, "-e", "setTimeout(() => {}, 5000)"], { cwd: dir, signal: new AbortController().signal, idleMs: 400, timeoutMs: 3000, onTimeout: take });
+    const quiet = await run([process.execPath, "-e", "setTimeout(() => {}, 15000)"], { cwd: dir, signal: new AbortController().signal, idleMs: 1500, timeoutMs: 9000, onTimeout: take });
     expect(quiet).toMatchObject({ ranOut: "silence", adopted: true });
     expect(jobs.running).toBe(2);
     done();

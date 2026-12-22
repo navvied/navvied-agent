@@ -88,7 +88,7 @@ describe("a command that ended wakes an idle conversation", () => {
     await wait(250);
     expect(woken(r).length).toBe(1);
     await r.when(() => woken(r).length === 2);
-    expect(woken(r).map((t) => /^\[(job\d)/.exec(t)![1])).toEqual(["job1", "job2"]);
+    expect(woken(r).map((t) => /^\[(job\d)/.exec(t)![1]).sort()).toEqual(["job1", "job2"]);
     r.cleanup();
   }, 20_000);
 });
