@@ -10,6 +10,7 @@ import type { IO } from "../io.ts";
 import { ALREADY_RUNNING_EXIT, READY_LINE, engineAnswers, reachEngine } from "../reach-engine.ts";
 import { startHttpServer, type HttpDeps, type HttpServer } from "./serve-http.ts";
 import { askToStop, untilGone } from "../stop-engine.ts";
+import { giveTheEngineAConsole } from "../own-console.ts";
 import { EXIT } from "./run.ts";
 
 const TOKEN_BYTES = 32;
@@ -63,6 +64,8 @@ export async function engineCommand(rest: string | undefined, options: Options, 
     io.stderr.write(`error: unknown engine autostart command "${sub}"\n${USAGE}`); return EXIT.usage;
   }
   if (rest !== undefined) { io.stderr.write(`error: unknown engine command "${rest}"\n${USAGE}`); return EXIT.usage; }
+  const ownConsole = giveTheEngineAConsole();
+  if (ownConsole === "not made" || ownConsole === "made visible") io.stderr.write(`navvied's engine: its own console was ${ownConsole === "not made" ? "not made, so every program it starts opens one of its own" : "made visible"}.\n`);
   const started = await startEngine(options, io);
   if (!started.ok) { io.stderr.write(`error: ${started.error}\n`); return started.code; }
   io.stderr.write(`navvied's engine is listening on port ${started.server.port}.\n`);
