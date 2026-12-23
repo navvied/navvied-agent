@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
-import { readFileSync, readdirSync, readlinkSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, readdirSync, readlinkSync, rmSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { rm } from "node:fs/promises";
 
 const TRANSIENT = new Set(["EBUSY", "EPERM", "ENOTEMPTY", "EACCES", "EMFILE", "ENFILE"]);
@@ -68,7 +69,26 @@ const naming = (e: unknown, dir: string): Error => {
   return Object.assign(new Error(`${(e as Error).message}; maybe held by: ${found.length ? found.join(" | ") : "no program that could be named"}`), { code: (e as NodeJS.ErrnoException).code });
 };
 
+const ENGINE_RECORD = "engine.json";
+const CLI = join(import.meta.dir, "..", "..", "..", "cli", "src", "main.ts");
+
+function engineStates(dir: string, depth = 3): string[] {
+  if (depth < 0 || !existsSync(dir) || !lstatSync(dir).isDirectory()) return [];
+  const found: string[] = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const at = join(dir, entry.name);
+    if (entry.isFile() && entry.name === ENGINE_RECORD) found.push(dirname(dir));
+    else if (entry.isDirectory() && !entry.isSymbolicLink()) found.push(...engineStates(at, depth - 1));
+  }
+  return found;
+}
+
+function stopEnginesIn(dir: string): void {
+  for (const state of engineStates(dir)) spawnSync(process.execPath, [CLI, "engine", "stop"], { env: { ...process.env, HOME: dir, XDG_STATE_HOME: state }, stdio: "ignore", timeout: 15_000 });
+}
+
 export function removeNow(dir: string): void {
+  stopEnginesIn(dir);
   try {
     rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
   } catch (e) {
@@ -77,6 +97,7 @@ export function removeNow(dir: string): void {
 }
 
 export async function removeTree(dir: string): Promise<void> {
+  stopEnginesIn(dir);
   for (let attempt = 0; ; attempt++) {
     const holding = stragglers(dir);
     try {

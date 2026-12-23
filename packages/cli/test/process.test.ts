@@ -7,12 +7,20 @@ import { remove, startMockModel, stopEngines, tempDir } from "./helpers.ts";
 const MAIN = join(import.meta.dir, "../src/main.ts");
 let mock: ReturnType<typeof startMockModel>;
 const dirs: string[] = [];
+const made: Record<string, string>[] = [];
 beforeAll(() => { mock = startMockModel(); });
-afterAll(async () => { await stopEngines(); mock.stop(); dirs.forEach(remove); });
+afterAll(async () => {
+  await Promise.all(made.map((e) => Bun.spawn(["bun", MAIN, "engine", "stop"], { env: e, stdin: "ignore", stdout: "ignore", stderr: "ignore" }).exited));
+  await stopEngines();
+  mock.stop();
+  dirs.forEach(remove);
+});
 
 function env() {
   const state = tempDir(); dirs.push(state);
-  return { PATH: process.env.PATH ?? "", HOME: state, XDG_STATE_HOME: state, NAVVIED_BASE_URL: mock.url, NAVVIED_MODEL: "m", NAVVIED_WINDOW: "100000", NAVVIED_RETRIES: "0" };
+  const e = { PATH: process.env.PATH ?? "", HOME: state, XDG_STATE_HOME: state, NAVVIED_BASE_URL: mock.url, NAVVIED_MODEL: "m", NAVVIED_WINDOW: "100000", NAVVIED_RETRIES: "0" };
+  made.push(e);
+  return e;
 }
 const spawn = (args: string[], e = env(), stdin: "pipe" | "ignore" = "ignore") =>
   Bun.spawn(["bun", MAIN, ...args], { env: e, stdin, stdout: "pipe", stderr: "pipe" });
