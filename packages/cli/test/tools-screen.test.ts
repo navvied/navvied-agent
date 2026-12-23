@@ -38,7 +38,7 @@ describe("/tools", () => {
     expect(first.items.map((i) => i.hint)).toEqual([
       "2 of 3 on: Files & Search, Terminal & Processes, Code Execution",
       "2 of 3 on: Web Search, Web Fetch, Browser Automation",
-      "3 of 4 on: Questions, Task Planning, Helpers, Schedule",
+      "4 of 5 on: Questions, Task Planning, Helpers, Schedule, Agents",
       "3 of 3 on: Memory, Session Search, Skills",
       "0 of 6 on: Vision, Speech to Text, Text to Speech, Image Generation, Video Generation, Video Analysis",
       "0 of 1 on: Computer Use",

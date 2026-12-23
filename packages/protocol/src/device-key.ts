@@ -55,6 +55,9 @@ const transcript = (...parts: string[]): Bytes => bytesOf(JSON.stringify(parts))
 const sign = async (identity: Identity, text: Bytes): Promise<string> =>
   toBase64Url(new Uint8Array(await subtle().sign(SIGNATURE, identity.privateKey, text)));
 
+export const signTranscript = (identity: Identity, ...parts: string[]): Promise<string> => sign(identity, transcript(...parts));
+export const transcriptSignedBy = (publicKey: string, signature: string, ...parts: string[]): Promise<boolean> => signedBy(publicKey, signature, transcript(...parts));
+
 async function signedBy(publicKey: string, signature: string, text: Bytes): Promise<boolean> {
   try {
     const key = await subtle().importKey("raw", fromBase64Url(publicKey), SIGNING, false, ["verify"]);

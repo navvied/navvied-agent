@@ -61,6 +61,8 @@ export interface PromptCommand {
   text: string;
   /** The conversation the window shows: the message goes to that one, opened first when the window was moved off it. */
   conversation?: string;
+  /** Starts a new conversation with this message, whatever the window shows. */
+  fresh?: true;
   /** Set only by the program's own A2A server for a message that came from another agent; a command read from a window never has it (it is dropped). */
   from?: PromptFrom;
   /** Client-chosen id (a UUID). The engine confirms it with a `taken` event; re-sending a known qid is a no-op. */
@@ -84,6 +86,8 @@ export interface ApproveCommand { cmd: "approve"; id: string; optionId: string; 
 /** The person's answer to a `question`: for each question, the choices picked and the person's own words, in the order of the questions. An empty list means that question was skipped. */
 export interface AnswerCommand { cmd: "answer"; id: string; answers: string[][] }
 export interface CompactCommand { cmd: "compact" }
+/** Starts a turn that writes or improves the project's NAVVIED.md. */
+export interface InitCommand { cmd: "init" }
 /** What the window that sends it can do for the person: `questions`, that it draws a `question` and sends the answer. The agent asks only while such a window is attached; a window that says nothing is not counted. Sent only to a hub whose `synced` has `windows`. */
 export interface WindowCommand { cmd: "window"; questions: boolean }
 export interface LoadCommand { cmd: "load"; id: string }
@@ -271,16 +275,26 @@ export interface A2aTokenAddCommand { cmd: "a2a.token.add"; name: string }
 /** Take a token back (`navvied a2a revoke`). Answered with `a2a`. */
 export interface A2aTokenRevokeCommand { cmd: "a2a.token.revoke"; name: string }
 /** Ask for the notes the agent kept (the same ones as the Remember tool and `/memory`), of one place or both (answered with `memory.notes`). */
-export interface MemoryListCommand { cmd: "memory.list"; scope?: "project" | "user" }
-/** Add a note, through the same checks as the Remember tool (no secrets, at most 2000 characters). Answered with a `notice` or an `error` and the updated `memory.notes`. */
-export interface MemoryAddCommand { cmd: "memory.add"; scope: "project" | "user"; text: string }
+export interface MemoryListCommand { cmd: "memory.list"; scope?: MemoryScope }
+export interface MemoryAddCommand { cmd: "memory.add"; scope: MemoryScope; text: string; record?: MemoryFields }
 
 /** Change the look: `"reset"` as the accent gives the theme its own back. At least one of the two. */
 export interface LookSetCommand { cmd: "look.set"; theme?: string; accent?: string }
-/** Change one note, by the `id` of `memory.notes`: the same checks as the Remember tool (no secrets, at most 500 characters, no repeat). Answered with a `notice` or an `error` and the updated `memory.notes`. */
-export interface MemoryEditCommand { cmd: "memory.edit"; id: string; scope: "project" | "user"; text: string }
+export interface MemoryEditCommand { cmd: "memory.edit"; id: string; scope: MemoryScope; text: string; record?: MemoryFields; to?: MemoryScope }
 /** Forget one note. Answered like `memory.edit`. */
-export interface MemoryForgetCommand { cmd: "memory.forget"; id: string; scope: "project" | "user" }
+export interface MemoryForgetCommand { cmd: "memory.forget"; id: string; scope: MemoryScope }
+export interface MemoryAccountCommand { cmd: "memory.account" | "memory.account.on" | "memory.account.accept" }
+export interface MemoryAccountAllowCommand { cmd: "memory.account.allow"; computer: string }
+export interface MemoryPeer { computer: string; name: string; code: string }
+export interface AgentFields { name: string; soul: string; team?: string; leader?: boolean; model?: string; folder?: string; reply?: string }
+export interface AgentsListCommand { cmd: "agents.list" }
+export interface AgentSaveCommand extends AgentFields { cmd: "agent.save"; id?: string }
+export interface AgentIdCommand { cmd: "agent.wake" | "agent.stop" | "agent.remove"; id: string }
+export interface AgentMessageCommand { cmd: "agent.message"; to: string; text: string }
+export interface AgentInfo extends AgentFields { id: string; on: boolean; busy: boolean }
+export interface TeamInfo { name: string; leader?: string; members: string[] }
+export interface MemoryImportableCommand { cmd: "memory.importable" }
+export interface MemoryImportCommand { cmd: "memory.import"; from: string }
 export type MemoryExtract = "off" | "rules" | "model";
 /** Whether the agent looks through what the person said for lasting facts (`memory.extract` of the configuration): without `mode` it is only asked; answered with `memory.extract`. From the next new conversation on. */
 export interface MemoryExtractCommand { cmd: "memory.extract"; mode?: MemoryExtract }
@@ -306,7 +320,7 @@ export interface PinCommand { cmd: "pin"; id: string; pinned: boolean }
 export interface RestoreCommand { cmd: "restore"; id: string; preview?: boolean }
 
 /** Every command may say which kind of conversation it is for. */
-export type Command = (MemoryAddCommand | LookSetCommand | EngineStopCommand | ScheduleCancelCommand | ScheduleDueCommand | McpSigninCommand | McpPromptsCommand | McpPromptCommand | ProvidersCommand | LocalRunCommand | LocalStopCommand | LocalFileCommand | LocalModelsCommand | AccountsCommand | AccountSigninCommand | AccountSigninCodeCommand | AccountSigninIdCommand | AccountLoginCommand | AccountInstallCommand | LocalRecommendedCommand | LocalOllamaCommand | LocalOllamaPullCommand | LocalRuntimeCommand | LocalSearchCommand | MachineCommand | EndpointsCommand | EndpointSaveCommand | EndpointRemoveCommand | EndpointModelsCommand | ProviderModelsCommand | ProviderUseCommand | ProviderSaveCommand | ProviderRemoveCommand | PromptCommand | CancelCommand | ApproveCommand | AnswerCommand | WindowCommand | CompactCommand | ModelCommand | EffortCommand | ModeCommand | LoadCommand | HistoryCommand | SessionsCommand | SearchCommand | CheckpointsCommand | RestoreCommand | JobStopCommand | NewCommand | RenameCommand | RemoveCommand | PinCommand | ImportCommand | TransferCommand | ForkCommand | ArchiveCommand | MarkCommand | ReceiveCommand | SchedulesCommand | ScheduleAddCommand | ScheduleUpdateCommand | ScheduleRemoveCommand | ScheduleRunCommand | ScheduleRunsCommand | ComputerStateCommand | ComputerPermissionCommand | ComputerOnCommand | PluginsCommand | PluginToggleCommand | DraftCommand | DraftsCommand | ToolsCommand | DevicesCommand | DeviceRemoveCommand | DeviceAnswerCommand | RemoteLinkCommand | ViewCommand | WebLinkCommand | AccountRefreshCommand | CopyCommand | PlaceCommand | PlacesCommand | PlaceAddCommand | PlaceRemoveCommand | PlaceAnswerCommand | ToolToggleCommand | ToolSetupCommand | ToolSetupAnswerCommand | TerminalUseCommand | SandboxUseCommand | ArtifactsCommand | ArtifactReadCommand | MemoryPendingCommand | SkillReviewCommand | SkillRollbackCommand | MediaReadCommand | A2aListCommand | A2aPeerAddCommand | A2aPeerRemoveCommand | A2aTokenAddCommand | A2aTokenRevokeCommand | MemoryListCommand | MemoryEditCommand | MemoryForgetCommand | MemoryExtractCommand | McpResourcesCommand | McpResourceCommand | McpToolsCommand | PluginInstallCommand | ComputerControlCommand) & { kind?: SessionKind };
+export type Command = (InitCommand | MemoryAddCommand | LookSetCommand | EngineStopCommand | ScheduleCancelCommand | ScheduleDueCommand | McpSigninCommand | McpPromptsCommand | McpPromptCommand | ProvidersCommand | LocalRunCommand | LocalStopCommand | LocalFileCommand | LocalModelsCommand | AccountsCommand | AccountSigninCommand | AccountSigninCodeCommand | AccountSigninIdCommand | AccountLoginCommand | AccountInstallCommand | LocalRecommendedCommand | LocalOllamaCommand | LocalOllamaPullCommand | LocalRuntimeCommand | LocalSearchCommand | MachineCommand | EndpointsCommand | EndpointSaveCommand | EndpointRemoveCommand | EndpointModelsCommand | ProviderModelsCommand | ProviderUseCommand | ProviderSaveCommand | ProviderRemoveCommand | PromptCommand | CancelCommand | ApproveCommand | AnswerCommand | WindowCommand | CompactCommand | ModelCommand | EffortCommand | ModeCommand | LoadCommand | HistoryCommand | SessionsCommand | SearchCommand | CheckpointsCommand | RestoreCommand | JobStopCommand | NewCommand | RenameCommand | RemoveCommand | PinCommand | ImportCommand | TransferCommand | ForkCommand | ArchiveCommand | MarkCommand | ReceiveCommand | SchedulesCommand | ScheduleAddCommand | ScheduleUpdateCommand | ScheduleRemoveCommand | ScheduleRunCommand | ScheduleRunsCommand | ComputerStateCommand | ComputerPermissionCommand | ComputerOnCommand | PluginsCommand | PluginToggleCommand | DraftCommand | DraftsCommand | ToolsCommand | DevicesCommand | DeviceRemoveCommand | DeviceAnswerCommand | RemoteLinkCommand | ViewCommand | WebLinkCommand | AccountRefreshCommand | CopyCommand | PlaceCommand | PlacesCommand | PlaceAddCommand | PlaceRemoveCommand | PlaceAnswerCommand | ToolToggleCommand | ToolSetupCommand | ToolSetupAnswerCommand | TerminalUseCommand | SandboxUseCommand | ArtifactsCommand | ArtifactReadCommand | MemoryPendingCommand | SkillReviewCommand | SkillRollbackCommand | MediaReadCommand | A2aListCommand | A2aPeerAddCommand | A2aPeerRemoveCommand | A2aTokenAddCommand | A2aTokenRevokeCommand | MemoryListCommand | MemoryEditCommand | MemoryForgetCommand | MemoryAccountCommand | MemoryAccountAllowCommand | MemoryImportableCommand | MemoryImportCommand | AgentsListCommand | AgentSaveCommand | AgentIdCommand | AgentMessageCommand | MemoryExtractCommand | McpResourcesCommand | McpResourceCommand | McpToolsCommand | PluginInstallCommand | ComputerControlCommand) & { kind?: SessionKind };
 /** What this computer is, as far as it could be read: a card or a number that could not be read is not there, never a guess. */
 export interface MachineInfo {
   os: "linux" | "wsl" | "macos" | "windows" | "unknown";
@@ -450,8 +464,14 @@ export interface MediaRef { id: string; kind: "image" | "audio" | "video"; mime:
 export interface A2aPeerInfo { name: string; url: string; token: boolean; timeoutSeconds?: number }
 /** A token of an agent that may ask this computer, as a list shows it (never the token itself). Times are ms since the epoch. */
 export interface A2aTokenInfo { name: string; createdAt: number; lastUsed?: number }
-/** One note the agent kept. `text` is as it is put in front of the model: a note that fails the scan for secrets is `[hidden: …]`. */
-export interface MemoryNote { id: string; scope: "project" | "user"; date: string; text: string; origin: "user" | "self" | "web" }
+export const MEMORY_KINDS = ["soul", "user", "instruction", "note", "skill", "lesson"] as const;
+export const MEMORY_STATUSES = ["active", "proposed", "stale"] as const;
+export const MEMORY_SCOPES = ["user", "computer", "project", "local"] as const;
+export type MemoryScope = (typeof MEMORY_SCOPES)[number];
+export type MemoryKind = (typeof MEMORY_KINDS)[number];
+export type MemoryStatus = (typeof MEMORY_STATUSES)[number];
+export interface MemoryFields { title?: string; kind?: MemoryKind; tags?: string[]; evidence?: string; status?: MemoryStatus }
+export interface MemoryNote { id: string; scope: MemoryScope; date: string; text: string; origin: "user" | "self" | "web"; title: string; body: string; kind: MemoryKind; tags: string[]; evidence?: string; author?: string; status: MemoryStatus; uses: number }
 /** A document a connected program offers; a `template` has `{parts}` to fill in the `uri`. */
 export interface McpResourceInfo { server: string; uri: string; name?: string; description?: string; mimeType?: string; template?: true }
 /** A tool of a connected program: `name` is how the model calls it, `tool` how the program names it, `signature` what a call needs. */
@@ -548,7 +568,7 @@ type EngineEventBody =
   /** The things that extend the agent here (sent when asked and when one is switched). */
   | { ev: "plugins"; items: PluginInfo[] }
   /** The notes waiting for the person: `count` is how many, and each says where the suggestion came from (`source`: the person's own message, a file, a web page, or a tool's result; `n` the message of the conversation it was taken from, 1-based, when it came from one). */
-  | { ev: "memory.pending"; count: number; items: { id: string; scope: "project" | "user"; action: "add" | "replace" | "forget"; text: string; target?: string; origin: "user" | "self" | "web"; source: "message" | "file" | "web" | "tool"; n?: number; at: number }[] }
+  | { ev: "memory.pending"; count: number; items: { id: string; scope: MemoryScope; action: "add" | "replace" | "forget"; text: string; target?: string; origin: "user" | "self" | "web"; source: "message" | "file" | "web" | "tool"; n?: number; at: number }[] }
   | { ev: "skill.review"; items: { id: string; kind: "change" | "trust"; name: string; summary: string; findings?: string[] }[]; history: { id: string; name: string; action: "create" | "patch" | "delete"; actor: "agent" | "person"; at: number; state: "applied" | "waiting" | "rejected" | "undone" }[] }
   /** The providers of this computer that have something saved (sent when asked and whenever one is saved or removed). Never carries a key: `key` says only that one is saved, and `fields` holds the values of the fields that are not secret. */
   | { ev: "providers"; items: ProviderSaved[] }
@@ -586,7 +606,10 @@ type EngineEventBody =
   /** The token a `a2a.token.add` made. Sent to the one who asked, once; it is not kept, and no other event, list or window carries it. */
   | { ev: "a2a.token"; name: string; token: string }
   /** The notes the agent kept, newest last in each place. */
-  | { ev: "memory.notes"; items: MemoryNote[]; files?: { scope: "project" | "user"; path: string }[] }
+  | { ev: "memory.notes"; items: MemoryNote[]; files?: { scope: MemoryScope; path: string }[] }
+  | { ev: "memory.account"; state: "off" | "waiting" | "offer" | "on" | "signed-out"; code?: string; records?: number; asking?: MemoryPeer[]; from?: MemoryPeer; error?: string }
+  | { ev: "agents"; items: AgentInfo[]; teams: TeamInfo[] }
+  | { ev: "memory.importable"; items: { id: string; name: string; count: number }[] }
   /** Whether the agent looks through what the person said for lasting facts. */
   | { ev: "memory.extract"; mode: MemoryExtract }
   /** The look was saved; every window at this computer uses it now. */
@@ -658,7 +681,7 @@ type EngineEventBody =
   | { ev: "sessions"; items: SessionInfo[]; /** Set on a page asked for with `before`: the page adds to the list instead of replacing it. */ before?: number; /** More conversations are older than the last one listed. */ more?: true }
   /** The answer to `search`: the conversations that mention the words, best first, each with the passage (the words in [brackets]). */
   | { ev: "found"; query: string; items: SearchHit[] }
-  | { ev: "caps"; kind?: SessionKind; questions?: true; manage?: true; rowActions?: true; schedule?: true; plugins?: true; skillReview?: true; memory?: true; memoryNotes?: true; media?: true; a2a?: true; mcpBrowse?: true; pluginInstall?: true; toolList?: true; devices?: true; drafts?: true; places?: true; artifacts?: true; scheduleNote?: string; folders?: Capabilities["folders"]; steer: boolean; modes: PermMode[]; defaultMode?: PermMode; mode?: PermMode; compact: boolean; checkpoints?: boolean; models?: ModelInfo[]; efforts?: Effort[]; effort?: Effort; vision?: boolean }
+  | { ev: "caps"; kind?: SessionKind; questions?: true; init?: true; manage?: true; rowActions?: true; schedule?: true; plugins?: true; skillReview?: true; memory?: true; memoryNotes?: true; agents?: true; media?: true; a2a?: true; mcpBrowse?: true; pluginInstall?: true; toolList?: true; devices?: true; drafts?: true; places?: true; artifacts?: true; scheduleNote?: string; folders?: Capabilities["folders"]; steer: boolean; modes: PermMode[]; defaultMode?: PermMode; mode?: PermMode; compact: boolean; checkpoints?: boolean; models?: ModelInfo[]; efforts?: Effort[]; effort?: Effort; vision?: boolean }
   | { ev: "checkpoints"; items: CheckpointInfo[] }
   /** The outcome of `restore`. A restore saves the current state first as `undoId`, so it can be undone. */
   | { ev: "restore"; id: string; preview: boolean; changes: RestoreEntry[]; undoId?: string }

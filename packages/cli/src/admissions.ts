@@ -50,6 +50,7 @@ export class Admissions {
     if (event.t === "devices") return this.#replace(event.devices);
     if (event.t === "removed") { this.#listed.delete(event.key); this.#seen?.delete(event.key); this.#revoke(event.key); return []; }
     if (event.t === "signed-out") { this.endAccount(); return []; }
+    if (event.t !== "added") return [];
     const isNew = this.#seen !== undefined && !this.#seen.has(event.key);
     this.#listed.set(event.key, event.name);
     this.#seen?.set(event.key, event.name);

@@ -9,6 +9,7 @@ export interface Options {
   effort?: Effort;
   cwd?: string;
   session?: string;
+  colleague?: string;
   /** What the conversation is for (default `agent`). A `chat` works in a scratch folder of its own. */
   kind?: SessionKind;
   /** Open Providers as soon as the app is up (`navvied init`). */

@@ -1,0 +1,10 @@
+[
+  {
+    "tool": "Agents",
+    "args": {
+      "action": "message",
+      "to": "Mia",
+      "text": "The login page needs a review before Friday."
+    }
+  }
+]

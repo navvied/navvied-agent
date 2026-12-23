@@ -1,4 +1,4 @@
-import { bunSpawn } from "@navvied/engine";
+import { bunSpawn, lockedChange } from "@navvied/engine";
 import { chmodSync, existsSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { VERSION } from "../help.ts";
@@ -86,20 +86,31 @@ export async function updateProgram(t: UpdateTarget, progress: (p: UpdateProgres
   progress({ step: "verifying" });
   if (sha256(bytes) !== expected) throw new Error(`checksum mismatch for ${asset}; the program was not changed`);
   progress({ step: "installing" });
-  const staged = `${t.exe}.new`;
+  return lockedChange(t.exe, () => installStaged(t, bytes, expected));
+}
+
+function installStaged(t: { exe: string; os: string }, bytes: Uint8Array, expected: string): "updated" | "current" {
+  if (sha256(readFileSync(t.exe)) === expected) return "current";
+  const staged = `${t.exe}.new.${process.pid}`;
   writeFileSync(staged, bytes);
   chmodSync(staged, 0o755);
-  if (t.os === "windows") {
-    // A running .exe cannot be overwritten or removed, but it can be renamed. The copy left by the last update may still be running
-    // (another window): it is cleared when it can be, and the one being replaced goes to a name of its own when it cannot.
-    const old = `${t.exe}.old`;
-    for (const name of readdirSync(dirname(t.exe))) if (name.startsWith(`${basename(t.exe)}.old.`)) try { rmSync(join(dirname(t.exe), name), { force: true }); } catch { /* still running */ }
-    try { rmSync(old, { force: true }); } catch { /* still running: left where it is */ }
-    renameSync(t.exe, existsSync(old) ? `${old}.${Date.now()}` : old);
-  }
+  if (t.os === "windows") setRunningProgramAside(t.exe);
   renameSync(staged, t.exe);
   return "updated";
 }
+
+function setRunningProgramAside(exe: string): void {
+  const old = `${exe}.old`;
+  for (const name of readdirSync(dirname(exe))) if (name.startsWith(`${basename(exe)}.old.`)) removeIfFree(join(dirname(exe), name));
+  removeIfFree(old);
+  renameSync(exe, existsSync(old) ? `${old}.${Date.now()}` : old);
+}
+
+function removeIfFree(path: string): void {
+  try { rmSync(path, { force: true }); } catch (error) { if (!STILL_RUNNING.has((error as NodeJS.ErrnoException).code ?? "")) throw error; }
+}
+
+const STILL_RUNNING: ReadonlySet<string> = new Set(["EBUSY", "EPERM", "EACCES", "EISDIR", "ENOTEMPTY", "ERR_FS_EISDIR"]);
 
 const megabytes = (n: number): string => `${(n / 1_048_576).toFixed(n >= 10_485_760 ? 0 : 1)} MB`;
 

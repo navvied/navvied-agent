@@ -51,7 +51,7 @@ describe.skipIf(!sshServerHere)("working on a server over SSH", () => {
     const r = await laptopAndServer((server) => `${server.command} -o StrictHostKeyChecking=no`, false);
     const listed = await r.ask({ cmd: "place.add", host: "server" }) as Extract<EngineEvent, { ev: "places" }>;
     r.send({ cmd: "place", id: listed.added!, folder: r.server.work });
-    await until(() => r.heard.some((e) => e.ev === "place.state" && (e.state === "ready" || e.state === "failed")), 30_000);
+    await until(() => r.heard.some((e) => e.ev === "place.state" && e.state === "ready"), 30_000);
     const before = mock.requests.length;
     r.send({ cmd: "prompt", text: "hello from the server", qid: "q1", mode: "auto" });
     await until(() => r.heard.some((e) => e.ev === "done"), 30_000);

@@ -28,7 +28,7 @@ describe("approval broker", () => {
 describe("permissions", () => {
   const all = defaultTools();
   test("plan offers only read-only tools plus the plan tool; ask and auto offer everything", () => {
-    const running = { small: false, jobs: 1, typable: 1, skills: 1, recall: true, memory: true, schedule: true, skillBook: true, computer: true, code: true };
+    const running = { small: false, jobs: 1, typable: 1, skills: 1, recall: true, memory: true, schedule: true, colleagues: true, skillBook: true, computer: true, code: true };
     expect(toolsFor("plan", all).map((t) => t.name)).toEqual(["Read", "Glob", "Grep", "WebFetch", "WebSearch", "Agent", "TodoWrite", "AskUserQuestion", "LookAt", "Watch", "Transcribe", "ExitPlanMode"]);
     // The browser is there only where one is installed.
     const there = all.filter((t) => t.name !== "Browser" || browserHere()).map((t) => t.name);

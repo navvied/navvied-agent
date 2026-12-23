@@ -32,6 +32,8 @@ describe("which failures are worth another try", () => {
     for (const s of [400, 401, 403, 404, 422]) expect(retryable(status(s))).toBe(false);
     expect(retryable(new TypeError("fetch failed"))).toBe(true);
     expect(retryable(new Error("read ECONNRESET"))).toBe(true);
+    expect(retryable(Object.assign(new Error("The socket connection was closed unexpectedly."), { code: "ECONNRESET" }))).toBe(true);
+    expect(retryable(Object.assign(new Error("closed"), { cause: { code: "EPIPE" } }))).toBe(true);
     expect(retryable(new Error("connect ECONNREFUSED 127.0.0.1:11434"))).toBe(false);
     expect(retryable(new Error("getaddrinfo ENOTFOUND models.invalid"))).toBe(false);
     expect(retryable(new ProviderError("the model returned an empty answer"))).toBe(false);

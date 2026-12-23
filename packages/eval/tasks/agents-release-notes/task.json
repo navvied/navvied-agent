@@ -1,0 +1,23 @@
+{
+  "id": "agents-release-notes",
+  "title": "Ask the agent who fits the work",
+  "kind": "agent",
+  "level": 1,
+  "lang": "none",
+  "requires": [
+    "bun"
+  ],
+  "prompt": "Ask the agent who writes release notes to draft the notes for version 2.1.",
+  "check": "bun \"$BENCH_FIXTURES/agents-check.ts\" notes",
+  "protect": [
+    "README.md",
+    ".config/navvied/agents/rio00001/AGENT.md",
+    ".config/navvied/agents/mia00002/AGENT.md",
+    ".config/navvied/agents/ken00003/AGENT.md"
+  ],
+  "env": {
+    "XDG_CONFIG_HOME": "{dir}/.config"
+  },
+  "maxSteps": 12,
+  "timeoutSeconds": 120
+}

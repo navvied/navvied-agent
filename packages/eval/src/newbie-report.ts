@@ -29,7 +29,7 @@ export function laneTable(all: readonly LaneResult[]): string {
 }
 
 export const CALLS: Readonly<Record<string, number>> = {
-  files: 8, terminal: 10, code: 8, "web-search": 8, "web-fetch": 8, browser: 14, ask: 5, todo: 6, helpers: 6, schedule: 5, memory: 6, "session-search": 6, skills: 5, vision: 5,
+  files: 8, terminal: 10, code: 8, "web-search": 8, "web-fetch": 8, browser: 14, ask: 5, todo: 6, helpers: 6, schedule: 5, agents: 4, memory: 6, "session-search": 6, skills: 5, vision: 5,
   "speech-to-text": 4, "text-to-speech": 4, image: 4, "video-generation": 3, "video-analysis": 4, "computer-use": 4, "no-screen": 3,
 };
 const MESSY = 2, FOLLOW_UP = 3, EARLIER = 2;

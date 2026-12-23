@@ -38,6 +38,7 @@ export function createRelayOwner(hub: Hub, store: DeviceStore, directory: Device
         else hub.notify("signed-out", SIGNED_OUT_SAID);
       },
       warned: (_kind, said) => { log(said); hub.notify("warning", said); },
+      accountMemory: () => hub.accountMemoryChanged(),
       log,
     }));
 

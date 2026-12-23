@@ -85,7 +85,7 @@ const writesIn = (source: string): string[] => [...source.matchAll(WRITE)].map((
 const WRITES_SOMETHING_OTHER_THAN_STATE: Record<string, string[]> = {
   "cli/src/archive.ts": ["writeSync fd"],
   "cli/src/commands/a2a.ts": ["appendFileSync path"],
-  "cli/src/commands/update.ts": ["writeFileSync staged", "renameSync t.exe", "renameSync staged"],
+  "cli/src/commands/update.ts": ["writeFileSync staged", "renameSync staged", "renameSync exe"],
   "cli/src/computer-use/check.ts": ["writeFileSync reportAt", "appendFileSync reportAt", "writeFileSync listing"],
   "cli/src/computer-use/drive.ts": ["writeFileSync reportAt", "appendFileSync reportAt"],
   "cli/src/download.ts": ["open part", "rename part"],

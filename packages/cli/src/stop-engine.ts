@@ -19,13 +19,13 @@ export async function untilGone(pid: number | undefined): Promise<boolean> {
   return true;
 }
 
-export function askToStop(record: EngineRecord, options: { whenIdle?: boolean; waitSeconds?: number }): Promise<"running" | "busy" | "lost"> {
+export function askToStop(record: EngineRecord, options: { whenIdle?: boolean; waitSeconds?: number; listenMs?: number }): Promise<"running" | "busy" | "lost" | "waiting"> {
   const waitSeconds = options.waitSeconds ?? 0;
   return new Promise((resolve) => {
     const socket = new WebSocket(`ws://127.0.0.1:${record.port}/ws?since=${Number.MAX_SAFE_INTEGER}`, [`${KEY_PROTOCOL}${record.token}`]);
-    let stopping = false;
-    const end = (answer: "running" | "busy" | "lost"): void => { clearTimeout(limit); resolve(answer); socket.close(); };
-    const limit = setTimeout(() => end("lost"), waitSeconds * 1000 + CLOSES_WITHIN_MS);
+    let stopping = false, over = false;
+    const end = (answer: "running" | "busy" | "lost" | "waiting"): void => { if (over) return; over = true; clearTimeout(limit); resolve(answer); socket.close(); };
+    const limit = options.listenMs === undefined ? setTimeout(() => end("lost"), waitSeconds * 1000 + CLOSES_WITHIN_MS) : setTimeout(() => end(stopping ? "running" : "waiting"), options.listenMs);
     socket.addEventListener("open", () => socket.send(JSON.stringify({ cmd: "engine.stop", ...(options.whenIdle ? { whenIdle: true, waitSeconds } : {}) })));
     socket.addEventListener("message", (message) => {
       const said = parseEvent(String(message.data));

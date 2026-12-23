@@ -19,6 +19,7 @@ const WORDS: Record<string, { title: string; about: string; access: Access; set:
   WebSearch: { title: "Search the web", about: "Looks something up online. Offered when you ask for it.", access: "web", set: "web" },
   Browser: { title: "Use a browser", about: "Opens a page, reads it, and clicks and types for you. Offered when you ask for it.", access: "web", set: "web" },
   Skill: { title: "Use a skill", about: "Follows the written steps of a skill you have installed.", access: "read", set: "helpers" },
+  Agents: { title: "Work with your agents", about: "Messages your named agents, wakes or stops them, and gives tasks to a team.", access: "change", set: "helpers" },
   Agent: { title: "Hand work to a helper", about: "Gives a part of the job to a helper with its own conversation.", access: "read", set: "helpers" },
   Recall: { title: "Look through earlier conversations", about: "Finds what was said in your earlier conversations and reads one. Offered when you refer to something from before.", access: "read", set: "notes" },
   Remember: { title: "Remember", about: "Keeps a note for later conversations on this computer.", access: "change", set: "notes" },

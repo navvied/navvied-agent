@@ -1,4 +1,4 @@
-import { PROTOCOL_VERSION } from "@navvied/protocol";
+import { MOST_STOP_WAIT_S, PROTOCOL_VERSION } from "@navvied/protocol";
 import { randomBytes } from "node:crypto";
 import type { Options } from "../args.ts";
 import { selfArgv } from "../create.ts";
@@ -19,7 +19,6 @@ const BUSY_EXIT = 74;
 const STOPPED_LINE = "navvied-stopped";
 const UPDATE_EVERY_MS = 6 * 3_600_000;
 export const UPDATED_EXIT = 76;
-const UPDATE_WAIT_S = 24 * 3600;
 const USAGE = "usage: navvied engine          run this computer's engine\n       navvied engine reach    start it if it is not running, and say where it listens\n       navvied engine autostart on|off   start it when you sign in, or no longer\n       navvied engine stop     stop it; --when-idle leaves it alone while it works, --wait <seconds> lets it finish first\n";
 
 export async function startEngine(options: Options, io: IO, deps: HttpDeps = {}): Promise<{ ok: true; server: HttpServer; asked: Promise<void>; stop(): Promise<void> } | { ok: false; code: number; error: string }> {
@@ -92,7 +91,7 @@ function keepCurrent(options: Options, io: IO): { installed(): boolean; stop(): 
       installed = true;
       io.stderr.write("navvied's engine: a newer version is installed; it takes over when no work is running.\n");
       const record = readEngineRecord(io.env);
-      if (record) void askToStop(record, { whenIdle: true, waitSeconds: UPDATE_WAIT_S });
+      if (record) void askToStop(record, { whenIdle: true, waitSeconds: MOST_STOP_WAIT_S });
     });
   };
   check();

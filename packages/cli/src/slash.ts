@@ -4,6 +4,7 @@ import type { CommandInfo } from "./complete.ts";
 export const SLASH_COMMANDS: readonly CommandInfo[] = [
   { name: "web", desc: "Open this conversation in your browser, to keep going there" },
   { name: "memory", desc: "See and add what navvied remembers about this project and about you" },
+  { name: "agents", desc: "See your named agents and teams, wake or stop them, and message them" },
   { name: "remote", desc: "Use this conversation from your phone or another computer" },
   { name: "devices", desc: "See the websites and devices that may use this computer, and remove them" },
   { name: "login", desc: "Sign in to use the models we host (your files stay on this computer)" },
@@ -13,6 +14,7 @@ export const SLASH_COMMANDS: readonly CommandInfo[] = [
   { name: "mode", args: "<name>", desc: "Switch mode (or press Shift+Tab). Ask approves each change, Edits lets file edits through, Plan researches first, Auto acts freely and asks only about what cannot be undone, Bypass asks nothing" },
   { name: "go", desc: "Approve the proposed plan and start implementing it" },
   { name: "compact", desc: "Summarise the earlier messages to free up room" },
+  { name: "init", desc: "Write NAVVIED.md, what an agent should know about this project" },
   { name: "checkpoints", desc: "List the code snapshots taken before each of your messages" },
   { name: "restore", args: "<number>", desc: "Put the code back as it was at that checkpoint" },
   { name: "clear", desc: "Start a new conversation" },
@@ -22,7 +24,6 @@ export const SLASH_COMMANDS: readonly CommandInfo[] = [
   { name: "merge", desc: "Bring the changes of this conversation's copy into the folder" },
   { name: "discard", desc: "Delete this conversation's copy and its changes" },
   { name: "screen", desc: "Computer Use: take the screen over, give it back, or stop" },
-  { name: "agents", desc: "Other agents that may ask this one: make a token, take access back" },
   { name: "open", desc: "Open a file the agent made: a picture, a sound, a video or a download" },
   { name: "tools", desc: "See what the agent can do here, and switch each tool on or off" },
   { name: "providers", desc: "Add a model: an API key, a server of your own, or a model that runs on this computer" },

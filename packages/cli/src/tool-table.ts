@@ -35,6 +35,7 @@ export const TOOL_ROWS: readonly ToolRow[] = [
   { id: "todo", category: "plan", names: ["TodoWrite"], title: "Task Planning", about: "Keep a list of steps and tick them off." },
   { id: "helpers", category: "plan", names: ["Agent"], title: "Helpers", about: "Hand a part of the task to another agent." },
   { id: "schedule", category: "plan", names: ["Schedule"], title: "Schedule", about: "Run a task later or every day." },
+  { id: "agents", category: "plan", names: ["Agents"], title: "Agents", about: "Named agents in teams, with leaders, that you can message and wake." },
   { id: "memory", category: "memory", names: ["Remember"], title: "Memory", about: "Remember what matters between conversations." },
   { id: "session-search", category: "memory", names: ["Recall"], title: "Session Search", about: "Look back through earlier conversations." },
   { id: "skills", category: "memory", names: ["Skill", "SkillManage"], title: "Skills", about: "Use saved ways of doing a task." },

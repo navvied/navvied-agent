@@ -1,6 +1,8 @@
 import type { ProviderEntry } from "./providers.ts";
 import type { Effort } from "@navvied/protocol";
 import type { ModelEntry } from "./config.ts";
+import type { ImportPart } from "@navvied/engine";
+import { join } from "node:path";
 
 /** The only file that names outside services: it is what lets a newcomer pick theirs from a list. */
 export interface LocalServer { name: string; baseUrl: string; models: string[]; /** Ollama, which has its own API that can set the model's memory. */ ollama?: boolean }
@@ -83,11 +85,11 @@ export function authHeaders(api: ModelEntry["api"], key: string | undefined): Re
   return api === "messages" ? { "x-api-key": key, "anthropic-version": "2023-06-01" } : { authorization: `Bearer ${key}` };
 }
 
-/** The files a project may keep its standing instructions in. NAVVIED.md first; the others are read when it is absent, so projects set up for other agents work as they are. */
 /** The folders a project may keep skills in, from the lowest priority to the highest: the layouts other agents use are read as they are, navvied's own wins. */
 export const SKILL_FOLDERS: readonly string[] = [".claude/skills", ".agents/skills", ".navvied/skills"];
 
-export const INSTRUCTION_FILE_NAMES: readonly string[] = ["NAVVIED.md", "AGENTS.md", "CLAUDE.md"];
+/** The files a project may keep its standing instructions in, all read and merged in this order and shown as NAVVIED.md, so projects set up for other agents work as they are. */
+export const INSTRUCTION_FILE_NAMES: readonly string[] = ["NAVVIED.md", "AGENTS.md", "CLAUDE.md", "GEMINI.md", ".cursorrules", ".windsurfrules", ".clinerules"];
 
 /**
  * The effort levels a service takes, and where its request wants them, for the services whose own documentation says so. Left out when it
@@ -216,3 +218,20 @@ export const RUNTIME = {
  * the 12.x builds of the release are made with 12.8 (Linux) and 12.4 (Windows), whose first drivers are these; the 13.5 build needs the branch of its toolkit.
  */
 export const RUNTIME_DRIVERS = { cuda12: { linux: "570.26", windows: "551.61" }, cuda13: { linux: "620", windows: "620" } } as const;
+
+export interface ImportPlace { home: string; cwd: string; env: Readonly<Record<string, string | undefined>>; windows: boolean }
+export interface ImportSource { id: string; name: string; parts: (p: ImportPlace) => ImportPart[] }
+
+const projectSlugs = (cwd: string): string[] => [...new Set([cwd.replace(/[\\/:]/g, "-"), cwd.replace(/[^A-Za-z0-9]/g, "-")])];
+const hermesHome = (p: ImportPlace): string => p.env.HERMES_HOME || (p.windows ? join(p.env.LOCALAPPDATA || join(p.home, "AppData", "Local"), "hermes") : join(p.home, ".hermes"));
+
+export const IMPORT_SOURCES: readonly ImportSource[] = [
+  { id: "claude", name: "Claude Code", parts: (p) => projectSlugs(p.cwd).map((slug) => ({ reader: "facts" as const, dir: join(p.home, ".claude", "projects", slug, "memory") })) },
+  { id: "codex", name: "Codex", parts: (p) => [{ reader: "blocks", file: join(p.env.CODEX_HOME || join(p.home, ".codex"), "memories", "MEMORY.md"), kind: "note", scope: "user" }] },
+  { id: "hermes", name: "Hermes", parts: (p) => [
+    { reader: "entries", file: join(hermesHome(p), "memories", "MEMORY.md"), delimiter: "\n§\n", kind: "note", scope: "user" },
+    { reader: "entries", file: join(hermesHome(p), "memories", "USER.md"), delimiter: "\n§\n", kind: "user", scope: "user" },
+    { reader: "whole", file: join(hermesHome(p), "SOUL.md"), title: "Who the agent is", kind: "soul", scope: "user" },
+  ] },
+];
+

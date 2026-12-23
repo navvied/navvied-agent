@@ -1,0 +1,23 @@
+{
+  "id": "agents-message-one",
+  "title": "Message one named agent",
+  "kind": "agent",
+  "level": 1,
+  "lang": "none",
+  "requires": [
+    "bun"
+  ],
+  "prompt": "Tell Mia that the login page needs a review before Friday.",
+  "check": "bun \"$BENCH_FIXTURES/agents-check.ts\" one",
+  "protect": [
+    "README.md",
+    ".config/navvied/agents/rio00001/AGENT.md",
+    ".config/navvied/agents/mia00002/AGENT.md",
+    ".config/navvied/agents/ken00003/AGENT.md"
+  ],
+  "env": {
+    "XDG_CONFIG_HOME": "{dir}/.config"
+  },
+  "maxSteps": 12,
+  "timeoutSeconds": 120
+}

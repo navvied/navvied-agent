@@ -17,6 +17,8 @@ export interface Step {
   delayMs?: number;
   /** Fail the request. */
   fail?: string;
+  /** Says this, then the connection drops the way Bun reports it (code ECONNRESET). */
+  cutAfter?: string;
 }
 
 const sleep = (ms: number, signal: AbortSignal) => new Promise<void>((resolve, reject) => {
@@ -41,6 +43,7 @@ export class ScriptedProvider implements Provider {
       await sleep(step.delayMs, signal);
     }
     if (step.fail) throw new Error(step.fail);
+    if (step.cutAfter !== undefined) { if (step.cutAfter) on.text(step.cutAfter); throw Object.assign(new Error("The socket connection was closed unexpectedly. For more information, pass `verbose: true` in the second argument to fetch()"), { code: "ECONNRESET" }); }
     if (step.thought) on.thought(step.thought);
     if (step.text) for (const [i, w] of step.text.split(" ").entries()) on.text((i ? " " : "") + w);
     const calls: ToolCall[] = (step.calls ?? []).map((c, i) => ({ id: c.id ?? `call_${n}_${i}`, name: c.name, arguments: c.rawArgs ?? JSON.stringify(c.args ?? {}) }));

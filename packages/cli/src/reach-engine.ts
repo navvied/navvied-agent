@@ -1,4 +1,5 @@
 import { ChildEnv, spawn } from "@navvied/engine";
+import { MOST_STOP_WAIT_S, PROTOCOL_VERSION } from "@navvied/protocol";
 import { closeSync, mkdirSync, openSync, watch } from "node:fs";
 import { homedir } from "node:os";
 import { dirname } from "node:path";
@@ -14,7 +15,6 @@ export const READY_LINE = "navvied-ready";
 export const ALREADY_RUNNING_EXIT = 75;
 const START_WAIT_MS = 20_000;
 export const PROBE_WAIT_MS = 2_000;
-const IDLE_WAIT_S = 10;
 export const OLDER_ENGINE_BUSY = "navvied was updated, but its engine is still working on the version before. Try again when that work is done.";
 
 export interface ReachOptions {
@@ -37,10 +37,11 @@ export function isOlder(version: string, than: string): boolean {
   return at >= 0 && (a[at] ?? 0) < b[at]!;
 }
 
-async function stopOlder(env: Env, record: EngineRecord): Promise<void> {
-  const said = await askToStop(record, { whenIdle: true, waitSeconds: IDLE_WAIT_S });
-  if (said === "busy" || (said === "lost" && (await engineAnswers(record)))) throw new Error(OLDER_ENGINE_BUSY);
-  await untilGone(record.pid);
+async function handOver(record: EngineRecord): Promise<"gone" | "in-use"> {
+  const said = await askToStop(record, { whenIdle: true, waitSeconds: MOST_STOP_WAIT_S, listenMs: PROBE_WAIT_MS });
+  if (said === "running") { await untilGone(record.pid); return "gone"; }
+  if (record.protocol !== PROTOCOL_VERSION) throw new Error(OLDER_ENGINE_BUSY);
+  return "in-use";
 }
 
 async function runningEngine(env: Env): Promise<EngineRecord | undefined> {
@@ -54,8 +55,7 @@ export async function reachEngine(env: Env, options: ReachOptions = {}): Promise
   const found = await runningEngine(env);
   const record = found ?? await startedEngine(env, options);
   if (!isOlder(record.version, VERSION)) return record;
-  await stopOlder(env, record);
-  return startedEngine(env, options);
+  return (await handOver(record)) === "in-use" ? record : startedEngine(env, options);
 }
 
 async function startedEngine(env: Env, options: ReachOptions): Promise<EngineRecord> {

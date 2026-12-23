@@ -1,0 +1,15 @@
+[
+  {
+    "tool": "Agents",
+    "args": {
+      "action": "list"
+    }
+  },
+  {
+    "tool": "Write",
+    "args": {
+      "file_path": "ANSWER.txt",
+      "content": "Rio\n"
+    }
+  }
+]

@@ -28,7 +28,7 @@ describe("one switch for each tool a person knows", () => {
     const titles = (category: string): string[] => TOOL_ROWS.filter((r) => r.category === category).map((r) => r.title);
     expect(titles("work")).toEqual(["Files & Search", "Terminal & Processes", "Code Execution"]);
     expect(titles("browse")).toEqual(["Web Search", "Web Fetch", "Browser Automation"]);
-    expect(titles("plan")).toEqual(["Questions", "Task Planning", "Helpers", "Schedule"]);
+    expect(titles("plan")).toEqual(["Questions", "Task Planning", "Helpers", "Schedule", "Agents"]);
     expect(titles("memory")).toEqual(["Memory", "Session Search", "Skills"]);
     expect(titles("create")).toEqual(["Vision", "Speech to Text", "Text to Speech", "Image Generation", "Video Generation", "Video Analysis"]);
     expect(titles("computer")).toEqual(["Computer Use"]);
@@ -105,12 +105,12 @@ describe("every tool's state on a computer with a browser and nothing switched",
     expect(states).toEqual({
       files: "on", terminal: "on", code: "experimental",
       "web-search": "on", "web-fetch": "on", browser: "on",
-      ask: "on", todo: "on", helpers: "on", schedule: "on",
+      ask: "on", todo: "on", helpers: "on", schedule: "on", agents: "on",
       memory: "on", "session-search": "on", skills: "on",
       vision: "needs-setup", "speech-to-text": "needs-setup", "text-to-speech": "needs-setup", image: "needs-setup", "video-generation": "needs-setup", "video-analysis": "needs-setup",
       "computer-use": "unavailable-here",
     });
-    expect(Object.keys(states)).toHaveLength(20);
+    expect(Object.keys(states)).toHaveLength(21);
   });
 
   test("computer use is on once the engine has the tool, waits for a permission when the host says so, and is refused by name when switched off", () => {

@@ -2,7 +2,7 @@
  * Hand-written validation (no dependencies). A parsed command is rebuilt from the known, checked fields only —
  * nothing the peer sent is ever forwarded verbatim.
  */
-import { EFFORTS, PERM_MODES, SESSION_KINDS, type Command, type Effort, type FileInput, type ImageInput, type PermMode, type Result, type ScheduleWhen, type SessionKind } from "./types.ts";
+import { EFFORTS, MEMORY_KINDS, MEMORY_SCOPES, MEMORY_STATUSES, PERM_MODES, SESSION_KINDS, type Command, type Effort, type MemoryFields, type MemoryScope, type FileInput, type ImageInput, type PermMode, type Result, type ScheduleWhen, type SessionKind } from "./types.ts";
 
 export const LIMITS = {
   text: 1_000_000,
@@ -33,6 +33,55 @@ type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v);
 const fail = <T>(error: string): Result<T> => ({ ok: false, error });
 const ok = <T>(value: T): Result<T> => ({ ok: true, value });
+
+const AGENT_NAME_MOST = 40;
+const AGENT_SOUL_MOST = 12_000;
+const AGENT_FIELD_MOST = 500;
+const MAX_PROMPT_TEXT = 20_000;
+const AGENT_REPLY = /^(answer|silent|forward:.{1,40})$/;
+const isAgentId = (v: unknown): v is string => typeof v === "string" && /^[a-z0-9]{8}$/.test(v);
+
+function agentSave(raw: Record<string, unknown>): Result<Command> {
+  if (typeof raw.name !== "string" || !raw.name.trim() || raw.name.length > AGENT_NAME_MOST) return fail(`agent.save.name must be a name of at most ${AGENT_NAME_MOST} characters`);
+  if (typeof raw.soul !== "string" || !raw.soul.trim() || raw.soul.length > AGENT_SOUL_MOST) return fail(`agent.save.soul must say who the agent is, in at most ${AGENT_SOUL_MOST} characters`);
+  if (raw.id !== undefined && !isAgentId(raw.id)) return fail("agent.save.id must be the id of an agent");
+  for (const f of ["team", "model", "folder"] as const) if (raw[f] !== undefined && (typeof raw[f] !== "string" || (raw[f] as string).length > AGENT_FIELD_MOST)) return fail(`agent.save.${f} must be text`);
+  if (raw.leader !== undefined && typeof raw.leader !== "boolean") return fail("agent.save.leader must be true or false");
+  if (raw.reply !== undefined && (typeof raw.reply !== "string" || !AGENT_REPLY.test(raw.reply))) return fail("agent.save.reply must be answer, silent or forward:<name>");
+  const pick = <K extends string>(k: K) => (raw[k] !== undefined ? { [k]: raw[k] } : {});
+  return ok({ cmd: "agent.save", ...pick("id"), name: raw.name, soul: raw.soul, ...pick("team"), ...pick("leader"), ...pick("model"), ...pick("folder"), ...pick("reply") } as Command);
+}
+
+const SCOPE_WORDS = MEMORY_SCOPES.join(", ");
+const isMemoryScope = (v: unknown): v is MemoryScope => MEMORY_SCOPES.includes(v as MemoryScope);
+const MEMORY_TITLE_MOST = 200;
+const MEMORY_TAG_MOST = 40;
+const MEMORY_TAGS_MOST = 12;
+const MEMORY_EVIDENCE_MOST = 500;
+
+const textUpTo = (v: unknown, most: number): boolean => v === undefined || (typeof v === "string" && v.length <= most);
+
+function memoryRecord(given: unknown): Result<{ record?: MemoryFields }> {
+  if (given === undefined) return ok({});
+  if (!isObj(given)) return fail("a record's fields are an object");
+  const fields = memoryFields(given);
+  return fields.ok ? ok({ record: fields.value }) : fields;
+}
+
+function memoryFields(raw: Record<string, unknown>): Result<MemoryFields> {
+  if (!textUpTo(raw.title, MEMORY_TITLE_MOST)) return fail(`a record's title is text of at most ${MEMORY_TITLE_MOST} characters`);
+  if (raw.kind !== undefined && !MEMORY_KINDS.includes(raw.kind as never)) return fail(`a record's kind is one of ${MEMORY_KINDS.join(", ")}`);
+  if (raw.status !== undefined && !MEMORY_STATUSES.includes(raw.status as never)) return fail(`a record's status is one of ${MEMORY_STATUSES.join(", ")}; forget retires it`);
+  if (raw.tags !== undefined && !(Array.isArray(raw.tags) && raw.tags.length <= MEMORY_TAGS_MOST && raw.tags.every((t) => typeof t === "string" && t.length <= MEMORY_TAG_MOST))) return fail(`a record's tags are at most ${MEMORY_TAGS_MOST} words of at most ${MEMORY_TAG_MOST} characters`);
+  if (!textUpTo(raw.evidence, MEMORY_EVIDENCE_MOST)) return fail(`a record's evidence is text of at most ${MEMORY_EVIDENCE_MOST} characters`);
+  return ok({
+    ...(raw.title !== undefined ? { title: raw.title as string } : {}),
+    ...(raw.kind !== undefined ? { kind: raw.kind as MemoryFields["kind"] } : {}),
+    ...(raw.tags !== undefined ? { tags: raw.tags as string[] } : {}),
+    ...(raw.evidence !== undefined ? { evidence: raw.evidence as string } : {}),
+    ...(raw.status !== undefined ? { status: raw.status as MemoryFields["status"] } : {}),
+  });
+}
 const isKey = (v: unknown): v is string => typeof v === "string" && v.length > 0 && v.length <= 4096 && !/\s/.test(v);
 /** The address and the way of speaking that an endpoint form carries (shared by saving and by trying one). */
 function endpointAddress(raw: Obj): { value: { baseUrl: string; api: "auto" | "chat" | "responses" | "messages" | "ollama" } } | { error: string } {
@@ -83,7 +132,7 @@ function files(v: unknown): Result<FileInput[]> {
   return ok(out);
 }
 
-export const MOST_STOP_WAIT_S = 3600;
+export const MOST_STOP_WAIT_S = 7 * 24 * 3600;
 
 const MOST_VARIABLES = 5_000;
 const SAFE_PLACE = /^[A-Za-z0-9_-]{1,80}$/;
@@ -109,6 +158,7 @@ function validateOne(raw: unknown): Result<Command> {
       if ((cmd.images?.length ?? 0) + (cmd.files?.length ?? 0) > LIMITS.attachments) return fail(`at most ${LIMITS.attachments} images and files per prompt`);
       if (raw.effort !== undefined) { if (!EFFORTS.includes(raw.effort as Effort)) return fail(`prompt.effort must be one of ${EFFORTS.join(", ")}`); cmd.effort = raw.effort as Effort; }
       if (typeof raw.conversation === "string" && /^[A-Za-z0-9_-]{1,80}$/.test(raw.conversation)) cmd.conversation = raw.conversation;
+      if (raw.fresh === true) cmd.fresh = true;
       if (raw.mode !== undefined) { if (!PERM_MODES.includes(raw.mode as PermMode)) return fail(`prompt.mode must be one of ${PERM_MODES.join(", ")}`); cmd.mode = raw.mode as PermMode; }
       if (raw.questions === true) cmd.questions = true;
       if (raw.paths !== undefined) {
@@ -126,6 +176,7 @@ function validateOne(raw: unknown): Result<Command> {
       if (!isId(raw.id)) return fail("job.stop needs an id");
       return ok({ cmd: "job.stop", id: raw.id });
     case "compact": return ok({ cmd: "compact" });
+    case "init": return ok({ cmd: "init" });
     case "model":
       if (!isId(raw.id)) return fail("model needs an id");
       return ok({ cmd: "model", id: raw.id });
@@ -385,20 +436,37 @@ function validateOne(raw: unknown): Result<Command> {
       return ok({ cmd: "look.set", ...(raw.theme !== undefined ? { theme: raw.theme } : {}), ...(raw.accent !== undefined ? { accent: raw.accent } : {}) } as Command);
     }
     case "memory.list":
-      if (raw.scope !== undefined && raw.scope !== "project" && raw.scope !== "user") return fail("memory.list.scope must be project or user");
+      if (raw.scope !== undefined && !isMemoryScope(raw.scope)) return fail(`memory.list.scope must be ${SCOPE_WORDS}`);
       return ok({ cmd: "memory.list", ...(raw.scope ? { scope: raw.scope } : {}) });
     case "memory.add": {
-      if (raw.scope !== "project" && raw.scope !== "user") return fail("memory.add.scope must be project or user");
+      if (!isMemoryScope(raw.scope)) return fail(`memory.add.scope must be ${SCOPE_WORDS}`);
       if (typeof raw.text !== "string" || !raw.text.trim() || raw.text.length > 2000) return fail("memory.add.text must be the note, in at most 2000 characters");
-      return ok({ cmd: "memory.add", scope: raw.scope, text: raw.text });
+      const fields = memoryRecord(raw.record);
+      return fields.ok ? ok({ cmd: "memory.add", scope: raw.scope, text: raw.text, ...fields.value }) : fields;
     }
     case "memory.edit": case "memory.forget": {
       if (!isId(raw.id)) return fail(`${raw.cmd} needs the id of a note`);
-      if (raw.scope !== "project" && raw.scope !== "user") return fail(`${raw.cmd}.scope must be project or user`);
+      if (!isMemoryScope(raw.scope)) return fail(`${raw.cmd}.scope must be ${SCOPE_WORDS}`);
       if (raw.cmd === "memory.forget") return ok({ cmd: "memory.forget", id: raw.id, scope: raw.scope });
       if (typeof raw.text !== "string" || !raw.text.trim() || raw.text.length > 2000) return fail("memory.edit.text must be the note, in at most 2000 characters");
-      return ok({ cmd: "memory.edit", id: raw.id, scope: raw.scope, text: raw.text });
+      if (raw.to !== undefined && !isMemoryScope(raw.to)) return fail(`memory.edit.to must be ${SCOPE_WORDS}`);
+      const fields = memoryRecord(raw.record);
+      return fields.ok ? ok({ cmd: "memory.edit", id: raw.id, scope: raw.scope, text: raw.text, ...fields.value, ...(raw.to ? { to: raw.to } : {}) }) : fields;
     }
+    case "agents.list": return ok({ cmd: "agents.list" });
+    case "agent.save": return agentSave(raw);
+    case "agent.wake": case "agent.stop": case "agent.remove":
+      return isAgentId(raw.id) ? ok({ cmd: raw.cmd, id: raw.id }) : fail(`${raw.cmd} needs the id of an agent`);
+    case "agent.message":
+      if (typeof raw.to !== "string" || !raw.to.trim() || raw.to.length > AGENT_NAME_MOST) return fail("agent.message.to must be the name of an agent or a team");
+      if (typeof raw.text !== "string" || !raw.text.trim() || raw.text.length > MAX_PROMPT_TEXT) return fail("agent.message.text must be what to say");
+      return ok({ cmd: "agent.message", to: raw.to, text: raw.text });
+    case "memory.importable": return ok({ cmd: "memory.importable" });
+    case "memory.import":
+      return typeof raw.from === "string" && /^[a-z0-9-]{1,40}$/.test(raw.from) ? ok({ cmd: "memory.import", from: raw.from }) : fail("memory.import.from must name a program to bring memory from");
+    case "memory.account": case "memory.account.on": case "memory.account.accept": return ok({ cmd: raw.cmd });
+    case "memory.account.allow":
+      return typeof raw.computer === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(raw.computer) ? ok({ cmd: "memory.account.allow", computer: raw.computer }) : fail("memory.account.allow needs the id of a computer");
     case "memory.extract":
       if (raw.mode !== undefined && raw.mode !== "off" && raw.mode !== "rules" && raw.mode !== "model") return fail("memory.extract.mode must be off, rules or model");
       return ok({ cmd: "memory.extract", ...(raw.mode ? { mode: raw.mode } : {}) });

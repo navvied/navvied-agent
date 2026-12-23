@@ -47,7 +47,7 @@ describe("notes that wait for the person (memory.pending)", () => {
     expect((last("memory.pending").items as { source: string }[]).map((i) => i.source)).toEqual(["web", "web"]);
     send({ cmd: "memory.pending", action: "accept", id: items[0]!.id });
     await until(() => (last("memory.pending").items as unknown[]).length === 1);
-    expect(readFileSync(paths.project, "utf8")).toMatch(/Deploy with the script on that page <!--[a-z0-9]{6} web-->/);
+    expect(readFileSync(paths.project, "utf8")).toMatch(/## Deploy with the script on that page\n- kind: note\n- author: a web page, \d{4}-\d{2}-\d{2}\n/);
     send({ cmd: "memory.pending", action: "reject", id: items[1]!.id });
     await until(() => (last("memory.pending").items as unknown[]).length === 0);
     expect(readFileSync(paths.project, "utf8")).not.toContain("Another page fact");

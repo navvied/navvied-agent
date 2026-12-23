@@ -3,7 +3,7 @@ import { DeviceStore } from "./devices.ts";
 import { mkdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
-import { NotSaved, ConversationGate, PROGRAM_IS_THE_MODEL, secretNames, ChatCompletionsProvider, type SkillInfo, SkillBook, type ComputerHelper, type MediaShelf, type ToolContext, loadAgents, Rules, hasRules, homeFrom, nativePaths, type RuleSet, commandHooks, memoryText, noteTexts, connectMcp, OAuthStore, projectDirs, type ModelSwitch, Checkpoints, Engine, FileSessionStore, MessagesApiProvider, OllamaProvider, ResponsesApiProvider, defaultTools, instructionFiles, loadInstructions, agentDirs, type AgentEngine, type ChatCompletionsConfig, type Credentials, type Provider, FallbackProvider, type FallbackLink, type RetryOptions, type OriginBook, type EngineOptions } from "@navvied/engine";
+import { AgentBook, type AgentControl, NotSaved, ConversationGate, PROGRAM_IS_THE_MODEL, secretNames, ChatCompletionsProvider, type SkillInfo, SkillBook, type ComputerHelper, type MediaShelf, type ToolContext, loadAgents, Rules, hasRules, homeFrom, nativePaths, type RuleSet, commandHooks, memoryText, noteTexts, connectMcp, OAuthStore, projectDirs, type ModelSwitch, Checkpoints, Engine, FileSessionStore, MessagesApiProvider, OllamaProvider, ResponsesApiProvider, defaultTools, instructionFiles, loadInstructions, agentDirs, type AgentEngine, type ChatCompletionsConfig, type Credentials, type Provider, FallbackProvider, type FallbackLink, type RetryOptions, type OriginBook, type EngineOptions } from "@navvied/engine";
 import { randomUUID } from "node:crypto";
 import { CodexEngine, StreamEngine, type Lend, type ToolDesk } from "@navvied/stream-engine";
 import type { Effort, EngineEvent, ModelInfo, Result } from "@navvied/protocol";
@@ -18,6 +18,7 @@ import { scheduleFor } from "./schedule-tool.ts";
 import type { TaskDesk } from "./schedule-run.ts";
 import type { IO } from "./io.ts";
 import { memoryPathsFor } from "./memory-ui.ts";
+import { AGENTS_FOLDER, AgentDesk, PERSON, offlineHost } from "./agent-desk.ts";
 import { meaningFor, notesByMeaning, vectorsFor } from "./meaning.ts";
 import { DEFAULT_SERVER, catalogOf, readAccount } from "./account.ts";
 import { INSTRUCTION_FILE_NAMES, PROVIDERS, SIGN_IN_PROGRAMS, knownEffort, signInVariables } from "./presets.ts";
@@ -169,9 +170,10 @@ function switcherFor(file: ConfigFile | null, current: string, env: Record<strin
 }
 
 export interface EngineExtras {
-  launchedFrom?: Record<string, string>; programTools?: ToolDesk; originBook?: OriginBook; wake?: boolean; attended?: () => boolean; conversations?: Conversations; inbound?: true; computer?: ComputerHelper | (() => ComputerHelper | undefined); shelf?: MediaShelf; schedulesChanged?: () => void; tasks?: TaskDesk; lookOnly?: boolean; bornOf?: readonly string[]; localVision?: LocalVisionOf; earlier?: string }
+  launchedFrom?: Record<string, string>; programTools?: ToolDesk; originBook?: OriginBook; wake?: boolean; attended?: () => boolean; conversations?: Conversations; inbound?: true; computer?: ComputerHelper | (() => ComputerHelper | undefined); shelf?: MediaShelf; schedulesChanged?: () => void; tasks?: TaskDesk; lookOnly?: boolean; bornOf?: readonly string[]; localVision?: LocalVisionOf; earlier?: string; colleague?: { control: AgentControl; soul?: string } }
 
 const INBOUND_OFF = new Set(["Remember", "SkillManage", "Recall"]);
+const withSoul = (soul: string | undefined, rest: string | undefined): string | undefined => (soul ? `# Who you are\n${soul}${rest ? `\n\n${rest}` : ""}` : rest);
 
 export function createEngine(options: Options, io: IO, say: (e: EngineEvent) => void, extras: EngineExtras = {}): Result<Created> {
   try { return builtEngine(options, io, say, extras); } catch (error) {
@@ -199,7 +201,7 @@ function builtEngine(options: Options, io: IO, say: (e: EngineEvent) => void, ex
   const memory = memoryPathsFor(cwd, path);
   const meaning = kind === "chat" || extras.inbound ? undefined : meaningFor(file.value?.memory?.embeddings, io.env, vectorsFor(searchIndexPath(io.env)));
   const byMeaning = meaning && notesByMeaning(meaning, () => noteTexts(memory));
-  const standing = (request?: string): string | undefined => { const text = memoryText(memory, request, byMeaning?.like()); const why = text ? byMeaning?.notice() : undefined; return why ? `${text}\n(${why})` : text; };
+  const standing = (request?: string, small?: boolean): string | undefined => { const text = memoryText(memory, request, byMeaning?.like(), small); const why = text ? byMeaning?.notice() : undefined; return why ? `${text}\n(${why})` : text; };
   const common = { cwd, window: model.value.window, emit };
   const { cli, provider } = model.value;
   const shown = file.value?.models[model.value.name]?.display?.name;
@@ -232,6 +234,7 @@ function builtEngine(options: Options, io: IO, say: (e: EngineEvent) => void, ex
     originBook,
     bornOf: born,
     ...(extras.inbound ? {} : { recall: book.recall(sessionNow) }),
+    ...(extras.colleague ? { colleagues: extras.colleague.control } : kind === "agent" && !extras.inbound && !options.sandboxed ? { colleagues: new AgentDesk(new AgentBook(join(dirname(path), AGENTS_FOLDER)), offlineHost, () => undefined).controlFor(PERSON) } : {}),
     schedule: scheduleFor({ env: io.env, file: schedulesPath(io.env), webProxy: file.value?.webProxy, cwd, chat: kind === "chat", changed: extras.schedulesChanged, desk: extras.tasks, lookOnly: extras.lookOnly, originBook }),
     toolFolder: (tool) => join(toolFilesDir(io.env), tool),
     ...(extras.computer ? { computer: extras.computer } : {}),
@@ -291,7 +294,7 @@ function builtEngine(options: Options, io: IO, say: (e: EngineEvent) => void, ex
       ...(referenceFor(brain) ? { reference: referenceFor(brain)! } : {}),
       ...(switcher ? { switcher } : {}),
       model: { id: model.value.name, name: shown ?? provider?.model ?? model.value.name, ...(file.value?.models[model.value.name] ? { blurb: describeEntry(file.value.models[model.value.name]!) } : {}), ...(file.value?.models[model.value.name]?.display?.brand ? { brand: file.value.models[model.value.name]!.display!.brand! } : {}), ...(file.value?.models[model.value.name] && catalogOf(model.value.name, file.value.models[model.value.name]!) ? { catalog: catalogOf(model.value.name, file.value.models[model.value.name]!)! } : {}) },
-      ...(kind === "chat" ? {} : { instructions: (request) => (extras.inbound ? loadInstructions(cwd, undefined, undefined, INSTRUCTION_FILE_NAMES) : loadInstructions(cwd, dirname(path), standing(request?.userText), INSTRUCTION_FILE_NAMES)) }),
+      ...(kind === "chat" ? {} : { instructions: (request) => (extras.inbound ? loadInstructions(cwd, undefined, undefined, INSTRUCTION_FILE_NAMES, request?.touched) : withSoul(extras.colleague?.soul, loadInstructions(cwd, dirname(path), standing(request?.userText, request?.small), INSTRUCTION_FILE_NAMES, request?.touched))) }),
       ...(byMeaning ? { prepare: byMeaning.prepare } : {}),
       ...(kind === "chat" || extras.inbound || !file.value?.memory?.extract ? {} : { memoryExtract: file.value.memory.extract }),
       ...(kind === "chat" ? {} : { checkpoints: new Checkpoints({ dir: checkpointsDir(io.env), session: sessionId }) }),

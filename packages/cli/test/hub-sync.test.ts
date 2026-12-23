@@ -256,3 +256,21 @@ describe("the engine owns the model", () => {
     await h.end();
   });
 });
+
+describe("a message says where it goes", () => {
+  test("a message that starts a new conversation never lands in the one the window shows", async () => {
+    const h = openHub();
+    const laptop = h.look();
+    await laptop.turn("the conversation already open", "q1");
+    const open = laptop.front("session").at(-1)!.id!;
+    const phone = h.look(0);
+    await until(phone.synced);
+    phone.send({ cmd: "prompt", text: "a new one", qid: "q2", fresh: true, mode: "auto" });
+    await until(() => phone.got.some((e) => e.ev === "done" && e.bg === undefined && phone.got.some((s) => s.ev === "session" && s.id !== open)));
+    const started = phone.front("session").at(-1)!.id!;
+    expect(started).not.toBe(open);
+    const users = phone.got.filter((e) => e.ev === "user").map((e) => e.text);
+    expect(users).toEqual(["a new one"]);
+    await h.end();
+  });
+});

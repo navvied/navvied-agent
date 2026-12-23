@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { MOST_STOP_WAIT_S } from "@navvied/protocol";
 import { statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { engineCommand, startEngine } from "../src/commands/engine.ts";
@@ -204,6 +205,6 @@ describe("the engine is asked to stop", () => {
   });
 
   test("a wait that is no whole number, or too long, is refused", () => {
-    for (const wait of ["x", "1.5", "3601"]) expect(parseArgs(["engine", "stop", "--wait", wait]).ok).toBe(false);
+    for (const wait of ["x", "1.5", String(MOST_STOP_WAIT_S + 1)]) expect(parseArgs(["engine", "stop", "--wait", wait]).ok).toBe(false);
   });
 });

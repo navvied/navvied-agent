@@ -36,6 +36,7 @@ export interface RelayHostOptions {
   newDevice?: (device: AccountDevice) => void;
   signedOut?: (account: Account) => void;
   devices?: DeviceDirectory;
+  accountMemory?: () => void;
   log?: (line: string) => void;
   allowedMs?: number;
   warned?: (kind: Warning, said: string) => void;
@@ -315,6 +316,7 @@ export class RelayHost {
   }
 
   #heard(event: ComputerEvent): void {
+    if (event.t === "memory" || event.t === "memory-keys") { this.o.accountMemory?.(); return; }
     const added = this.admissions.apply(event);
     this.#refresh();
     this.o.devices?.accountChanged(added);

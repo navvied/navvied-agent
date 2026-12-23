@@ -2,7 +2,7 @@ import { showWarningsOn } from "../screen-warnings.ts";
 import { NotSaved, STATE_WORDS, expandCommand, findCommand } from "@navvied/engine";
 import type { ToHub } from "../providers/link.ts";
 import { resolve } from "node:path";
-import { PERM_MODES, encodeQr, qrText, type CheckpointInfo, type EngineEvent, type PermMode } from "@navvied/protocol";
+import { PERM_MODES, encodeQr, qrText, type AgentInfo, type CheckpointInfo, type EngineEvent, type PermMode, type TeamInfo } from "@navvied/protocol";
 import type { Options } from "../args.ts";
 import { MODE_LABEL, renderBanner } from "../banner.ts";
 import { customCommands, PluginState, SkillTrust } from "../plugins.ts";
@@ -46,6 +46,17 @@ function stepsText(log: readonly { title: string; mark: string; ms?: number; inp
     return `${paint(color, "bold", `${i + 1}. ${st.mark} ${st.title}`)}${st.ms !== undefined ? paint(color, "dim", `  ${st.ms < 100 ? "<0.1" : (st.ms / 1000).toFixed(1)} s`) : ""}${ran}${st.output.trim() ? `\n${shown}${more}` : ""}${notes}`;
   }).join("\n\n");
 }
+
+const matchesThere = (code: string): string => `Code ${code}. Check it matches that computer.`;
+function sharedRows(a: Extract<EngineEvent, { ev: "memory.account" }>): { label: string; hint: string; cmd?: Record<string, string> }[] {
+  if (a.state === "off") return [{ label: "Share notes for you on all your computers", hint: "Locked so only your computers can read them.", cmd: { cmd: "memory.account.on" } }];
+  if (a.state === "waiting") return [{ label: "Waiting to be allowed on another computer", hint: a.code ? `This computer's code: ${a.code}` : "" }];
+  if (a.state === "offer") return [{ label: `Use the notes ${a.from?.name ?? "another computer"} shares`, hint: matchesThere(a.from?.code ?? ""), cmd: { cmd: "memory.account.accept" } }];
+  if (a.state === "on") return [{ label: "Shared on all your computers", hint: `${a.records ?? 0} notes for you` }, ...(a.asking ?? []).map((p) => ({ label: `Allow ${p.name}`, hint: matchesThere(p.code), cmd: { cmd: "memory.account.allow", computer: p.computer } }))];
+  return [];
+}
+
+const agentHint = (a: { team?: string; leader?: boolean; on: boolean; busy: boolean }): string => `${a.team ? `${a.leader ? "Leads" : "In"} ${a.team}, ` : ""}${a.on ? (a.busy ? "working" : "on") : "off"}`;
 
 export const CHAT_HELP = `Commands
 ${SLASH_COMMANDS.map((c) => `  ${`/${c.name}${c.args ? ` ${c.args}` : ""}`.padEnd(24)}${c.desc}`).join("\n")}
@@ -341,6 +352,7 @@ export async function chatCommand(initial: string | undefined, options: Options,
         if (!proposed) { say("there is no plan to approve"); break; }
         setMode(before); send("The plan is approved. Implement it now."); return;
       case "compact": command({ cmd: "compact" }); busy = true; working(); return;
+      case "init": command({ cmd: "init" }); busy = true; working(); return;
       case "checkpoints":
         if (io.choose) checkpointsAsked = true;
         command({ cmd: "checkpoints" });
@@ -374,7 +386,6 @@ export async function chatCommand(initial: string | undefined, options: Options,
       case "plugins": menus?.plugins(); return;
       case "providers": void connect().catch(sayNotSaved); return;
       case "tools": menus?.tools(); return;
-      case "agents": menus?.agents(); return;
       case "screen": menus?.screen(() => command({ cmd: "cancel" })); return;
       case "open": void openScreen(io, presenter?.files.list() ?? [], say).then(marker); return;
       case "artifacts": menus?.artifacts(); return;
@@ -391,6 +402,7 @@ export async function chatCommand(initial: string | undefined, options: Options,
       case "effort": void chooseEffort(); return;
       case "remote": void pairDevice().catch(sayNotSaved); return;
       case "memory": void manageMemory().catch(sayNotSaved); return;
+      case "agents": void manageAgents().catch(sayNotSaved); return;
       case "devices": void manageDevices().catch(sayNotSaved); return;
       case "login": case "logout": void accountScreen(name === "logout").catch(sayNotSaved); return;
       default: {
@@ -520,10 +532,18 @@ export async function chatCommand(initial: string | undefined, options: Options,
     const head = [paint(io.color, "cyan", paint(io.color, "bold", "Memory")), paint(io.color, "dim", "navvied reads these at the start of every conversation.")];
     for (let at = 0; ; ) {
       const mine = await menus?.memoryRows() ?? [];
-      const picked = await io.choose("What should it remember?", [...mine, ...rows].map(({ label, hint }) => ({ label, ...(hint ? { hint } : {}) })), at, { heading: head });
+      const found = await link.call("memory.importable", { cmd: "memory.importable" });
+      const others = typeof found === "string" ? [] : found.items.map((o) => ({ label: `Bring in from ${o.name}`, hint: `${o.count} ${o.count === 1 ? "thing" : "things"} it remembers`, id: o.id }));
+      const shared = await link.call("memory.account", { cmd: "memory.account" });
+      const sharing = typeof shared === "string" ? [] : sharedRows(shared);
+      const picked = await io.choose("What should it remember?", [...mine, ...rows, ...others, ...sharing].map(({ label, hint }) => ({ label, ...(hint ? { hint } : {}) })), at, { heading: head });
       if (typeof picked !== "number") break;
       at = picked;
       if (picked < mine.length) { await mine[picked]!.run(); continue; }
+      const other = others[picked - mine.length - rows.length];
+      if (other) { command({ cmd: "memory.import", from: other.id }); break; }
+      const share = sharing[picked - mine.length - rows.length - others.length];
+      if (share) { if (share.cmd) command(share.cmd); break; }
       const action = rows[picked - mine.length]?.action;
       if (action?.kind === "open") { ensureFile(action.file, action.header); io.system.open(action.file); say(`Opened ${paint(io.color, "dim", action.file)}`); }
       else if (action?.kind === "add") {
@@ -533,6 +553,39 @@ export async function chatCommand(initial: string | undefined, options: Options,
         }
       }
       break;
+    }
+    marker();
+  };
+
+  const manageAgents = async (): Promise<void> => {
+    const listed = async (cmd: object): Promise<Extract<EngineEvent, { ev: "agents" }> | undefined> => { const got = await link.call("agents", cmd); return typeof got === "string" ? (warn(got), undefined) : got; };
+    const head = [paint(io.color, "cyan", paint(io.color, "bold", "Agents"))];
+    let view = await listed({ cmd: "agents.list" });
+    if (!view) { marker(); return; }
+    if (!io.choose) { say(view.items.length ? view.items.map((a) => `${a.name}: ${agentHint(a)}`).join("\n") : "No agents yet."); marker(); return; }
+    for (let at = 0; view; ) {
+      const rows = [...view.items.map((a) => ({ label: a.name, hint: agentHint(a) })), ...view.teams.map((t) => ({ label: `Message the ${t.name} team`, hint: t.members.join(", ") })), { label: "Add an agent", hint: "A name and who it is." }, ...(menus ? [{ label: "Agents on other computers", hint: "Make a token, take access back." }] : [])];
+      const picked = await io.choose("Which agent?", rows, at, { heading: head });
+      if (typeof picked !== "number") break;
+      at = picked;
+      const agent: AgentInfo | undefined = view.items[picked], team: TeamInfo | undefined = view.teams[picked - view.items.length];
+      if (agent) {
+        const acts = [{ label: agent.on ? "Turn off" : "Turn on" }, { label: "Send a message" }, { label: "Remove" }];
+        const act = await io.choose(agent.name, acts, 0, { heading: [paint(io.color, "cyan", paint(io.color, "bold", agent.name)), paint(io.color, "dim", agent.soul.split("\n")[0]!)] });
+        if (act === 0) view = await listed({ cmd: agent.on ? "agent.stop" : "agent.wake", id: agent.id }) ?? view;
+        else if (act === 1) { const text = await io.text?.(`Message to ${agent.name}`, "", { heading: head }); if (typeof text === "string" && text.trim()) command({ cmd: "agent.message", to: agent.name, text }); }
+        else if (act === 2) view = await listed({ cmd: "agent.remove", id: agent.id }) ?? view;
+      } else if (team) {
+        const text = await io.text?.(`Message to the ${team.name} team`, "", { heading: head });
+        if (typeof text === "string" && text.trim()) command({ cmd: "agent.message", to: team.name, text });
+      } else if (picked === rows.length - 1 && menus) {
+        menus.agents();
+        break;
+      } else {
+        const name = await io.text?.("Name", "", { heading: head });
+        const soul = typeof name === "string" && name.trim() ? await io.text?.(`Who is ${name.trim()} and how does it work?`, "", { heading: head }) : undefined;
+        if (typeof name === "string" && typeof soul === "string" && soul.trim()) view = await listed({ cmd: "agent.save", name: name.trim(), soul: soul.trim() }) ?? view;
+      }
     }
     marker();
   };

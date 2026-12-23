@@ -1,0 +1,10 @@
+[
+  {
+    "tool": "Agents",
+    "args": {
+      "action": "message",
+      "to": "web",
+      "text": "The deploy is at 5 pm today."
+    }
+  }
+]

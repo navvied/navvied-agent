@@ -1,0 +1,23 @@
+{
+  "id": "agents-assign-review",
+  "title": "Give an agent a task",
+  "kind": "agent",
+  "level": 1,
+  "lang": "none",
+  "requires": [
+    "bun"
+  ],
+  "prompt": "Have Mia review README.md for typos.",
+  "check": "bun \"$BENCH_FIXTURES/agents-check.ts\" assign",
+  "protect": [
+    "README.md",
+    ".config/navvied/agents/rio00001/AGENT.md",
+    ".config/navvied/agents/mia00002/AGENT.md",
+    ".config/navvied/agents/ken00003/AGENT.md"
+  ],
+  "env": {
+    "XDG_CONFIG_HOME": "{dir}/.config"
+  },
+  "maxSteps": 12,
+  "timeoutSeconds": 120
+}

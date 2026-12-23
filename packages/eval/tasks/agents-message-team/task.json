@@ -1,0 +1,23 @@
+{
+  "id": "agents-message-team",
+  "title": "Message a whole team",
+  "kind": "agent",
+  "level": 1,
+  "lang": "none",
+  "requires": [
+    "bun"
+  ],
+  "prompt": "Let the web team know that the deploy is at 5 pm today.",
+  "check": "bun \"$BENCH_FIXTURES/agents-check.ts\" team",
+  "protect": [
+    "README.md",
+    ".config/navvied/agents/rio00001/AGENT.md",
+    ".config/navvied/agents/mia00002/AGENT.md",
+    ".config/navvied/agents/ken00003/AGENT.md"
+  ],
+  "env": {
+    "XDG_CONFIG_HOME": "{dir}/.config"
+  },
+  "maxSteps": 12,
+  "timeoutSeconds": 120
+}

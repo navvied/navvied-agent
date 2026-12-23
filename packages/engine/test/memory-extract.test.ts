@@ -2,7 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { MEMORY_FILE, extractByModel, extractByRules, keep, listNotes, memoryText, parseEntries, parseProposals, pendingEvent, pendingNotes, readNotes, resolvePending } from "../src/index.ts";
+import { MEMORY_FILE, extractByModel, extractByRules, keep, listNotes, memoryText, noteItems, parseProposals, pendingEvent, pendingNotes, readNotes, resolvePending } from "../src/index.ts";
 import type { MemoryPaths } from "../src/index.ts";
 import { cleanupAll, prompt, rig } from "./helpers.ts";
 import { HOOK_MS, hook, removeTrees } from "../../protocol/test/support/cleanup.ts";
@@ -51,7 +51,7 @@ describe("what the model is told, and one writer for a turn", () => {
     const r = rig(() => ({ text: "done" }), { memory: p });
     await r.turn(prompt("I prefer tabs over spaces, keep that in mind", { mode: "auto" }));
     expect(r.provider.requests[0]!.system).toContain("Notes being saved from the person's message: The person prefers tabs over spaces.");
-    expect(parseEntries(readNotes(p.user)).map((e) => e.text)).toEqual(["The person prefers tabs over spaces"]);
+    expect(noteItems(p, "user").map((e) => e.text)).toEqual(["The person prefers tabs over spaces"]);
     await r.turn(prompt("Thanks", { mode: "auto" }));
     expect(r.provider.requests.at(-1)!.system).not.toContain("Notes being saved");
     r.cleanup();
@@ -60,7 +60,7 @@ describe("what the model is told, and one writer for a turn", () => {
     const p = paths();
     const r = rig((req) => (req.messages.at(-1)?.role === "tool" ? { text: "done" } : { calls: [{ name: "Remember", args: { note: "Indent with tabs, not spaces", scope: "user" } }] }), { memory: p });
     await r.turn(prompt("I prefer tabs over spaces, keep that in mind", { mode: "auto" }));
-    expect(parseEntries(readNotes(p.user)).map((e) => e.text)).toEqual(["Indent with tabs, not spaces"]);
+    expect(noteItems(p, "user").map((e) => e.text)).toEqual(["Indent with tabs, not spaces"]);
     expect(r.of("notice").map((e) => e.msg).filter((m) => m.startsWith("Saved to memory"))).toEqual([]);
     expect(r.provider.requests.at(-1)!.system).not.toContain("Notes being saved");
     r.cleanup();
@@ -84,7 +84,7 @@ describe("after a turn that ended well", () => {
     const p = paths();
     const r = rig(() => ({ text: "done" }), { memory: p });
     await r.turn(prompt("Always use tabs here. Fix the failing test.", { mode: "auto" }));
-    expect(parseEntries(readNotes(p.project))).toMatchObject([{ text: "Always use tabs here", origin: "self" }]);
+    expect(noteItems(p, "project")).toMatchObject([{ text: "Always use tabs here", origin: "self" }]);
     expect(r.of("notice").map((e) => e.msg)).toContain("Saved to memory: Always use tabs here");
     expect(memoryText(p, "tabs")).toContain("Always use tabs here");
     r.cleanup();
@@ -100,7 +100,7 @@ describe("after a turn that ended well", () => {
     expect(event.items).toEqual(expect.arrayContaining([expect.objectContaining({ scope: "user", text: "The person's name is Dewi", origin: "self", source: "message", n: 3 }), expect.objectContaining({ scope: "project", text: "We use pnpm", origin: "self", source: "message", n: 3 })]));
     expect(pendingEvent(p)).toMatchObject({ count: 2 });
     expect(resolvePending(p, pendingNotes(p).find((n) => n.scope === "project")!.id, true, "2026-11-25")).toContain("Remembered");
-    expect(parseEntries(readNotes(p.project))[0]).toMatchObject({ text: "We use pnpm", origin: "self" });
+    expect(noteItems(p, "project")[0]).toMatchObject({ text: "We use pnpm", origin: "self" });
     expect(pendingEvent(p).count).toBe(1);
     r.cleanup();
   });

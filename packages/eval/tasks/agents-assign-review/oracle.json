@@ -1,0 +1,10 @@
+[
+  {
+    "tool": "Agents",
+    "args": {
+      "action": "assign",
+      "to": "Mia",
+      "text": "Review README.md for typos."
+    }
+  }
+]

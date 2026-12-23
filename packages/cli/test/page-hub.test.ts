@@ -6,6 +6,8 @@ import type { ComputerState, EngineEvent } from "@navvied/protocol";
 import { PeerTokens } from "../src/a2a-tokens.ts";
 import { tokenOf } from "../src/a2a-peers.ts";
 import { createHub, type ComputerPort } from "../src/commands/hub.ts";
+import { IMPORT_SOURCES } from "../src/presets.ts";
+import type { ImportPart } from "@navvied/engine";
 import { lookRefusal } from "../src/look.ts";
 import { currentTheme } from "../src/theme.ts";
 import { a2aTokensPath, configPath, loadConfig } from "../src/config.ts";
@@ -145,8 +147,31 @@ describe("notes the agent kept, from a page", () => {
     expect(edited.items.map((n: { text: string }) => n.text)).toEqual(["Answer in Indonesian", "We use spaces here"]);
     expect(readFileSync(join(c.work, ".navvied", "memory.md"), "utf8")).toContain("We use spaces here");
     expect(c.got.some((e) => e.ev === "notice" && String(e.msg).startsWith("Replaced for this project"))).toBe(true);
+    const record = { title: "Indentation", kind: "instruction", tags: ["style"], evidence: ".editorconfig:3", status: "stale" };
+    const titled = await c.ask({ cmd: "memory.edit", id: tabs.id, scope: "project", text: "We use spaces here", record }, "memory.notes");
+    expect(titled.items[1]).toMatchObject({ id: tabs.id, body: "We use spaces here", ...record, uses: 0 });
+    const added = await c.ask({ cmd: "memory.add", scope: "user", text: "The person reads Indonesian", record: { kind: "user" } }, "memory.notes");
+    expect(added.items.find((n: { body: string }) => n.body === "The person reads Indonesian")).toMatchObject({ kind: "user", status: "active", title: "The person reads Indonesian" });
     const forgot = await c.ask({ cmd: "memory.forget", id: tabs.id, scope: "project" }, "memory.notes");
-    expect(forgot.items.map((n: { text: string }) => n.text)).toEqual(["Answer in Indonesian"]);
+    expect(forgot.items.map((n: { text: string }) => n.text)).toEqual(["Answer in Indonesian", "The person reads Indonesian"]);
+    await c.hub.stop();
+  });
+
+  test("memory kept by another agent on this computer is found, counted and brought in once", async () => {
+    const c = open();
+    const place = { home: c.state, cwd: c.work, env: {}, windows: process.platform === "win32" };
+    const source = IMPORT_SOURCES.find((s) => s.parts(place).some((p) => p.reader === "entries"))!;
+    const [notes, person] = source.parts(place).filter((p): p is Extract<ImportPart, { reader: "entries" }> => p.reader === "entries");
+    mkdirSync(dirname(notes!.file), { recursive: true });
+    writeFileSync(notes!.file, `Deploys go out on Fridays.${notes!.delimiter}The API lives in packages/server.\n`);
+    writeFileSync(person!.file, "Prefers short answers.\n");
+    const found = await c.ask({ cmd: "memory.importable" }, "memory.importable");
+    expect(found.items).toEqual([{ id: source.id, name: source.name, count: 3 }]);
+    const kept = await c.ask({ cmd: "memory.import", from: source.id }, "memory.notes");
+    expect(kept.items.filter((n: { scope: string }) => n.scope === "user").map((n: { body: string; kind: string }) => [n.body, n.kind])).toEqual([["Deploys go out on Fridays.", "note"], ["The API lives in packages/server.", "note"], ["Prefers short answers.", "user"]]);
+    expect(c.got.some((e) => e.ev === "notice" && e.msg === `Brought in from ${source.name}: 3 new.`)).toBe(true);
+    await c.ask({ cmd: "memory.import", from: source.id }, "memory.notes");
+    expect(c.got.some((e) => e.ev === "notice" && e.msg === `Brought in from ${source.name}: 0 new, 3 already known.`)).toBe(true);
     await c.hub.stop();
   });
 
@@ -154,7 +179,7 @@ describe("notes the agent kept, from a page", () => {
     const c = open();
     const added = await c.ask({ cmd: "memory.add", scope: "project", text: "Deploy with pnpm" }, "memory.notes");
     expect(added.items[added.items.length - 1]).toMatchObject({ scope: "project", text: "Deploy with pnpm", origin: "user" });
-    expect(added.files).toEqual([{ scope: "user", path: join(c.state, "navvied", "memory.md") }, { scope: "project", path: join(c.work, ".navvied", "memory.md") }]);
+    expect(added.files).toEqual([{ scope: "user", path: join(c.state, "navvied", "memory.md") }, { scope: "computer", path: join(c.state, "navvied", "computer-memory.md") }, { scope: "project", path: join(c.work, ".navvied", "memory.md") }, { scope: "local", path: join(c.work, ".navvied", "local", "memory.md") }]);
     expect(readFileSync(join(c.work, ".navvied", "memory.md"), "utf8")).toContain("Deploy with pnpm");
     const bad = await c.ask({ cmd: "memory.add", scope: "elsewhere", text: "Nope" }, "error", "reply");
     expect(String(bad.msg)).toContain("scope");
@@ -294,7 +319,7 @@ describe("pictures, sounds and videos from a page", () => {
     dirs.push(dir);
     writeFileSync(join(dir, "a.wav"), "RIFFabcdWAVE");
     const ref = shelf.keep({ path: join(dir, "a.wav"), mime: "audio/wav" })!;
-    const deps = { env: {}, config: join(dir, "c.json"), memory: () => ({ project: join(dir, "m.md") }), shelf, inCloud: () => false, plugins: () => ({ ev: "plugins" as const, items: [] }), today: () => "2026-11-25" };
+    const deps = { env: {}, config: join(dir, "c.json"), memory: () => ({ project: join(dir, "m.md") }), shelf, inCloud: () => false, plugins: () => ({ ev: "plugins" as const, items: [] }), today: () => "2026-11-25", importPlace: () => ({ home: dir, cwd: dir, env: {}, windows: false }) };
     const first = pageCommand({ cmd: "media.read", id: ref.id, offset: 0, length: 4 }, deps) as { say: unknown[]; reply: unknown[] };
     expect(first).toEqual({ say: [], reply: [{ ev: "media", id: ref.id, mime: "audio/wav", bytes: 12, offset: 0, data: Buffer.from("RIFF").toString("base64"), done: false }] });
     const last = pageCommand({ cmd: "media.read", id: ref.id, offset: 8 }, deps) as { reply: unknown[] };

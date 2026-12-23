@@ -118,8 +118,8 @@ describe("the checker", () => {
     expect(judge(tag("schedule"), result({ passed: false, reason: "check failed", tools: { Schedule: 1 } })).flags).toEqual([]);
   });
 
-  test("only those five rows are strict", () => {
-    expect(Object.entries(LANE_TOOLS).filter(([, l]) => l.strict).map(([id]) => id).sort()).toEqual(["ask", "schedule", "session-search", "skills", "todo"]);
+  test("only those six rows are strict", () => {
+    expect(Object.entries(LANE_TOOLS).filter(([, l]) => l.strict).map(([id]) => id).sort()).toEqual(["agents", "ask", "schedule", "session-search", "skills", "todo"]);
   });
 
   test("the plain task is solved when its check holds, with any tool", () => {

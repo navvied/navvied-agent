@@ -1,3 +1,4 @@
+import { PASSED_CHECKS, PassedChecks } from "../passed-checks.ts";
 import { ChildEnv } from "../process-start.ts";
 import type { Launch } from "../sandbox/index.ts";
 import { existsSync, readFileSync } from "node:fs";
@@ -14,13 +15,10 @@ import { exitNote, maskedNote } from "./shell-notes.ts";
 import { cleanOutput, clip, num, outputBudget, place, run, spill, str } from "./util.ts";
 
 const shell = shellFor();
-/** Where the script travels to the shell, and what the shell runs: it reads the script from the variable and drops it, so no command line of the machine holds the script's text. */
 const SCRIPT_VAR = "NAVVIED_SCRIPT";
 const SCRIPT_RUNNER = `__nv_s=$${SCRIPT_VAR}; unset ${SCRIPT_VAR}; eval "$__nv_s"`;
-/** Bash can write down where a command ended and what it exported; PowerShell and cmd cannot, so there each call starts fresh. */
 const remembers = shell.name === "bash";
 
-/** How long a command may be silent before it goes on as a job. A model that started a server in the foreground gets control back after this, so it is short. */
 const SILENCE_SECONDS = 45;
 
 export const bash: Tool = {
@@ -49,8 +47,6 @@ async function runOne(a: Record<string, unknown>, ctx: ToolContext): Promise<str
     const command = str(a.command);
     if (!command.trim()) return `Error: empty command, nothing was run. Retry: ${example({ command: "ls -la" })}`;
     let where: ReturnType<typeof localBackend.prepare>;
-    // On this computer, in bash, a command starts from what earlier ones exported and from the folder they ended in (inside the working
-    // folder). With `cwd` it runs there for this call and leaves the remembered folder as it was.
     const keep = remembers && ctx.shell && (!ctx.backend || ctx.backend.id === "local") ? ctx.shell : undefined;
     const explicit = a.cwd !== undefined && a.cwd !== "";
     try {
@@ -59,9 +55,7 @@ async function runOne(a: Record<string, unknown>, ctx: ToolContext): Promise<str
       else if (keep?.dir) { if (existsSync(keep.dir)) start = keep.dir; else keep.dir = undefined; }
       where = (ctx.backend ?? localBackend).prepare(command, start, ctx.cwd);
     } catch (e) { return `Error: ${e instanceof Error ? e.message : String(e)}`; }
-    // On this computer a command is confined unless the person turned that off or allowed this one outside; what really was done is said at the end of the result.
     let launch: Launch = { confined: false };
-    // The script is not part of the shell's own command line: `pkill -f name` and `pgrep -f name` read every command line, and the script's own text holds the name.
     const hidden = remembers && (!ctx.backend || ctx.backend.id === "local");
     const script = (capture: boolean): string => (keep ? remembering(command, keep, capture) : command);
     let given = command;
@@ -92,8 +86,6 @@ async function runOne(a: Record<string, unknown>, ctx: ToolContext): Promise<str
       const wake = !ctx.jobs.wakes ? `Read what it prints with BashOutput (job_id "${job.id}"), stop it with KillShell.` : notify === "off" ? `It will not wake you. ${read}` : `You are woken when it ends${notify ? ` or prints a line with "${notify.slice(0, 60)}"` : ""}: do other work or answer, do not poll. ${read}`;
       return withLine(`Started ${job.id} in the background. ${wake}`);
     }
-    // `timeout` is how long the command may be silent; a command that goes on printing is working. Whatever it does, 10 minutes is the most
-    // it holds this turn. Past either it is not killed: it goes on as a job, and what it printed so far is not lost.
     const seconds = Math.min(Math.max(1, num(a.timeout, SILENCE_SECONDS)), 600);
     let handedOn: string | undefined;
     const title = str(a.description) || command.slice(0, 80);
@@ -101,12 +93,10 @@ async function runOne(a: Record<string, unknown>, ctx: ToolContext): Promise<str
     const budget = outputBudget(ctx.window);
     const cleaned = cleanOutput(r.output);
     const full = redact(cleaned).trimEnd();
-    // A command that only prints a file, whole and unaltered, is a read of it: the edit guard needs no second Read.
     if (r.code === 0 && !r.adopted && !r.interrupted && !r.timedOut && full.length <= budget && !r.file && full === cleaned.trimEnd() && (!ctx.backend || ctx.backend.id === "local")) {
       for (const f of printedFiles(command, where.cwd)) { try { place(ctx, f); wrote(ctx, f, readFileSync(f)); } catch { /* outside the folder this conversation may use, or gone: not a read */ } }
     }
     ctx.report?.({ code: r.code, truncated: full.length > budget, timedOut: r.timedOut && !r.adopted, ...(r.adopted ? { background: true } : {}) });
-    // Whole output kept in a file (not in a conversation held to a folder, which may not read outside it). The end matters most: it gets the larger share.
     const saved = ctx.root ? undefined : r.file ?? (full.length > budget ? spill(full) : undefined);
     const body = clip(full, budget, 0.3) + (saved ? `\n[the whole output is saved in ${saved}: read the part you need with Read]` : "");
     if (r.interrupted) return `${body}\n[interrupted]`;
@@ -115,7 +105,7 @@ async function runOne(a: Record<string, unknown>, ctx: ToolContext): Promise<str
     const ran = current();
     const denied = ran.confined && r.code !== 0 ? ran.denial(full, where.cwd) : undefined;
     if (denied) ctx.report?.({ denied });
-    // An exit of 0 is not said: it is what no news means. Another code is, with what it means for the programs where it means something.
+        if (r.code === 0) ctx.keep?.(PASSED_CHECKS, () => new PassedChecks()).add(command);
     const said = r.code === 0 ? maskedNote(command, r.code, full) : `[${r.code === null && r.signal ? r.signal : `exit ${r.code}`}${exitNote(command, r.code, full, r.signal)}]`;
     const moved = keep && !explicit ? whereNow(keep, ctx.cwd) : "";
     const lines = [body, moved, said, current().line].filter(Boolean);
@@ -123,7 +113,6 @@ async function runOne(a: Record<string, unknown>, ctx: ToolContext): Promise<str
   }
 }
 
-/** Where the next command starts, said only when the remembered folder changed; a folder outside the working folder is not kept. It says that navvied wrote it: a model took the bare note for output of the user's shell. */
 function whereNow(state: ShellState, working: string): string {
   const end = endedIn(state);
   if (!end) return "";
@@ -134,7 +123,6 @@ function whereNow(state: ShellState, working: string): string {
   return `[navvied: next commands start in ${relative(top, now) || "the working folder"}]`;
 }
 
-/** A call as the model writes it, for a message that shows what to send instead. */
 const example = (args: Record<string, unknown>): string => JSON.stringify({ ...args, ...(typeof args.command === "string" && args.command.length > 80 ? { command: `${args.command.slice(0, 77)}...` } : {}) });
 
 const unknownJob = (id: string, jobs: { list(): { id: string }[] }): string => {
@@ -144,7 +132,6 @@ const unknownJob = (id: string, jobs: { list(): { id: string }[] }): string => {
 
 const age = (ms: number): string => (ms < 60_000 ? `${Math.max(1, Math.round(ms / 1000))} s` : ms < 3_600_000 ? `${Math.round(ms / 60_000)} min` : `${Math.round(ms / 3_600_000)} h`);
 
-/** How long a job has run is read on the clock its start was written with, never on another one. */
 function listJobs(jobs: Jobs): string {
   const all = jobs.list();
   if (!all.length) return "No command is running in the background.";
@@ -169,7 +156,6 @@ export const bashOutput: Tool = {
     const state = r.view.status === "running" ? `still running${r.ports.length ? `, listening on ${r.ports.join(", ")}` : ""}` : `${r.view.status}${r.view.code !== null ? `, exit ${r.view.code}` : ""}`;
     const body = clip(cleanOutput(r.output).trimEnd());
     const dropped = r.skipped ? `[${r.skipped} earlier characters were dropped${r.file && !ctx.root ? `; the whole output is in ${r.file}: read the part you need with Read` : ""}]\n` : "";
-    // Asking again and again is what a wake is for: once, at the second empty read, the answer says so instead of nothing.
     const nudge = r.nudge ? `\n[Nothing new since your last two reads. ${r.wakes ? "You are woken when it ends or prints what you watch for, so do not ask again: do other work or finish your answer." : `It will not wake you. Wait instead of asking again: ${example({ job_id: r.view.id, wait: 60 })}`}]` : "";
     return `${dropped}${body || "(no new output)"}\n[${r.view.id}: ${state}]${nudge}`;
   },

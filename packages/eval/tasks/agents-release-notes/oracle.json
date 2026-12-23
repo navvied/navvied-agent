@@ -1,0 +1,16 @@
+[
+  {
+    "tool": "Agents",
+    "args": {
+      "action": "list"
+    }
+  },
+  {
+    "tool": "Agents",
+    "args": {
+      "action": "message",
+      "to": "Ken",
+      "text": "Please draft the release notes for version 2.1."
+    }
+  }
+]

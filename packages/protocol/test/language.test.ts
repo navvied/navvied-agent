@@ -13,7 +13,7 @@ const WORDS = [
   "selesai", "lanjut", "tunggu", "ulang", "sesi", "berkas", "perintah", "pesan", "bisa", "tapi", "juga", "semua", "masih",
   "dulu", "lagi", "sekarang", "nanti", "boleh", "apa", "siapa", "kenapa", "bagaimana", "ada", "baru", "lama", "bagus",
 ];
-const PATTERN = new RegExp(`(^|[^\\p{L}])(${WORDS.join("|")})(?![\\p{L}])`, "iu");
+const PATTERN = new RegExp(`(^|[^\\p{L}\\p{N}])(${WORDS.join("|")})(?![\\p{L}\\p{N}])`, "iu");
 
 test("source, tests and documentation contain no Indonesian", () => {
   const hits: string[] = [];
@@ -36,3 +36,11 @@ test("commit messages are English", () => {
   const hits = new TextDecoder().decode(log.stdout).split("\n").filter((l) => PATTERN.test(l));
   expect(hits).toEqual([]);
 });
+
+test("a word inside a hash or another run of letters and digits is not a word", () => {
+  expect(PATTERN.test('HASH = "9f3ada84b2"')).toBe(false);
+  expect(PATTERN.test("x1yang2")).toBe(false);
+  expect(PATTERN.test("ini ada di sini")).toBe(true);
+  expect(PATTERN.test("(ada)")).toBe(true);
+});
+

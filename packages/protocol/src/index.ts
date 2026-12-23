@@ -11,3 +11,4 @@ export * from "./schedule-when.ts";
 export { noWindowSaid, screenStepTitle } from "./screen-steps.ts";
 export { MOST_ADMITTED, pairingSigned, signPairing, answerLink, computerIdOf, computerRegistrationSigned, signComputerRegistration, deviceCode, exportIdentity, importIdentity, inviteFromLink, inviteLink, isHandshake, isPublicKey, keyHashOf, newIdentity, offerLink, relayHelloSigned, signRelayHello, type Identity, type RelayHello } from "./device-key.ts";
 export { bearerOf } from "./bearer.ts";
+export * from "./memory-seal.ts";

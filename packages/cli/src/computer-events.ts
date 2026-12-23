@@ -6,7 +6,9 @@ export type ComputerEvent =
   | { t: "devices"; devices: AccountDevice[] }
   | ({ t: "added" } & AccountDevice)
   | { t: "removed"; key: string }
-  | { t: "signed-out" };
+  | { t: "signed-out" }
+  | { t: "memory" }
+  | { t: "memory-keys" };
 
 export type StreamEnd = "ended" | "signed-out" | "not-connected";
 
@@ -24,6 +26,7 @@ export function computerEventOf(text: string): ComputerEvent | undefined {
   if (value?.t === "devices" && Array.isArray(value.devices)) return { t: "devices", devices: value.devices.filter(isDevice) };
   if (value?.t === "added" && isDevice(value)) return { t: "added", key: value.key, name: value.name };
   if (value?.t === "removed" && typeof value.key === "string") return { t: "removed", key: value.key };
+  if (value?.t === "memory" || value?.t === "memory-keys") return { t: value.t };
   return value?.t === "signed-out" ? { t: "signed-out" } : undefined;
 }
 

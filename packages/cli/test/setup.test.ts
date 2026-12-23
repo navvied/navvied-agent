@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { autoUpdate } from "../src/commands/auto-update.ts";
 import { findLocalServers, reachable } from "../src/model-setup.ts";
@@ -103,6 +103,19 @@ describe("navvied update", () => {
     expect(await updateProgram({ ...target(exe), os: "windows" })).toBe("updated");
     expect(readFileSync(exe, "utf8")).toBe("new exe");
     expect(readFileSync(`${exe}.old`, "utf8")).toBe("old exe");
+  });
+  test("on Windows two updates at once leave the new program in place: the one that finds it installed changes nothing", async () => {
+    files = { "/rel/navvied-windows-x64.exe": "new exe", "/rel/SHA256SUMS": `${sha("new exe")}  navvied-windows-x64.exe\n` };
+    const exe = join(tmp(), "navvied.exe");
+    writeFileSync(exe, "old exe");
+    const rivalFinishesFirst = (async (input: string | URL | Request, init?: RequestInit) => {
+      const answer = await fetch(input, init);
+      if (String(input).endsWith(".exe")) { renameSync(exe, `${exe}.old`); writeFileSync(exe, "new exe"); }
+      return answer;
+    }) as typeof fetch;
+    expect(await updateProgram({ ...target(exe), os: "windows", fetch: rivalFinishesFirst })).toBe("current");
+    expect(readFileSync(exe, "utf8")).toBe("new exe");
+    expect(readdirSync(join(exe, "..")).filter((n) => n.startsWith("navvied.exe.")).sort()).toEqual(["navvied.exe.old"]);
   });
   test("on Windows a copy from the last update that cannot be removed (still running) does not stop the update", async () => {
     files = { "/rel/navvied-windows-x64.exe": "new exe", "/rel/SHA256SUMS": `${sha("new exe")}  navvied-windows-x64.exe\n` };

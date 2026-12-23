@@ -7,10 +7,17 @@ const FIRST_WAIT_MS = 1_000;
 const LONGEST_WAIT_MS = 30_000;
 
 const NETWORK = /fetch failed|ECONNRESET|ETIMEDOUT|EAI_AGAIN|network|socket/i;
+const NETWORK_CODES: ReadonlySet<string> = new Set(["ECONNRESET", "ETIMEDOUT", "EAI_AGAIN", "EPIPE", "ECONNABORTED", "UND_ERR_SOCKET"]);
+
+export function networkFault(e: unknown): boolean {
+  if (e instanceof ProviderError) return false;
+  const code = (e as { code?: unknown } | undefined)?.code ?? (e as { cause?: { code?: unknown } } | undefined)?.cause?.code;
+  return (typeof code === "string" && NETWORK_CODES.has(code)) || e instanceof TypeError || (e instanceof Error && NETWORK.test(e.message));
+}
 
 export function retryable(e: unknown): boolean {
   if (e instanceof ProviderError) return !e.spent && (e.status === 408 || e.status === 429 || (e.status !== undefined && e.status >= 500));
-  return e instanceof TypeError || (e instanceof Error && NETWORK.test(e.message));
+  return networkFault(e);
 }
 
 export function reasonOf(e: unknown): string {

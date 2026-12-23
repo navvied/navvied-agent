@@ -15,6 +15,7 @@ import { lookAt, watch } from "./look.ts";
 import { makeImage, makeVideo } from "./make-media.ts";
 import { read } from "./read.ts";
 import { rememberTool } from "./remember.ts";
+import { agentsTool } from "./agents.ts";
 import { schedule } from "./schedule.ts";
 import { skill } from "./skill.ts";
 import { speak, transcribe } from "./speech.ts";
@@ -35,5 +36,5 @@ export const exitPlanMode: Tool = {
   async run() { return "Plan presented."; },
 };
 
-export const defaultTools = (o: { applyPatch?: PatchMode | undefined } = {}): Tool[] => [read, write, edit, multiEdit, notebookEdit, ...(o.applyPatch === "off" ? [] : [applyPatchTool(o.applyPatch ?? "auto")]), bash, bashOutput, bashInput, killShell, glob, grep, webFetch, webSearch, browser, skill, agent, rememberTool, recallTool, skillManage, todo, ask, executeCode, schedule, lookAt, watch, transcribe, speak, makeImage, makeVideo];
-export { lookAt, makeImage, makeVideo, speak, transcribe, watch, schedule, executeCode, recallTool, skillManage, agent, ask, bash, bashInput, bashOutput, browser, edit, multiEdit, notebookEdit, killShell, glob, grep, read, rememberTool, skill, todo, webFetch, webSearch, write };
+export const defaultTools = (o: { applyPatch?: PatchMode | undefined } = {}): Tool[] => [read, write, edit, multiEdit, notebookEdit, ...(o.applyPatch === "off" ? [] : [applyPatchTool(o.applyPatch ?? "auto")]), bash, bashOutput, bashInput, killShell, glob, grep, webFetch, webSearch, browser, skill, agent, rememberTool, agentsTool, recallTool, skillManage, todo, ask, executeCode, schedule, lookAt, watch, transcribe, speak, makeImage, makeVideo];
+export { agentsTool, lookAt, makeImage, makeVideo, speak, transcribe, watch, schedule, executeCode, recallTool, skillManage, agent, ask, bash, bashInput, bashOutput, browser, edit, multiEdit, notebookEdit, killShell, glob, grep, read, rememberTool, skill, todo, webFetch, webSearch, write };
