@@ -2,13 +2,13 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import { encodeCommand, parseEvent } from "@navvied/protocol";
-import { remove, startMockModel, tempDir } from "./helpers.ts";
+import { remove, startMockModel, stopEngines, tempDir } from "./helpers.ts";
 
 const MAIN = join(import.meta.dir, "../src/main.ts");
 let mock: ReturnType<typeof startMockModel>;
 const dirs: string[] = [];
 beforeAll(() => { mock = startMockModel(); });
-afterAll(() => { mock.stop(); dirs.forEach(remove); });
+afterAll(async () => { await stopEngines(); mock.stop(); dirs.forEach(remove); });
 
 function env() {
   const state = tempDir(); dirs.push(state);

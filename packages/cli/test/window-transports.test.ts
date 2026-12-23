@@ -4,12 +4,12 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { startHttpServer } from "../src/commands/serve-http.ts";
 import { serveCommand } from "../src/commands/serve.ts";
 import { startAskingModel } from "./asking-model.ts";
-import { fakeIO, remove, tempDir, until } from "./helpers.ts";
+import { fakeIO, remove, stopEngines, tempDir, until } from "./helpers.ts";
 
 const dirs: string[] = [];
 let model: ReturnType<typeof startAskingModel>;
 beforeAll(() => { model = startAskingModel(); });
-afterAll(() => { model.stop(); dirs.forEach(remove); });
+afterAll(async () => { await stopEngines(); model.stop(); dirs.forEach(remove); });
 
 type Ev = { ev: string; [k: string]: unknown };
 const TOKEN = "window-transports-token-01";

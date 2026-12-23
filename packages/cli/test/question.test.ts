@@ -4,7 +4,7 @@ import { answeredLines, askQuestions } from "../src/question-ui.ts";
 import type { Choice, IO } from "../src/io.ts";
 import { parseArgs } from "../src/args.ts";
 import { main } from "../src/main.ts";
-import { fakeIO, remove, tempDir } from "./helpers.ts";
+import { fakeIO, remove, stopEngines, tempDir } from "./helpers.ts";
 
 type Asked = Extract<EngineEvent, { ev: "question" }>;
 
@@ -74,7 +74,7 @@ beforeAll(() => {
     return new Response((text ? chunk({ content: text }) + chunk({}, "stop") : chunk(call) + chunk({}, "tool_calls")) + "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
   } });
 });
-afterAll(() => { server.stop(true); dirs.forEach(remove); });
+afterAll(async () => { await stopEngines(); server.stop(true); dirs.forEach(remove); });
 
 async function run(args: string[]) {
   const dir = tempDir(); dirs.push(dir);

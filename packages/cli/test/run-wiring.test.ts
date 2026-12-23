@@ -4,7 +4,7 @@ import { dirname } from "node:path";
 import { writeAccount } from "../src/account.ts";
 import { accountPath, configPath, hostedModelsPath, sessionsDir } from "../src/config.ts";
 import { main } from "../src/main.ts";
-import { fakeIO, remove, tempDir } from "./helpers.ts";
+import { fakeIO, remove, stopEngines, tempDir } from "./helpers.ts";
 
 /** What the scripted model does with one request: what it says, or the tool calls it makes. */
 type Reply = { text?: string; calls?: { name: string; args: unknown }[]; delayMs?: number };
@@ -31,7 +31,7 @@ beforeAll(() => {
     return new Response(text, { headers: { "content-type": "text/event-stream" } });
   } });
 });
-afterAll(() => { server.stop(true); dirs.forEach(remove); });
+afterAll(async () => { await stopEngines(); server.stop(true); dirs.forEach(remove); });
 
 /** A computer of its own: `navvied run` is the real command, the model is the scripted server. */
 function computer(o: { signedIn?: boolean } = {}) {

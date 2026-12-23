@@ -2,12 +2,12 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { main } from "../src/main.ts";
-import { fakeIO, remove, startMockModel, tempDir, until } from "./helpers.ts";
+import { fakeIO, remove, startMockModel, stopEngines, tempDir, until } from "./helpers.ts";
 
 let mock: ReturnType<typeof startMockModel>;
 const dirs: string[] = [];
 beforeAll(() => { mock = startMockModel(); });
-afterAll(() => { mock.stop(); dirs.forEach(remove); });
+afterAll(async () => { await stopEngines(); mock.stop(); dirs.forEach(remove); });
 
 type Msg = { id?: number; method?: string; result?: Record<string, unknown>; error?: { code: number; message: string }; params?: Record<string, any> };
 

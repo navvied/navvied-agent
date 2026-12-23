@@ -3,7 +3,7 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { jsonIn, validateJson } from "@navvied/engine";
 import { main } from "../src/main.ts";
-import { fakeIO, remove, tempDir } from "./helpers.ts";
+import { fakeIO, remove, stopEngines, tempDir } from "./helpers.ts";
 
 const dirs: string[] = [];
 const replies: string[] = [];
@@ -18,7 +18,7 @@ beforeAll(() => {
     return new Response(chunk({ content: text }) + chunk({}, "stop") + "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
   } });
 });
-afterAll(() => { server.stop(true); dirs.forEach(remove); });
+afterAll(async () => { await stopEngines(); server.stop(true); dirs.forEach(remove); });
 
 const schema = { type: "object", properties: { title: { type: "string" }, count: { type: "integer", minimum: 0 } }, required: ["title", "count"], additionalProperties: false };
 

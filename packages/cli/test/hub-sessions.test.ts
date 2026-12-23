@@ -4,12 +4,12 @@ import { join } from "node:path";
 import { chatFilesDir, chatJournalDir, journalDir } from "../src/config.ts";
 import { createHub } from "../src/commands/hub.ts";
 import { main } from "../src/main.ts";
-import { fakeIO, remove, startMockModel, tempDir, until } from "./helpers.ts";
+import { fakeIO, remove, startMockModel, stopEngines, tempDir, until } from "./helpers.ts";
 
 let mock: ReturnType<typeof startMockModel>;
 const dirs: string[] = [];
 beforeAll(() => { mock = startMockModel(); });
-afterAll(() => { mock.stop(); dirs.forEach(remove); });
+afterAll(async () => { await stopEngines(); mock.stop(); dirs.forEach(remove); });
 
 describe("a conversation that was only watched", () => {
   test("an engine that keeps its own sessions can continue it: what was said is handed over, and every window is shown it", async () => {
