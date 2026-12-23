@@ -168,13 +168,13 @@ describe("which engine a view talks to", () => {
     const order: string[] = [];
     const heard: Stamped[] = [];
     const back = await viewEngine(b.at, { event: (x) => { order.push("seq" in x ? `seq:${x.seq}` : `ev:${(x as { ev: string }).ev}`); heard.push(x); }, lost: () => undefined, fresh: () => { order.push("fresh"); } }, seen);
-    await until(() => heard.some((x) => (x as { ev?: string }).ev === "done"));
+    await until(() => heard.some((x) => (x as { ev?: string }).ev === "synced"));
     expect(back.seen()!.instance).not.toBe(seen.instance);
     expect(order[0]).toBe("fresh");
     expect(order.indexOf("ev:engine")).toBeLessThan(order.findIndex((x) => x.startsWith("seq:")));
-    expect(heard.some((x) => (x as { ev?: string }).ev === "user")).toBe(true);
+    const snapshot = heard.find((x) => (x as { ev?: string }).ev === "loaded") as { items?: { text: string }[] } | undefined;
+    expect(snapshot?.items?.some((i) => i.text === "hello again")).toBe(true);
     expect(heard.filter((x) => "seq" in x).every((x) => x.seq > 0)).toBe(true);
-    expect(heard.some((x) => "seq" in x && x.seq === 1)).toBe(true);
     back.close();
   });
 });

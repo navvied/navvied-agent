@@ -8,7 +8,6 @@ import { dueSince, nextRun, parseCron } from "./cron.ts";
 export interface RunRecord { at: number; due?: number; code?: number | null; file?: string; cancelled?: true; said?: string; unknown?: true }
 
 const MOST_RUNS = 20;
-export const MOST_JOBS = 50;
 export const LATE_MS = 120_000;
 
 export interface Job {
@@ -88,8 +87,7 @@ export class ScheduleStore {
     if (typeof timing === "string") return timing;
     if (!input.prompt.trim()) return "say what the task is";
     return this.#change<Job | string>((jobs) => {
-      if (jobs.length >= MOST_JOBS) return { result: `that is the most tasks (${MOST_JOBS}): remove one first` };
-      const job: Job = { id: randomBytes(3).toString("hex"), prompt: input.prompt.trim().slice(0, 4000), cwd: input.cwd, mode: input.mode ?? "plan", ...timing, created: now, ...(input.title?.trim() ? { title: input.title.trim().slice(0, 80) } : {}), ...(input.kind === "chat" ? { kind: "chat" as const } : {}), ...(origins.length ? { origins } : {}), lastRun: now };
+      const job: Job = { id: randomBytes(3).toString("hex"), prompt: input.prompt.trim(), cwd: input.cwd, mode: input.mode ?? "plan", ...timing, created: now, ...(input.title?.trim() ? { title: input.title.trim().slice(0, 80) } : {}), ...(input.kind === "chat" ? { kind: "chat" as const } : {}), ...(origins.length ? { origins } : {}), lastRun: now };
       return { jobs: [...jobs, job], result: this.#shown(job) };
     });
   }
@@ -113,7 +111,7 @@ export class ScheduleStore {
       const next: Job = {
         ...(timing ? { ...rest, ...timing, ...(retimed ? { from: now } : {}) } : had),
         ...(change.title !== undefined ? { title: change.title.trim().slice(0, 80) } : {}),
-        ...(change.prompt !== undefined ? { prompt: change.prompt.trim().slice(0, 4000) } : {}),
+        ...(change.prompt !== undefined ? { prompt: change.prompt.trim() } : {}),
         ...(change.mode !== undefined ? { mode: change.mode } : {}),
         ...(change.cwd !== undefined ? { cwd: change.cwd } : {}),
       };

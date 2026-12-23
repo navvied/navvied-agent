@@ -49,6 +49,8 @@ export const CREATES_LASTING_ACCESS: Readonly<Record<Command["cmd"], boolean | (
   "model": false,
   "effort": false,
   "load": false,
+  "history": false,
+  "mode": false,
   "sessions": false,
   "search": false,
   "checkpoints": false,
@@ -133,5 +135,7 @@ export const createsLastingAccess = (command: Command): boolean => {
 };
 
 export const SHOWN_ONLY_HERE: ReadonlySet<EngineEvent["ev"]> = new Set<EngineEvent["ev"]>(["account.login", "account.signin", "a2a.token", "places"]);
+
+export const A_DEVICE_MAY_KEEP: ReadonlySet<Command["cmd"]> = new Set<Command["cmd"]>(["endpoint.save", "provider.save", "approve"]);
 
 export const KEPT_HERE_SAID = "Only navvied itself on this computer can do that, because it would still give access after this device is removed.";

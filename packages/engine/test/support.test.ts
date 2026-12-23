@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { ApprovalBroker, COMPACT_AT, compactMessages, estimateTokens, needsApproval, shouldCompact, toolsFor, defaultTools } from "../src/index.ts";
+import { ApprovalBroker, COMPACT_AT, compactMessages, historyOf, estimateTokens, needsApproval, shouldCompact, toolsFor, defaultTools } from "../src/index.ts";
 import { systemPrompt } from "../src/prompt.ts";
 import { browserHere } from "../src/tools/browser.ts";
 import type { Message, Provider } from "../src/types.ts";
@@ -70,6 +70,21 @@ describe("context", () => {
     expect(tail[0]!.role).not.toBe("tool");
     expect(tail.at(-1)).toEqual({ role: "assistant", content: "a3" });
     expect(tail.length).toBeLessThanOrEqual(4);
+  });
+
+  test("the summary of a compaction is read back as one summary item, never as something the person said, and texts stay whole", async () => {
+    const long = "word ".repeat(2000);
+    const msgs: Message[] = [
+      { role: "user", content: "u1" }, { role: "assistant", content: long },
+      { role: "user", content: "u2" }, { role: "assistant", content: "a2" },
+      { role: "user", content: "u3" }, { role: "assistant", content: "a3" },
+    ];
+    const out = (await compactMessages(msgs, provider, signal))!;
+    const items = historyOf(out);
+    expect(items[0]).toEqual({ k: "summary", text: "" });
+    expect(items.filter((i) => i.k === "user").map((i) => i.text)).toEqual(["u2", "u3"]);
+    expect(items.some((i) => i.text.includes("Summary") || i.text.includes("Understood"))).toBe(false);
+    expect(historyOf(msgs)[1]!.text).toBe(long.trim());
   });
 
   test("too little to summarise → null; a provider failure propagates (the caller keeps the conversation)", async () => {

@@ -1,6 +1,7 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { FallbackProvider, MAX_ATTEMPTS, MOST_WAIT_MS, RetryProvider, retryable } from "../src/index.ts";
-import { ChatCompletionsProvider, ProviderError } from "../src/providers/chat-completions.ts";
+import { ChatCompletionsProvider } from "../src/providers/chat-completions.ts";
+import { ProviderError } from "../src/providers/provider-error.ts";
 import type { ModelReply, ModelRequest, Provider, RetryInfo, StreamHandlers } from "../src/types.ts";
 import { HOOK_MS, cleanupAll, prompt, rig } from "./helpers.ts";
 

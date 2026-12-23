@@ -171,11 +171,13 @@ describe("serve --http", () => {
     await until(() => got.some((e) => e.ev === "done"));
     expect(got.slice(0, 3).map((e) => e.ev)).toEqual(["engine", "session", "caps"]);
     expect(got.filter((e) => e.ev === "text").map((e) => (e as { text: string }).text).join("")).toBe("all done here");
-    expect(got.filter((e) => e.ev !== "engine").map((e) => e.seq)).toEqual(got.filter((e) => e.ev !== "engine").map((_, i) => i + 1));
+    const seqs = got.filter((e) => e.ev !== "engine").map((e) => e.seq);
+    expect(seqs).toEqual([...seqs].sort((a, b) => a - b));
+    expect(new Set(seqs).size).toBe(seqs.length);
     socket.close();
   });
 
-  test("a client that reconnects with ?since receives only what it missed; a fresh one receives everything", async () => {
+  test("a client that reconnects with ?since receives only what it missed; a fresh one receives a snapshot of the conversation", async () => {
     const { ws } = await start();
     const first = ws();
     const got = collect(first);
@@ -195,8 +197,9 @@ describe("serve --http", () => {
     const fresh = ws();
     const all = collect(fresh);
     await opened(fresh);
-    await until(() => all.length === got.length);
-    expect(all.map((e) => e.ev)).toEqual(got.map((e) => e.ev));
+    await until(() => all.some((e) => e.ev === "loaded") && all.some((e) => e.ev === "caps"));
+    expect((all.find((e) => e.ev === "loaded") as unknown as { items: { k: string; text: string; qid?: string }[] }).items).toEqual([{ k: "user", text: "hello", qid: "q-2" }, { k: "assistant", text: "all done here" }]);
+    expect(all.filter((e) => e.ev === "text" || e.ev === "done" || e.ev === "taken")).toEqual([]);
     resumed.close(); fresh.close();
   });
 

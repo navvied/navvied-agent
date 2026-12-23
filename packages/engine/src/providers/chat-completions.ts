@@ -1,40 +1,20 @@
-/**
- * Provider for the common chat-completions HTTP API — the one hosted services, gateways and local model servers
- * (llama.cpp, Ollama, vLLM, LM Studio, …) all speak. Streaming, tool calls, reasoning text and token usage are supported.
- */
 import type { Message, ModelReply, ModelRequest, Part, Provider, StreamHandlers, ToolCall } from "../types.ts";
 import { sseData } from "./sse.ts";
-import { fetchModel, retryAfterMs } from "./net.ts";
+import { ProviderError } from "./provider-error.ts";
+import { fetchModel, hostOf, type ModelWait, retryAfterMs } from "./net.ts";
 import type { Credentials } from "../signin.ts";
 
 export interface ChatCompletionsConfig {
-  /** Base URL including the version prefix, e.g. `http://127.0.0.1:11434/v1`. */
+  wait?: ModelWait;
   baseUrl: string;
   model: string;
   apiKey?: string;
-  /** `effort`: send the effort as `reasoning_effort`. `none`: never send it (models that reject the field). */
   reasoning?: "effort" | "none";
-  /** Where the effort goes: `reasoning_effort` (the usual) or a `reasoning` object with `effort` in it (a few services take that one). */
   effortField?: "reasoning_effort" | "reasoning";
   headers?: Record<string, string>;
 }
 
-/** A 429 that is not "wait a moment" but "what you may use is used up": waiting does not change it. */
-const SPENT = /budget_exhausted|daily_limit|used all it may|used up/i;
-
-export class ProviderError extends Error {
-  /** The limit this session or account may use is spent: trying again says the same until it is renewed. */
-  readonly spent: boolean;
-  constructor(message: string, readonly status?: number, /** How long the service asked to wait before another try, in milliseconds. */ readonly retryAfterMs?: number) {
-    const spent = status === 429 && SPENT.test(message);
-    super(spent ? `This is not a slow-down: ${/"message"\s*:\s*"([^"]+)"/.exec(message)?.[1] ?? message} Trying again will not help.` : message);
-    this.name = "ProviderError";
-    this.spent = spent;
-  }
-}
-
 const part = (p: Part) => (p.type === "text" ? { type: "text", text: p.text } : { type: "image_url", image_url: { url: `data:${p.mime};base64,${p.data}` } });
-/** A file part is a PDF for a service that reads them; this API has no place for one, and its text is already in the message. */
 const sendable = (p: Part): boolean => p.type !== "file";
 
 export function toWire(m: Message): Record<string, unknown> {
@@ -62,7 +42,8 @@ export class ChatCompletionsProvider implements Provider {
     if (req.tools.length) body.tools = req.tools.map((t) => ({ type: "function", function: { name: t.name, description: t.description, parameters: t.parameters } }));
     if (req.effort && this.cfg.reasoning !== "none") { if (this.cfg.effortField === "reasoning") body.reasoning = { effort: req.effort }; else body.reasoning_effort = req.effort; }
 
-    const res = await fetchModel(this.url(), { method: "POST", headers: await this.headers(), body: JSON.stringify(body), signal });
+    on.calling?.({ model: this.cfg.model, host: hostOf(this.url()) });
+    const res = await fetchModel(this.url(), { method: "POST", headers: await this.headers(), body: JSON.stringify(body), signal }, this.cfg.wait);
     if (!res.ok || !res.body) {
       const detail = (await res.text().catch(() => "")).slice(0, 400);
       throw new ProviderError(`the model endpoint answered ${res.status}${detail ? `: ${detail}` : ""}`, res.status, retryAfterMs(res));
@@ -100,7 +81,7 @@ export class ChatCompletionsProvider implements Provider {
     const res = await fetchModel(this.url(), {
       method: "POST", headers: await this.headers(), signal,
       body: JSON.stringify({ model: this.cfg.model, stream: false, messages: [{ role: "system", content: system }, { role: "user", content: user }] }),
-    });
+    }, this.cfg.wait);
     if (!res.ok) throw new ProviderError(`the model endpoint answered ${res.status}`, res.status, retryAfterMs(res));
     const json: any = await res.json();
     const text = json?.choices?.[0]?.message?.content;

@@ -1,6 +1,7 @@
 import { writeAtomically } from "./state-file.ts";
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
+import type { HistoryItem } from "@navvied/protocol";
 import type { Message, SessionStore, SessionSummary } from "./types.ts";
 
 const SAFE_ID = /^[A-Za-z0-9_-]{1,80}$/;
@@ -24,14 +25,14 @@ export class FileSessionStore implements SessionStore {
     } catch { return null; }
   }
 
-  list(limit = 50): SessionSummary[] {
+  list(limit = 50, before = Number.POSITIVE_INFINITY): SessionSummary[] {
     let names: string[];
     try { names = readdirSync(this.dir); } catch { return []; }
     const found: { id: string; updated: number }[] = [];
     for (const name of names) {
       const id = /^([A-Za-z0-9_-]{1,80})\.json$/.exec(name)?.[1];
       if (!id) continue;
-      try { found.push({ id, updated: statSync(join(this.dir, name)).mtimeMs }); } catch { /* gone meanwhile */ }
+      try { const updated = statSync(join(this.dir, name)).mtimeMs; if (Math.round(updated) < before) found.push({ id, updated }); } catch { continue; }
     }
     found.sort((a, b) => b.updated - a.updated);
     const out: SessionSummary[] = [];
@@ -53,14 +54,14 @@ export function titleOf(messages: Message[]): string {
   return line.length > 60 ? `${line.slice(0, 59)}…` : line || "Conversation";
 }
 
-export function historyOf(messages: Message[], most = 200): { k: "user" | "assistant" | "tool"; text: string }[] {
-  const items: { k: "user" | "assistant" | "tool"; text: string }[] = [];
-  const cut = (s: string): string => (s.length > 4000 ? `${s.slice(0, 3999)}…` : s);
+export function historyOf(messages: Message[], most = 200): HistoryItem[] {
+  const items: HistoryItem[] = [];
   for (const m of messages) {
-    if (m.role === "user") { const t = textOf(m).trim(); if (t) items.push({ k: "user", text: cut(t) }); }
+    if (m.summary) { if (m.role === "user") items.push({ k: "summary", text: "" }); continue; }
+    if (m.role === "user") { const t = textOf(m).trim(); if (t) items.push({ k: "user", text: t }); }
     else if (m.role === "assistant") {
       const t = textOf(m).trim();
-      if (t) items.push({ k: "assistant", text: cut(t) });
+      if (t) items.push({ k: "assistant", text: t });
       for (const c of m.toolCalls ?? []) items.push({ k: "tool", text: c.name });
     }
   }

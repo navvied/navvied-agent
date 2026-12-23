@@ -32,7 +32,7 @@ describe("a helper", () => {
     r.cleanup();
   });
 
-  test("the helper starts from nothing but the task, can only read, and cannot ask for another helper", async () => {
+  test("the helper starts from nothing but the task, works with the same tools, and cannot ask for another helper", async () => {
     const seen: ModelRequest[] = [];
     const r = rig((req) => {
       if (isMain(req)) return req.messages.at(-1)?.role === "tool" ? { text: "done" } : { calls: [{ name: "Agent", args: { prompt: "Look around." } }] };
@@ -45,8 +45,8 @@ describe("a helper", () => {
     expect(JSON.stringify(helper.messages)).toContain("Look around.");
     expect(JSON.stringify(helper.messages)).not.toContain("secret context");
     const names = helper.tools.map((t) => t.name);
-    expect(names).toContain("Read");
-    for (const forbidden of ["Write", "Edit", "Bash", "KillShell", "Agent"]) expect(names).not.toContain(forbidden);
+    for (const given of ["Read", "Write", "Edit", "Bash"]) expect(names).toContain(given);
+    expect(names).not.toContain("Agent");
     r.cleanup();
   });
 

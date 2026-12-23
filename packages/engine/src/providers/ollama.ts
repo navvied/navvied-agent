@@ -1,24 +1,18 @@
-import { fetchModel, retryAfterMs } from "./net.ts";
-/**
- * Provider for the native HTTP API of Ollama. The chat-completions endpoint of Ollama cannot raise the model's memory
- * (it stays at 4096 tokens, and older messages are dropped without a word); this API can, so the engine's window is real.
- */
+import { fetchModel, hostOf, type ModelWait, retryAfterMs } from "./net.ts";
 import { parseLenient } from "../lenient-json.ts";
 import type { Message, ModelReply, ModelRequest, Provider, StreamHandlers, ToolCall } from "../types.ts";
-import { ProviderError } from "./chat-completions.ts";
+import { ProviderError } from "./provider-error.ts";
 
 export interface OllamaConfig {
-  /** The server's address without a path, e.g. `http://127.0.0.1:11434`. */
+  wait?: ModelWait;
   baseUrl: string;
   model: string;
-  /** How many tokens of conversation the model may hold. Sent with every request, so the server loads the model with it. */
   contextTokens: number;
   headers?: Record<string, string>;
 }
 
 type Wire = Record<string, unknown>;
 
-/** The conversation in the shape Ollama wants: images ride along as base64, tool calls carry parsed arguments. */
 export function toWire(messages: Message[], system: string): Wire[] {
   const out: Wire[] = [{ role: "system", content: system }];
   const names = new Map<string, string>();
@@ -50,7 +44,7 @@ export class OllamaProvider implements Provider {
   private async fail(res: Response): Promise<never> {
     const text = await res.text().catch(() => "");
     let detail = text.slice(0, 400);
-    try { detail = (JSON.parse(text) as { error?: string }).error ?? detail; } catch { /* not JSON: keep the text */ }
+    try { detail = (JSON.parse(text) as { error?: string }).error ?? detail; } catch {}
     throw new ProviderError(`the model server answered ${res.status}${detail ? `: ${detail}` : ""}`, res.status, retryAfterMs(res));
   }
 
@@ -58,7 +52,8 @@ export class OllamaProvider implements Provider {
     const body: Wire = { model: this.cfg.model, stream: true, messages: toWire(req.messages, req.system), options: { num_ctx: this.cfg.contextTokens } };
     if (req.tools.length) body.tools = req.tools.map((t) => ({ type: "function", function: { name: t.name, description: t.description, parameters: t.parameters } }));
 
-    const res = await fetchModel(this.url(), { method: "POST", headers: this.headers(), body: JSON.stringify(body), signal });
+    on.calling?.({ model: this.cfg.model, host: hostOf(this.url()) });
+    const res = await fetchModel(this.url(), { method: "POST", headers: this.headers(), body: JSON.stringify(body), signal }, this.cfg.wait);
     if (!res.ok || !res.body) return this.fail(res);
 
     const reply: ModelReply = { content: "", calls: [], finish: "" };
@@ -97,7 +92,7 @@ export class OllamaProvider implements Provider {
     const res = await fetchModel(this.url(), {
       method: "POST", headers: this.headers(), signal,
       body: JSON.stringify({ model: this.cfg.model, stream: false, messages: [{ role: "system", content: system }, { role: "user", content: user }], options: { num_ctx: this.cfg.contextTokens } }),
-    });
+    }, this.cfg.wait);
     if (!res.ok) return this.fail(res);
     const json: any = await res.json();
     const text = json?.message?.content;

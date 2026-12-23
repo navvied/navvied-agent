@@ -10,8 +10,7 @@ import { alike, terms } from "./text-match.ts";
 
 export const MEMORY_FILE = "memory.md";
 export const PROJECT_MEMORY = join(".navvied", MEMORY_FILE);
-export const MEMORY_LIMIT = 6_000;
-const NOTE_LIMIT = 500;
+export const PROMPT_MEMORY_BUDGET = 6_000;
 const HEADER = "# What navvied remembers\n\n";
 
 export interface MemoryPaths {
@@ -67,7 +66,6 @@ function replaceFile(file: string, was: string, next: string, backup: boolean): 
   }, { mode: "kept" });
 }
 
-const longest = (entries: Entry[]): string => [...entries].sort((a, b) => b.text.length - a.text.length).slice(0, 4).map(label).join("; ");
 
 function newId(taken: Set<string>): string {
   for (;;) { const id = Math.random().toString(36).slice(2, 8).padEnd(6, "0"); if (!taken.has(id)) return id; }
@@ -96,7 +94,6 @@ export function keep(paths: MemoryPaths, op: MemoryOp, who: MemoryWho): string {
     if (found.length) return `Error: not kept, the note has ${found.join(", ")}. A note is a plain fact about the person or the project.`;
     text = clean(op.text.replace(/\s+/g, " ").trim()).replace(/^\d{4}-\d{2}-\d{2}: +/, "");
     if (!text) return "Error: the note is empty.";
-    if (text.length > NOTE_LIMIT) return `Error: a note is at most ${NOTE_LIMIT} characters. Keep it short, one fact.`;
   }
   if (who.stage) return stage(file, op, text, who);
   try {
@@ -106,8 +103,6 @@ export function keep(paths: MemoryPaths, op: MemoryOp, who: MemoryWho): string {
     if (op.action !== "forget") {
       const same = entries.find((e) => e !== mine && (words(e.text).size ? overlap(words(e.text), words(text)) >= 0.85 : false));
       if (same) return `That is already remembered (${label(same)}). To change it, use replace with target ${same.id}.`;
-      const size = entries.filter((e) => e !== mine).reduce((n, e) => n + e.text.length + 14, 0) + text.length + 14;
-      if (size > MEMORY_LIMIT) return `Error: the notes for ${placeName(op.scope)} are full (${MEMORY_LIMIT} characters). Shorten or forget some first, for example the longest: ${longest(entries)}.`;
     }
     const entry = { id: mine?.marked ? mine.id : newId(new Set(entries.map((e) => e.id))), date: who.today, text, origin: who.origin };
     let next: string;
@@ -192,7 +187,7 @@ export function memoryText(paths: MemoryPaths, request?: string, meaning?: Reado
     if (!rows.length) return [];
     const kept: string[] = [];
     let used = 0;
-    for (const r of rows.reverse()) { if (used + r.length > MEMORY_LIMIT && kept.length) break; kept.unshift(r); used += r.length + 1; }
+    for (const r of rows.reverse()) { if (used + r.length > PROMPT_MEMORY_BUDGET && kept.length) break; kept.unshift(r); used += r.length + 1; }
     return [`# ${title}\n${kept.join("\n")}${kept.length < rows.length ? `\n(${rows.length - kept.length} older notes are not shown)` : ""}`];
   });
   return blocks.length ? blocks.join("\n\n") : undefined;

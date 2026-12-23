@@ -25,7 +25,7 @@ function computer(asGit: boolean) {
     git(work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "a");
   }
   const env = { HOME: state, XDG_STATE_HOME: state, XDG_CONFIG_HOME: state, NAVVIED_BASE_URL: mock.url, NAVVIED_MODEL: "mock-model", NAVVIED_WINDOW: "100000" };
-  const hub = createHub({ json: false, yes: false, thinking: false, cwd: work, mode: "auto" } as never, fakeIO({ env }).io, { watch: false, room: 8 });
+  const hub = createHub({ json: false, yes: false, thinking: false, cwd: work, mode: "auto" } as never, fakeIO({ env }).io, { watch: false });
   const look = () => {
     const got: Ev[] = [];
     const window = hub.attach({ owner: true, send: (line) => { got.push(JSON.parse(String(line))); } }, 0);
@@ -66,11 +66,12 @@ describe("two conversations in one folder", () => {
     await pc.end();
   });
 
-  test("of a folder that is no git project: the second waits until the folder is free", async () => {
+  test("of a folder that is no git project: the second works in it at once, as the first does", async () => {
     const pc = computer(false);
     const { a, b } = await twoInOneFolder(pc);
     b.send({ cmd: "prompt", text: "hello", qid: "q2", mode: "auto" });
-    await until(() => b.here("queued").length === 1);
+    await until(() => b.here("taken").length === 1);
+    expect(b.here("queued")).toEqual([]);
     expect(b.here("copy")).toEqual([]);
     await letOneGo();
     await until(() => a.here("done").length === 1);

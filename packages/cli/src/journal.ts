@@ -5,8 +5,22 @@ import { hideInItems, hideSecrets, type Message } from "@navvied/engine";
 import type { EngineEvent, HistoryItem, SessionInfo } from "@navvied/protocol";
 
 const SAFE_ID = /^[A-Za-z0-9_-]{1,80}$/;
-const MOST_ITEMS = 400;
-const CUT = 4000;
+export const PAGE_ITEMS = 200;
+const PAGE_CHARS = 2_000_000;
+
+export interface Page { from: number; items: HistoryItem[] }
+
+export const pageOf = (all: readonly HistoryItem[], before: number = all.length, limit: number = PAGE_ITEMS): Page => {
+  const end = Math.min(Math.max(0, before), all.length);
+  let from = end, size = 0;
+  while (from > 0 && end - from < limit) {
+    const next = all[from - 1]!.text.length;
+    if (from < end && size + next > PAGE_CHARS) break;
+    size += next;
+    from--;
+  }
+  return { from, items: all.slice(from, end) };
+};
 
 export const titleOf = (items: readonly HistoryItem[]): string => {
   const first = items.find((i) => i.k === "user");
@@ -27,12 +41,13 @@ export class Journal {
     if (e.ev === "session" || e.ev === "loaded") { this.#flush(); this.#switch(e.id, e.ev === "loaded" ? e.items : undefined); return; }
     if (!this.#id) return;
     if (e.ev === "user") { this.#settle(); this.#push({ k: "user", text: e.text, ...(SAFE_ID.test(e.qid) ? { qid: e.qid } : {}), ...(e.from ? { from: e.from } : {}) }); this.#save(); }
+    else if (e.ev === "summarized") { this.#settle(); this.#push({ k: "summary", text: "" }); this.#save(); }
     else if (e.ev === "text") this.#said += e.text;
     else if (e.ev === "tool" && e.status === "running" && !this.#tools.has(e.id)) { this.#tools.add(e.id); this.#settle(); this.#push({ k: "tool", text: e.name }); }
     else if (e.ev === "done") { this.#settle(); this.#save(); this.#tools.clear(); }
   }
 
-  list(limit = 50): SessionInfo[] {
+  list(limit = 50, before = Number.POSITIVE_INFINITY): SessionInfo[] {
     let names: string[];
     try { names = readdirSync(this.dir); } catch { return []; }
     const found: SessionInfo[] = [];
@@ -44,9 +59,9 @@ export class Journal {
         const data = JSON.parse(readFileSync(file, "utf8")) as { items?: HistoryItem[]; project?: unknown };
         if (!Array.isArray(data.items) || !data.items.length) continue;
         found.push({ id, title: titleOf(data.items), updated: Math.round(statSync(file).mtimeMs), messages: data.items.length, ...(typeof data.project === "string" && data.project ? { project: data.project } : {}) });
-      } catch { /* unreadable: left out */ }
+      } catch { continue; }
     }
-    return found.sort((a, b) => b.updated - a.updated).slice(0, limit);
+    return found.filter((f) => f.updated < before).sort((a, b) => b.updated - a.updated).slice(0, limit);
   }
 
   copy(id: string, newId: string): boolean {
@@ -61,7 +76,7 @@ export class Journal {
 
   write(id: string, items: readonly HistoryItem[], project?: string): void {
     if (!SAFE_ID.test(id) || !items.length) return;
-    try { this.#write(id, items.slice(-MOST_ITEMS), project); } catch { /* a full disk must not stop the conversation */ }
+    try { this.#write(id, items, project); } catch { return; }
   }
 
   #write(id: string, items: readonly HistoryItem[], project?: string): void {
@@ -71,7 +86,7 @@ export class Journal {
   remove(id: string): void {
     if (!SAFE_ID.test(id)) return;
     if (this.#id === id) { this.#id = undefined; this.#items = []; this.#said = ""; this.#tools.clear(); this.#dirty = false; }
-    try { rmSync(join(this.dir, `${id}.json`), { force: true }); } catch { /* it was not there */ }
+    try { rmSync(join(this.dir, `${id}.json`), { force: true }); } catch { return; }
   }
 
   items(id: string): HistoryItem[] | undefined {
@@ -82,18 +97,21 @@ export class Journal {
     } catch { return undefined; }
   }
 
+  page(id: string, before?: number, limit?: number): Page {
+    return pageOf(this.items(id) ?? (this.#id === id ? this.#items : []), before, limit);
+  }
+
   #switch(id: string, items: HistoryItem[] | undefined): void {
     if (!SAFE_ID.test(id)) { this.#id = undefined; return; }
     this.#id = id;
-    this.#items = items ? items.slice(-MOST_ITEMS) : this.items(id) ?? [];
+    this.#items = this.items(id) ?? items ?? [];
     this.#said = "";
     this.#tools.clear();
     this.#dirty = false;
   }
 
   #push(item: HistoryItem): void {
-    this.#items.push({ k: item.k, text: item.text.length > CUT ? `${item.text.slice(0, CUT - 1)}…` : item.text, ...(item.qid ? { qid: item.qid } : {}) });
-    if (this.#items.length > MOST_ITEMS) this.#items.splice(0, this.#items.length - MOST_ITEMS);
+    this.#items.push(item);
     this.#dirty = true;
   }
 
@@ -111,7 +129,7 @@ export class Journal {
       this.#write(this.#id, this.#items, this.project?.());
       this.#dirty = false;
       this.saved?.(this.#id, this.#items);
-    } catch { /* a full disk must not stop the conversation */ }
+    } catch { return; }
   }
 }
 

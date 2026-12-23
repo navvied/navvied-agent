@@ -9,12 +9,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Every system on the public repository; elsewhere Linux on each push, every system when run by hand.
         os: ${{ fromJSON((github.repository == 'navvied/navvied-agent' || github.event_name == 'workflow_dispatch') && '["ubuntu-latest", "macos-latest", "windows-latest"]' || '["ubuntu-latest"]') }}
     runs-on: ${{ matrix.os }}
     env:
-      # The runner's Ubuntu does not let an unprivileged program make the namespaces Chrome's own sandbox needs; the machine is a throw-away one.
-      NAVVIED_BROWSER_NO_SANDBOX: "1"
+      NAVVIED_BROWSER_NO_SANDBOX: ${{ startsWith(matrix.os, 'ubuntu') && '1' || '' }}
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2

@@ -13,13 +13,17 @@ export interface JoinOptions {
   computer: string;
   identity: Identity;
   helloExtra?: object;
+  staleFirst?: true;
 }
+
+const STALE_FRAME = "c3RhbGUgZnJvbSBhIGxpbmsgdGhhdCBpcyBnb25l";
 
 export async function joinRelay(o: JoinOptions) {
   const ws = new WebSocket(o.relay, { headers: { origin: "https://beta.example" } } as never);
   const events: Record<string, unknown>[] = [];
   const raw: string[] = [];
   let closeCode: number | undefined;
+  let frames = 0;
   let channel: { sealer: Sealer; opener: Opener } | undefined;
   let offer: Awaited<ReturnType<typeof offerLink>> | undefined;
   let linkedNow: () => void = () => undefined;
@@ -33,12 +37,20 @@ export async function joinRelay(o: JoinOptions) {
     const msg = JSON.parse(text) as { t: string; n?: string; d?: string };
     if (msg.t === "challenge") ws.send(JSON.stringify({ t: "hello", role: "client", c: o.computer, k: o.identity.publicKey, s: await signRelayHello(o.identity, { nonce: msg.n!, role: "client", channel: o.computer }) }));
     else if (msg.t === "waiting") { channel = undefined; offer = undefined; answeredNow(); }
-    else if (msg.t === "ready") { offer = await offerLink(o.identity, o.computer); ws.send(JSON.stringify({ t: "d", d: offer.frame })); answeredNow(); }
+    else if (msg.t === "ready") {
+      if (o.staleFirst) ws.send(JSON.stringify({ t: "d", d: STALE_FRAME }));
+      offer = await offerLink(o.identity, o.computer);
+      ws.send(JSON.stringify({ t: "d", d: offer.frame }));
+      answeredNow();
+    }
     else if (msg.t === "d" && !channel) {
       const link = await offer!.finish(msg.d!);
       channel = { sealer: new Sealer(link, "client"), opener: new Opener(link, "engine") };
       linkedNow();
-    } else if (msg.t === "d") events.push(JSON.parse(await channel!.opener.open(msg.d!)));
+    } else if (msg.t === "d") {
+      frames++;
+      for (const line of (await channel!.opener.open(msg.d!)).split("\n")) if (line.trim()) events.push(JSON.parse(line));
+    }
   };
   ws.onmessage = (m) => { incoming = incoming.then(() => handle(String(m.data))).catch(() => undefined); };
   ws.onclose = (e) => { closeCode = e.code; answeredNow(); };
@@ -50,6 +62,7 @@ export async function joinRelay(o: JoinOptions) {
   return {
     ws, events, raw, send, linked,
     closed: (): number | undefined => closeCode,
+    frames: (): number => frames,
     isLinked: (): boolean => channel !== undefined,
     said: (): string => events.filter((e) => e.ev === "text").map((e) => String(e.text)).join(""),
     hello: (since = 0) => send({ navvied: "hello", since, ...o.helloExtra }),
@@ -59,11 +72,12 @@ export async function joinRelay(o: JoinOptions) {
 
 export type RelayPage = Awaited<ReturnType<typeof joinRelay>>;
 
-export async function relayPage(relay: string, link: string, options: { as?: "invite" | "own"; own?: Identity; name?: string } = {}): Promise<RelayPage> {
+export async function relayPage(relay: string, link: string, options: { as?: "invite" | "own"; own?: Identity; name?: string; staleFirst?: true } = {}): Promise<RelayPage> {
   const found = inviteFromLink(new URL(link).hash)!;
   const own = options.own ?? await ownKeyOf(link);
-  if (options.as === "own") return joinRelay({ relay, computer: found.computer, identity: own });
+  const stale = options.staleFirst ? { staleFirst: options.staleFirst } : {};
+  if (options.as === "own") return joinRelay({ relay, computer: found.computer, identity: own, ...stale });
   const linkKey = await importIdentity(found.invite);
   const proof = await signPairing(own, { computer: found.computer, invite: linkKey.publicKey });
-  return joinRelay({ relay, computer: found.computer, identity: linkKey, helloExtra: { key: own.publicKey, proof, ...(options.name ? { name: options.name } : {}) } });
+  return joinRelay({ relay, computer: found.computer, identity: linkKey, ...stale, helloExtra: { key: own.publicKey, proof, ...(options.name ? { name: options.name } : {}) } });
 }

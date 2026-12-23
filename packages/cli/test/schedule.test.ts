@@ -49,6 +49,15 @@ describe("schedules", () => {
 });
 
 describe("the tasks that are kept", () => {
+  test("as many tasks are kept as the person adds, each with its whole prompt", () => {
+    const dir = tempDir(); dirs.push(dir);
+    const store = new ScheduleStore(join(dir, "s.json"), new OriginBook());
+    const long = `check ${"everything ".repeat(1000)}done`;
+    for (let i = 0; i < 80; i++) expect(typeof store.add({ cron: "0 9 * * *", prompt: `${long} ${i}`, cwd: dir })).toBe("object");
+    expect(store.list().length).toBe(80);
+    expect(store.list().every((j, i) => j.prompt === `${long} ${i}`)).toBe(true);
+  });
+
   test("adding, listing and removing; a bad schedule or an empty task is refused; and due ones are found", () => {
     const dir = tempDir(); dirs.push(dir);
     const store = new ScheduleStore(join(dir, "s.json"), new OriginBook());

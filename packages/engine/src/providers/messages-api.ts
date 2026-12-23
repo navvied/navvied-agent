@@ -1,31 +1,23 @@
-/**
- * Provider for the messages HTTP API of Anthropic: streaming text, reasoning, tool use and token usage, with an API key
- * and no other program needed.
- */
 import { parseLenient } from "../lenient-json.ts";
 import type { Message, ModelReply, ModelRequest, Part, Provider, StreamHandlers, ToolCall } from "../types.ts";
 import type { Credentials } from "../signin.ts";
-import { ProviderError } from "./chat-completions.ts";
+import { ProviderError } from "./provider-error.ts";
 import { sseData } from "./sse.ts";
-import { fetchModel, retryAfterMs, statusOfKind } from "./net.ts";
+import { fetchModel, hostOf, type ModelWait, retryAfterMs, statusOfKind } from "./net.ts";
 
 
 export interface MessagesApiConfig {
-  /** The service is known to read a PDF given as a file, so the original goes along with its text. */
+  wait?: ModelWait;
   readsPdf?: boolean;
-  /** A saved sign-in used instead of a key: it gives the headers, and may change the body. */
   credentials?: Credentials;
-  /** Base URL including the version prefix, e.g. `https://api.anthropic.com/v1`. */
   baseUrl: string;
   model: string;
   apiKey?: string;
-  /** The most the model may write in one answer (default 8192). */
   maxTokens?: number;
   headers?: Record<string, string>;
 }
 
 const VERSION = "2023-06-01";
-/** The names of the headers this API uses, for a program that passes its calls on. */
 export const MESSAGES_HEADERS = { version: "anthropic-version", beta: "anthropic-beta", key: "x-api-key", defaultVersion: VERSION } as const;
 
 type Block = Record<string, unknown>;
@@ -34,10 +26,6 @@ type Wire = { role: "user" | "assistant"; content: Block[] };
 const part = (p: Part): Block => (p.type === "text" ? { type: "text", text: p.text } : p.type === "file" ? { type: "document", title: p.name, source: { type: "base64", media_type: p.mime, data: p.data } } : { type: "image", source: { type: "base64", media_type: p.mime, data: p.data } });
 const blocks = (content: Message["content"]): Block[] => (content === undefined ? [] : typeof content === "string" ? (content ? [{ type: "text", text: content }] : []) : content.map(part));
 
-/**
- * The conversation in the shape the API wants: roles alternate, a tool call is a block inside the assistant's message,
- * and all the results that answer it travel together in the next message from the user.
- */
 export function toWire(messages: Message[]): Wire[] {
   const out: Wire[] = [];
   const add = (role: Wire["role"], content: Block[]): void => {
@@ -67,17 +55,17 @@ export class MessagesApiProvider implements Provider {
   private async fail(res: Response): Promise<never> {
     const text = await res.text().catch(() => "");
     let detail = text.slice(0, 400);
-    try { detail = (JSON.parse(text) as { error?: { message?: string } }).error?.message ?? detail; } catch { /* not JSON: keep the text */ }
+    try { detail = (JSON.parse(text) as { error?: { message?: string } }).error?.message ?? detail; } catch {}
     throw new ProviderError(`the model endpoint answered ${res.status}${detail ? `: ${detail}` : ""}`, res.status, retryAfterMs(res));
   }
 
   async stream(req: ModelRequest, signal: AbortSignal, on: StreamHandlers): Promise<ModelReply> {
     const body: Record<string, unknown> = { model: this.cfg.model, max_tokens: this.cfg.maxTokens ?? 8192, stream: true, system: req.system, messages: toWire(req.messages) };
     if (req.tools.length) body.tools = req.tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.parameters }));
-    // Effort has these five levels here; "minimal" is the lowest this API has. With no effort chosen (Auto) nothing is sent and the model's own default applies.
     if (req.effort) body.output_config = { effort: req.effort === "minimal" ? "low" : req.effort };
 
-    const res = await fetchModel(this.url(), { method: "POST", headers: await this.headers(), body: this.shaped(body), signal });
+    on.calling?.({ model: this.cfg.model, host: hostOf(this.url()) });
+    const res = await fetchModel(this.url(), { method: "POST", headers: await this.headers(), body: this.shaped(body), signal }, this.cfg.wait);
     if (!res.ok || !res.body) return this.fail(res);
 
     const reply: ModelReply = { content: "", calls: [], finish: "" };
@@ -126,7 +114,7 @@ export class MessagesApiProvider implements Provider {
     const res = await fetchModel(this.url(), {
       method: "POST", headers: await this.headers(), signal,
       body: this.shaped({ model: this.cfg.model, max_tokens: 4096, system, messages: [{ role: "user", content: user }] }),
-    });
+    }, this.cfg.wait);
     if (!res.ok) return this.fail(res);
     const json: any = await res.json();
     const text = (json?.content ?? []).filter((b: Block) => b.type === "text").map((b: Block) => String(b.text ?? "")).join("");

@@ -1,5 +1,6 @@
-import { Opener, Sealer, answerLink, signRelayHello } from "@navvied/protocol";
+import { Opener, Sealer, answerLink, isHandshake, signRelayHello } from "@navvied/protocol";
 import type { Admitted } from "./admissions.ts";
+import { Batch } from "./relay-batch.ts";
 import { whyOf } from "./why.ts";
 import type { Attached } from "./commands/hub.ts";
 import type { RelayHost } from "./relay-host.ts";
@@ -25,11 +26,13 @@ export interface Peer {
   channel: Channel | undefined;
   attached: Attached | undefined;
   queue: Promise<void>;
+  outbox: Batch;
 }
 
 export interface Hello {
   navvied?: unknown;
   since?: unknown;
+  instance?: unknown;
   open?: unknown;
   key?: unknown;
   proof?: unknown;
@@ -55,7 +58,7 @@ export class Link {
   #socket: SocketLike | undefined;
   #peers = new Map<number, Peer>();
   #stopped = false;
-  #timer: ReturnType<typeof setTimeout> | undefined;
+  #timer: unknown;
   #ping: ReturnType<typeof setInterval> | undefined;
   #delay: number;
   #lastSeen = 0;
@@ -76,14 +79,14 @@ export class Link {
     this.#lastSeen = this.host.now();
     socket.onopen = () => {
       this.#ping = setInterval(() => {
-        if (this.host.now() - this.#lastSeen > this.host.pingMs * DEAD_AFTER_PINGS) { socket.close(); return; }
+        if (this.host.now() - this.#lastSeen > this.host.pingMs * DEAD_AFTER_PINGS) { this.#lost(socket); return; }
         this.dropRefused();
         this.#send({ t: "ping" });
       }, this.host.pingMs);
       (this.#ping as { unref?: () => void }).unref?.();
     };
     socket.onmessage = (e) => { if (socket !== this.#socket) return; this.#lastSeen = this.host.now(); this.#message(String(e.data)); };
-    socket.onclose = (e) => this.#closed(socket, (e as { code?: number } | undefined)?.code);
+    socket.onclose = (e) => this.#lost(socket, (e as { code?: number } | undefined)?.code);
     socket.onerror = (e) => this.host.log(`navvied relay: the connection to the relay reported an error${causeOf(e)}`);
   }
 
@@ -110,7 +113,7 @@ export class Link {
 
   stop(): void {
     this.#stopped = true;
-    clearTimeout(this.#timer);
+    this.host.reconnectTimer.clear(this.#timer);
     this.#leave();
     void this.#saying.then(() => { try { this.#socket?.close(); } catch (error) { this.#failed("the connection could not be closed", error); } });
   }
@@ -152,8 +155,7 @@ export class Link {
 
   #connectAgainWithAll(why: string): void {
     this.host.log(`navvied relay: ${why}; connecting again to send the whole list`);
-    this.#answered(false);
-    this.#socket?.close();
+    if (this.#socket) this.#lost(this.#socket);
   }
 
   #failed(what: string, error: unknown): void {
@@ -167,6 +169,7 @@ export class Link {
 
   #drop(id: number, peer: Peer): void {
     this.#peers.delete(id);
+    peer.outbox.drop();
     peer.attached?.detach();
   }
 
@@ -180,17 +183,18 @@ export class Link {
     this.host.linkDown(this);
   }
 
-  #closed(socket: SocketLike, code?: number): void {
+  #lost(socket: SocketLike, code?: number): void {
     if (socket !== this.#socket || this.#stopped) return;
+    this.#socket = undefined;
     this.#leave();
+    try { socket.close(); } catch (error) { this.#failed("the connection could not be closed", error); }
     if (code === REPLACED) { this.#stopped = true; this.host.replaced(); return; }
     this.#retry();
   }
 
   #retry(): void {
-    clearTimeout(this.#timer);
-    this.#timer = setTimeout(() => this.connect(), this.#delay);
-    (this.#timer as { unref?: () => void }).unref?.();
+    this.host.reconnectTimer.clear(this.#timer);
+    this.#timer = this.host.reconnectTimer.set(() => this.connect(), this.#delay);
     this.#delay = Math.min(this.#delay * 2, this.host.backoff[1]);
   }
 
@@ -216,9 +220,9 @@ export class Link {
     if (msg.t === "challenge" && typeof msg.n === "string") { this.#greet(msg.n); return; }
     if (msg.t === "allowed") { this.#answered(true); return; }
     if (msg.t === "error" && typeof msg.code === "string") { this.#refused(msg.code); return; }
+    if (msg.t === "pong") { if (this.ready) this.#delay = this.host.backoff[0]; return; }
     if (msg.t === "ready") {
       this.ready = true;
-      this.#delay = this.host.backoff[0];
       void this.host.hub.refreshModels();
       this.a2aConnect();
       this.host.linkUp(this);
@@ -228,13 +232,23 @@ export class Link {
     if (msg.t === "peer" && typeof msg.id === "number") {
       const known = this.#peers.get(msg.id);
       if (known) this.#drop(msg.id, known);
-      if (msg.up === true) this.#peers.set(msg.id, { channel: undefined, attached: undefined, queue: Promise.resolve() });
+      if (msg.up === true) this.#peerUp(msg.id);
       return;
     }
     if (msg.t === "d" && typeof msg.from === "number" && typeof msg.d === "string") {
       const id = msg.from, sealed = msg.d, peer = this.#peers.get(id);
       if (peer) peer.queue = peer.queue.then(() => this.#receive(id, peer, sealed)).catch((error: unknown) => this.#failed("a device's connection failed", error));
     }
+  }
+
+  #peerUp(id: number): void {
+    const peer: Peer = { channel: undefined, attached: undefined, queue: Promise.resolve(), outbox: new Batch((text) => this.#queued(id, peer, text)) };
+    this.#peers.set(id, peer);
+  }
+
+  #queued(id: number, peer: Peer, text: string): Promise<void> {
+    peer.queue = peer.queue.then(() => this.deliver(id, peer, text)).catch((error: unknown) => this.#failed("an event could not be sent to a device", error));
+    return peer.queue;
   }
 
   async #handshake(id: number, peer: Peer, frame: string): Promise<void> {
@@ -246,7 +260,7 @@ export class Link {
   }
 
   async #receive(id: number, peer: Peer, frame: string): Promise<void> {
-    if (!peer.channel) return this.#handshake(id, peer, frame);
+    if (!peer.channel) return isHandshake(frame) ? this.#handshake(id, peer, frame) : undefined;
     const text = await peer.channel.opener.open(frame);
     const admitted = this.mayServe(id, peer);
     if (!admitted) return;
@@ -259,7 +273,7 @@ export class Link {
     const still = this.mayServe(id, peer);
     if (!still) return;
     const since = typeof hello.since === "number" && hello.since > 0 ? hello.since : 0;
-    peer.attached = this.host.hub.attach({ leaves: true, grant: still.grant, send: (line) => (peer.queue = peer.queue.then(() => this.deliver(id, peer, line)).catch((error: unknown) => this.#failed("an event could not be sent to a device", error))) }, since, undefined, typeof hello.open === "string" ? hello.open : undefined);
+    peer.attached = this.host.hub.attach({ leaves: true, grant: still.grant, send: (line) => peer.outbox.add(line) }, since, typeof hello.instance === "string" ? hello.instance : undefined, typeof hello.open === "string" ? hello.open : undefined);
     this.#whenRevoked(id, peer, still);
   }
 

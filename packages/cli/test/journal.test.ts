@@ -22,6 +22,62 @@ describe("what the journal keeps of what the person said", () => {
   });
 });
 
+describe("the whole conversation, paged back to its first message", () => {
+  const fill = (j: Journal, n: number, size: number): void => {
+    j.record({ ev: "session", id: "long" } as never);
+    for (let i = 0; i < n; i++) { j.record({ ev: "user", qid: `q${i}`, text: `${i} ${"x".repeat(size)}` }); j.record({ ev: "done", stop: "end_turn" }); }
+  };
+
+  test("every item is kept, each text whole", () => {
+    const dir = tempDir();
+    dirs.push(dir);
+    const j = new Journal(dir);
+    fill(j, 500, 5000);
+    const items = new Journal(dir).items("long")!;
+    expect(items).toHaveLength(500);
+    expect(items[0]!.text).toBe(`0 ${"x".repeat(5000)}`);
+    expect(items.every((i) => i.text.length > 5000)).toBe(true);
+  });
+
+  test("a page is the newest items before a place, with where it starts, until the first one", () => {
+    const dir = tempDir();
+    dirs.push(dir);
+    const j = new Journal(dir);
+    fill(j, 500, 10);
+    const last = j.page("long");
+    expect(last.from).toBe(300);
+    expect(last.items).toHaveLength(200);
+    expect(last.items.at(-1)!.qid).toBe("q499");
+    const seen = [...last.items];
+    for (let before = last.from; before > 0;) { const p = j.page("long", before, 200); seen.unshift(...p.items); before = p.from; }
+    expect(seen.map((i) => i.qid)).toEqual(Array.from({ length: 500 }, (_, i) => `q${i}`));
+    expect(j.page("long", 0)).toEqual({ from: 0, items: [] });
+    expect(j.page("unknown")).toEqual({ from: 0, items: [] });
+  });
+
+  test("a page stops at its size in characters, but always holds one item", () => {
+    const dir = tempDir();
+    dirs.push(dir);
+    const j = new Journal(dir);
+    fill(j, 3, 3_000_000);
+    expect(j.page("long").items).toHaveLength(1);
+    expect(j.page("long").from).toBe(2);
+  });
+
+  test("a compaction is a summary item where it happened, and a conversation the engine reads back keeps everything kept before", () => {
+    const dir = tempDir();
+    dirs.push(dir);
+    const j = new Journal(dir);
+    fill(j, 3, 1);
+    j.record({ ev: "summarized" });
+    j.record({ ev: "user", qid: "after", text: "after" });
+    j.record({ ev: "done", stop: "end_turn" });
+    j.record({ ev: "loaded", id: "long", items: [{ k: "summary", text: "" }, { k: "user", text: "after" }] });
+    expect(j.items("long")!.map((i) => i.k)).toEqual(["user", "user", "user", "summary", "user"]);
+    expect(j.page("long").items).toHaveLength(5);
+  });
+});
+
 describe("ids put on a conversation that came without them", () => {
   test("by order and words: the same words said twice get their own ids, and a message the journal lacks stays as it is", () => {
     const kept = [{ k: "user" as const, text: "same", qid: "a" }, { k: "assistant" as const, text: "ok" }, { k: "user" as const, text: "same", qid: "b" }];

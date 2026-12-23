@@ -1,25 +1,18 @@
-import { ProviderError } from "./chat-completions.ts";
+import { ProviderError } from "./provider-error.ts";
 import type { ModelReply, ModelRequest, Provider, RetryInfo, StreamHandlers } from "../types.ts";
 
-/** How many times a call is made in all (the first and the tries after it), and the most all the waiting may add up to. */
 export const MAX_ATTEMPTS = 8;
 export const MOST_WAIT_MS = 120_000;
 const FIRST_WAIT_MS = 1_000;
 const LONGEST_WAIT_MS = 30_000;
 
-// A refused connection or an unknown name is not here: nobody is listening, and trying again for two minutes would only hide that.
 const NETWORK = /fetch failed|ECONNRESET|ETIMEDOUT|EAI_AGAIN|network|socket/i;
 
-/**
- * Whether the same call is worth making again: the service was busy, asked to slow down, broke or took too long, or the connection
- * dropped. Never for an answer that says the request is wrong or the key is not accepted: trying again says the same.
- */
 export function retryable(e: unknown): boolean {
   if (e instanceof ProviderError) return !e.spent && (e.status === 408 || e.status === 429 || (e.status !== undefined && e.status >= 500));
   return e instanceof TypeError || (e instanceof Error && NETWORK.test(e.message));
 }
 
-/** Why, in a few plain words, for the line that says the call is being tried again. */
 export function reasonOf(e: unknown): string {
   const status = e instanceof ProviderError ? e.status : undefined;
   if (status === 429) return "the model asked to slow down";
@@ -30,11 +23,8 @@ export function reasonOf(e: unknown): string {
 }
 
 export interface RetryOptions {
-  /** How many calls are made in all, the first one included (default `MAX_ATTEMPTS`; 1 means never again). */
   attempts?: number;
-  /** Waits for `ms`, or until `signal` aborts. */
   sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
-  /** A number from 0 up to 1, for the spread of the waits. */
   random?: () => number;
 }
 
@@ -45,12 +35,6 @@ const wait = (ms: number, signal: AbortSignal): Promise<void> => new Promise((do
   signal.addEventListener("abort", stop, { once: true });
 });
 
-/**
- * The one place a call to a model is made again. Any provider can be put inside it. The service's own `Retry-After` is obeyed; without
- * one the wait doubles each time, spread so that many windows do not come back together. A call that already began to answer is never
- * made again silently: what was said is on a screen. Stopping ends the wait at once. Each wait is announced first, through
- * `on.retry`, so a screen can say so.
- */
 export class RetryProvider implements Provider {
   readonly retries = true as const;
   readonly #sleep: NonNullable<RetryOptions["sleep"]>;

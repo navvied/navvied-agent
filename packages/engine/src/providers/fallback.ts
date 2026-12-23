@@ -1,21 +1,14 @@
-import { ProviderError } from "./chat-completions.ts";
+import { ProviderError } from "./provider-error.ts";
 import type { ModelReply, ModelRequest, Provider, RetryInfo, StreamHandlers } from "../types.ts";
 import { RetryProvider, type RetryOptions } from "./retry.ts";
 
-/** Whether another model may be tried: the model could not be reached or was overloaded or broken, not "your key is wrong" or "that request is not valid". */
 export function worthAnother(e: unknown): boolean {
   if (e instanceof ProviderError) return e.status === undefined || e.status === 408 || e.status === 429 || e.status >= 500;
-  return e instanceof TypeError || (e instanceof Error && /fetch failed|ECONNREFUSED|ECONNRESET|ENOTFOUND|ETIMEDOUT|network|socket|did not start answering/i.test(e.message));
+  return e instanceof TypeError || (e instanceof Error && /fetch failed|ECONNREFUSED|ECONNRESET|ENOTFOUND|ETIMEDOUT|network|socket/i.test(e.message));
 }
 
 export interface Link { name: string; provider: Provider }
 
-/**
- * Models in order of preference: the first that can be reached answers. When one fails before it has said anything, the next one is
- * asked instead and the person is told once. A model that fails after it started answering is not replaced halfway: that would
- * mix two answers. The one that failed is tried first again on the next turn. Each model is tried again by itself first when that is
- * worth doing (busy, slow down, dropped), so the next one is asked only after those tries are used up.
- */
 export class FallbackProvider implements Provider {
   readonly retries = true as const;
   private readonly chain: readonly Link[];

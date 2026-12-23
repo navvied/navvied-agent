@@ -27,6 +27,7 @@ export interface Message {
   toolCalls?: ToolCall[];
   toolCallId?: string;
   origins?: string[];
+  summary?: true;
 }
 
 export type JsonSchema = Record<string, unknown>;
@@ -95,7 +96,19 @@ export interface StreamHandlers {
   toolStarted(id: string, name: string): void;
   /** Said before each wait that comes before another try. */
   retry?(info: RetryInfo): void;
+  calling?(target: ModelTarget): void;
 }
+
+export interface ModelTarget { model: string; host: string }
+
+export type EngineLogEntry = { conversation: string } & (
+  | { at: "prompt"; qid?: string }
+  | ({ at: "model_call" } & ModelTarget)
+  | { at: "first_token"; ms: number }
+  | { at: "retry"; reason: string; attempt: number; of: number }
+  | { at: "error"; msg: string }
+  | { at: "turn_end"; stop: string; ms: number }
+);
 
 export interface Provider {
   /** The service reads a PDF given as a file part, so the original goes along with its text. */

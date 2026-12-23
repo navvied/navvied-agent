@@ -14,6 +14,7 @@ import type { DeviceDirectory } from "./device-list.ts";
 import { plainName } from "./plain-name.ts";
 import { whyOf } from "./why.ts";
 import { ALLOWED_WAIT_MS, Link, type Hello, type Peer, type SocketLike } from "./relay-link.ts";
+import { REAL_TIMER, type Timer } from "./timer.ts";
 
 export type { SocketLike } from "./relay-link.ts";
 
@@ -39,11 +40,7 @@ export interface RelayHostOptions {
   allowedMs?: number;
   warned?: (kind: Warning, said: string) => void;
   unheardTimer?: Timer;
-}
-
-export interface Timer {
-  set(fire: () => void, ms: number): unknown;
-  clear(handle: unknown): void;
+  reconnectTimer?: Timer;
 }
 
 type Warning = "crowded" | "account-unheard";
@@ -52,14 +49,6 @@ const LINK_LASTS_MS = 10 * 60_000;
 export const ACCOUNT_UNHEARD_MS = 60_000;
 const RECONNECT_BACKOFF_MS: [number, number] = [1000, 30_000];
 const PING_EVERY_MS = 25_000;
-const REAL_TIMER: Timer = {
-  set: (fire, ms) => {
-    const handle = setTimeout(fire, ms);
-    handle.unref?.();
-    return handle;
-  },
-  clear: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
-};
 const RECORD_ID_BYTES = 5;
 export class RelayHost {
   readonly url: string;
@@ -68,6 +57,7 @@ export class RelayHost {
   readonly backoff: [number, number];
   readonly pingMs: number;
   readonly allowedMs: number;
+  readonly reconnectTimer: Timer;
   readonly admissions: Admissions;
   readonly a2a: () => A2aRelay | undefined;
   #link: Link | undefined;
@@ -89,6 +79,7 @@ export class RelayHost {
     this.backoff = o.backoffMs ?? RECONNECT_BACKOFF_MS;
     this.pingMs = o.pingMs ?? PING_EVERY_MS;
     this.allowedMs = o.allowedMs ?? ALLOWED_WAIT_MS;
+    this.reconnectTimer = o.reconnectTimer ?? REAL_TIMER;
     this.admissions = new Admissions(o.store, () => this.now(), (left) => this.#warn("crowded", devicesLeftOutSaid(left)));
     this.store.followAccount(this.admissions);
     o.devices?.followAccount(() => this.admissions.accountDevices());
@@ -118,7 +109,6 @@ export class RelayHost {
     if (!this.#account) return;
     this.#account = undefined;
     this.#stopFollowing();
-    this.#forgetTheLimit();
     this.admissions.endAccount();
     this.o.devices?.accountChanged();
     this.a2aChanged();
@@ -152,7 +142,6 @@ export class RelayHost {
   stop(): void {
     this.#stopped = true;
     this.#stopFollowing();
-    this.#forgetTheLimit();
     this.#link?.stop();
     this.#link = undefined;
     for (const id of [...this.#watched.keys()]) this.#release(id);
@@ -169,6 +158,7 @@ export class RelayHost {
     this.#stopFollowing();
     const stop = new AbortController();
     this.#following = { link, stop };
+    this.#startTheLimit();
     void this.#follow(account, stop.signal).catch((error: unknown) => this.log(`navvied relay: following the account stopped: ${whyOf(error)}`));
   }
 
@@ -300,9 +290,10 @@ export class RelayHost {
   #stopFollowing(): void {
     this.#following?.stop.abort();
     this.#following = undefined;
+    this.#forgetTheLimit();
   }
 
-  #heardTheAccount(): void {
+  #startTheLimit(): void {
     this.#forgetTheLimit();
     this.#unheard = (this.o.unheardTimer ?? REAL_TIMER).set(() => this.#giveUpTheList(), ACCOUNT_UNHEARD_MS);
   }
@@ -334,7 +325,7 @@ export class RelayHost {
     const send = this.o.send ?? fetch;
     let delay = this.backoff[0];
     while (!stop.aborted) {
-      const end = await followComputer(send, account, stop, (event) => { if (event.t !== "signed-out") { delay = this.backoff[0]; this.#heard(event); } }, () => this.#heardTheAccount());
+      const end = await followComputer(send, account, stop, (event) => { if (event.t !== "signed-out") { delay = this.backoff[0]; this.#heard(event); } }, () => { if (!stop.aborted) this.#startTheLimit(); });
       if (stop.aborted) return;
       if (end === "signed-out" || (end === "not-connected" && await this.#connectAgain(account))) return this.#signOut(account);
       await new Promise<void>((done) => { const timer = setTimeout(done, delay); timer.unref?.(); stop.addEventListener("abort", () => { clearTimeout(timer); done(); }, { once: true }); });

@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { STATE_WORDS, bunSpawn, removeState } from "@navvied/engine";
-import { ACCOUNT_UNREACHED_SAID, EventEncoder, KEPT_HERE_SAID, NEW_DEVICE_TITLE, SHOWN_ONLY_HERE, createsLastingAccess, newDeviceSaid, parseCommand, requestIdOf, withRequestId, type Command, type ComputerNoticeKind, type EngineEvent, type HistoryItem, type PermMode, type ComputerPermissionId, type ComputerState, type ScheduleInfo, type SearchHit, type SessionInfo, type SessionKind, type DeviceChoice } from "@navvied/protocol";
+import { A_DEVICE_MAY_KEEP, ACCOUNT_UNREACHED_SAID, EventEncoder, FROM_NOW, KEPT_HERE_SAID, NEW_DEVICE_TITLE, SHOWN_ONLY_HERE, createsLastingAccess, newDeviceSaid, parseCommand, requestIdOf, withRequestId, type Command, type ComputerNoticeKind, type EngineEvent, type HistoryItem, type PermMode, type PromptCommand, type ComputerPermissionId, type ComputerState, type ScheduleInfo, type SearchHit, type SessionInfo, type SessionKind, type DeviceChoice } from "@navvied/protocol";
 import { hideInItems, hideSecrets, historyOf, MediaShelf, secretsIn, type ComputerHelper } from "@navvied/engine";
 import { pageCommand } from "../page-commands.ts";
 import type { Options } from "../args.ts";
@@ -33,7 +33,7 @@ import { askModels, detectApi, newEndpointId, reportEndpoints, type EndpointReco
 import { API_STYLES, MODEL_HUB, PROVIDERS, authHeaders } from "../presets.ts";
 import { ONLY_ON_A_COMPUTER, baseOf, entryName, headersOf, listModels, mergeSaved, modelEntryOf, reportOf, type ListedRoute } from "../providers.ts";
 import { refreshHosted } from "../hosted-refresh.ts";
-import { placesPath, stateDir, copiesDir, copiesPath, waitingPath, rememberBashPattern, accountPath, devicesPath, mcpAuthPath, hostedModelsPath, chatFilesDir, chatSessionsDir, configPath, computerKeyPath, foldersPath, localDir, loadConfig, runsInCloud, saveEndpoint, removeModel, saveModel, saveProvider, pluginStatePath, skillLedgerPath, skillTrustPath, terminalStatePath, sandboxStatePath, toolUsagePath, draftsPath, checkpointsDir, scheduledDir, schedulesPath, sessionsDir } from "../config.ts";
+import { placesPath, stateDir, copiesDir, copiesPath, rememberBashPattern, accountPath, devicesPath, mcpAuthPath, hostedModelsPath, chatFilesDir, chatSessionsDir, configPath, computerKeyPath, foldersPath, localDir, loadConfig, runsInCloud, saveEndpoint, removeModel, saveModel, saveProvider, pluginStatePath, skillLedgerPath, skillTrustPath, terminalStatePath, sandboxStatePath, toolUsagePath, draftsPath, checkpointsDir, scheduledDir, schedulesPath, sessionsDir } from "../config.ts";
 import { SearchIndex } from "../search-index.ts";
 import { DEFAULT_SERVER, readAccount, type Account } from "../account.ts";
 import { DEFAULT_SITE } from "./web.ts";
@@ -43,9 +43,7 @@ import { talkToComputer } from "../relay-client.ts";
 import { relayUrlFor } from "../computer.ts";
 import { computerWire } from "../computer-use/wire.ts";
 import { SessionMetaFile } from "../session-meta.ts";
-import { roomHere } from "../session-room.ts";
 import { CopyBook, projectOf as gitProjectOf, type Copy } from "../copies.ts";
-import { WaitingLine, type Asked } from "../waiting-line.ts";
 import { AwayWindows, type ForwardModel, type Gate } from "../away.ts";
 import { PlaceBook, configuredHosts } from "../places.ts";
 import { askpassFile } from "../ssh-link.ts";
@@ -69,7 +67,8 @@ const HISTORY = 5000;
 const ARRIVAL_LASTS_MS = 120_000;
 const MOST_TYPED_SECRETS = 200;
 const MOST_TURN_EVENTS = 3000;
-const MOST_LISTED = 50;
+const SESSIONS_PAGE = 50;
+const EVERY_SESSION = { limit: Number.POSITIVE_INFINITY };
 const MOST_HISTORY_ITEMS = 400;
 const WATCH_MS = 1000;
 const NAMES_PLACES = /"path":/;
@@ -100,13 +99,12 @@ export interface HubOptions {
   probe?: () => Probe;
   watch?: boolean;
   linkPort?: LinkPort;
-  room?: number;
-  atOnce?: (model: string) => number;
+  kept?: number;
 }
 
 export interface Hub {
   readonly programTools: ToolDesk;
-  attach(client: Client, since: number, knownInstance?: string, open?: string): Attached;
+  attach(client: Client, since: number | typeof FROM_NOW, knownInstance?: string, open?: string): Attached;
   serveDevices(directory: DeviceDirectory): void;
   notify(kind: ComputerNoticeKind, said: string): void;
   askAboutDevice(question: { origin: string; code: string }, over: AbortSignal): Promise<DeviceChoice>;
@@ -156,15 +154,19 @@ interface Lane extends Kept {
   engineCaps?: Extract<EngineEvent, { ev: "caps" }>;
   switchTo?: string;
   carry?: HistoryItem[];
+  lost: number;
 }
 
 interface Said { line: string; hereOnly: boolean }
-interface Entry extends Said { seq: number; kind: SessionKind; starts: boolean; caps: boolean }
+interface Entry extends Said { seq: number; kind: SessionKind; starts: boolean; caps: boolean; key: string; stream: boolean; ev: EngineEvent["ev"] }
 
 const NO_SERVERS_IN_THE_CLOUD = "A server is reached from your own computer, not from Navvied Cloud.";
 const STARTS_WORK: ReadonlySet<Command["cmd"]> = new Set<Command["cmd"]>(["prompt", "approve", "answer", "compact"]);
 const OF_ONE_CONVERSATION: ReadonlySet<EngineEvent["ev"]> = new Set<EngineEvent["ev"]>(["error", "notice", "done", "loaded", "forked", "caps"]);
-const keep = <T>(list: T[], item: T, most: number): void => { list.push(item); if (list.length > most) list.splice(0, list.length - most); };
+const keep = <T>(list: T[], item: T, most: number): T | undefined => { list.push(item); return list.length > most ? list.splice(0, list.length - most).at(-1) : undefined; };
+const SNAPSHOT_COVERS: ReadonlySet<EngineEvent["ev"]> = new Set<EngineEvent["ev"]>(["user", "settled", "text", "thought", "tool", "taken", "done", "approval", "question", "queued", "dropped", "retry", "hook", "phase", "error", "notice", "loaded", "session", "summarized", "history", "copy", "found", "forked", "moved", "received", "imported"]);
+const bySeq = (a: { seq: number }, b: { seq: number }): number => a.seq - b.seq;
+const latestOf = (entries: Iterable<Entry>): Entry[] => { const latest = new Map<string, Entry>(); for (const e of entries) if (!e.stream) latest.set(e.key, e); return [...latest.values()].sort(bySeq); };
 
 const versionOf = (path: string): string => {
   try {
@@ -184,6 +186,8 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
   const instance = randomUUID();
   const shelf = new MediaShelf();
   const shared: Entry[] = [];
+  const kept = hubOptions.kept ?? HISTORY;
+  let sharedLost = 0;
   const clients = new Set<Client>();
   const answering = new Set<Client>();
   const typed = new Set<string>();
@@ -213,7 +217,7 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
       if (!c.leaves) return placed ? JSON.stringify(e) : line;
       const known = [...typed];
       if ((e.ev === "user" || e.ev === "text" || e.ev === "thought") && typeof e.text === "string") e.text = hideSecrets(e.text, known);
-      else if (e.ev === "loaded" && Array.isArray(e.items)) e.items = e.items.map((i) => (typeof i.text === "string" ? { ...i, text: hideSecrets(i.text, known) } : i));
+      else if ((e.ev === "loaded" || e.ev === "history") && Array.isArray(e.items)) e.items = e.items.map((i) => (typeof i.text === "string" ? { ...i, text: hideSecrets(i.text, known) } : i));
       else if (!placed) return line;
       return JSON.stringify(e);
     } catch { return line; }
@@ -267,7 +271,6 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
   const lanes = new Set<Lane>();
   const front = new Map<SessionKind, Lane>();
   const looking = new Map<Client, Map<SessionKind, Lane>>();
-  const room = hubOptions.room ?? roomHere();
   const keptByKind = new Map<SessionKind, Kept>();
   const keptOf = (kind: SessionKind): Kept => {
     const had = keptByKind.get(kind);
@@ -285,7 +288,7 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
     try { return basename(copy?.folder ?? lane.created?.cwd ?? resolve(lane.options.cwd ?? process.cwd())) || undefined; } catch { return undefined; }
   };
   const startLane = (kind: SessionKind, own: Options): Lane => {
-    const lane: Lane = { ...keptOf(kind), options: own, error: "", running: false, starting: false, asking: false, turn: [], said: [], writing: new Map(), journal: undefined as never };
+    const lane: Lane = { ...keptOf(kind), options: own, error: "", running: false, starting: false, asking: false, turn: [], said: [], writing: new Map(), journal: undefined as never, lost: 0 };
     lane.journal = lane.conversations.journal(() => projectOf(lane));
     lanes.add(lane);
     return lane;
@@ -307,17 +310,9 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
   const windowsOn = (lane: Lane): Client[] => [...clients].filter((c) => laneOf(c, lane.kind) === lane);
   const idOf = (lane: Lane): string | undefined => lane.created?.engine.sessionId ?? lane.id;
   const lanesWith = (kind: SessionKind, id: string): Lane[] => [...lanes].filter((l) => l.kind === kind && idOf(l) === id);
-  const line = new WaitingLine(waitingPath(io.env));
-  const isWaiting = (lane: Lane): boolean => { const id = idOf(lane); return id !== undefined && line.of(id).length > 0; };
-  const atOnce = hubOptions.atOnce ?? ((model: string): number => { const file = loadConfig(configPath(io.env, options.config), io.env); return file.ok && file.value?.models[model]?.local ? 1 : Infinity; });
   const copies = new CopyBook(copiesPath(io.env), copiesDir(io.env));
   const projectPlace = (lane: Lane): string => { const cwd = lane.created?.cwd ?? resolve(lane.options.cwd ?? process.cwd()); return gitProjectOf(cwd) ?? cwd; };
   const sharesItsFolder = (lane: Lane, busy: readonly Lane[]): boolean => lane.kind === "agent" && busy.some((l) => l !== lane && l.kind === "agent" && projectPlace(l) === projectPlace(lane));
-  const mayStart = (lane: Lane): boolean => {
-    const busy = [...lanes].filter((l) => l.running || l.starting), model = lane.created!.entry;
-    const folderFree = !sharesItsFolder(lane, busy) || gitProjectOf(lane.created!.cwd) !== undefined;
-    return folderFree && busy.length < room && busy.filter((l) => l.created?.entry === model).length < atOnce(model);
-  };
   const workIn = (lane: Lane, folder: string): void => {
     lane.options.session = idOf(lane);
     lane.options.cwd = folder;
@@ -341,50 +336,18 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
     if (merged.state === "merged") workIn(lane, copy.folder);
     sayIn(lane, { ev: "copy", ...merged, folder: merged.state === "merged" ? copy.folder : copy.path, branch: copy.branch });
   };
-  const start = (lane: Lane, work: readonly Asked[]): void => {
+  const start = (lane: Lane, work: { prompt: PromptCommand & { qid: string }; origin?: string }): void => {
     lane.starting = true;
     void asked.exit(async () => {
-      if (!(await intoACopy(lane).catch((error: unknown) => { logFailure(error); return false; }))) { lane.starting = false; for (const one of work) waitInLine(lane, one); return; }
-      for (const { prompt, origin } of work) lane.created!.engine.handle(prompt, origin);
+      await intoACopy(lane).catch((error: unknown) => { logFailure(error); return false; });
+      lane.created!.engine.handle(work.prompt, work.origin);
     });
   };
-  const waitInLine = (lane: Lane, { prompt, origin }: Asked): void => {
-    const place = line.add({ kind: lane.kind, conversation: idOf(lane)!, folder: lane.created!.cwd, ...(lane.options.model ? { model: lane.options.model } : {}), prompt, ...(origin ? { origin } : {}) });
-    sayIn(lane, { ev: "queued", qid: prompt.qid, text: prompt.text, place, ...(prompt.images?.length ? { images: prompt.images.length } : {}) });
-    tellSessions(lane);
-    tellBackground();
-  };
   let closing = false;
-  const startWaiting = (): void => {
-    if (closing) return;
-    for (const id of new Set(line.list().map((w) => w.conversation))) {
-      const lane = [...lanes].find((l) => idOf(l) === id);
-      if (lane?.created && !lane.running && !lane.starting && mayStart(lane)) {
-        const work = line.take(id).filter((w) => !w.origin || originBook.allows([w.origin]));
-        if (work.length) start(lane, work); else letGo(lane);
-      }
-    }
-  };
-  const leaveTheLine = (lane: Lane): boolean => {
-    const id = idOf(lane), left = id === undefined ? [] : line.take(id);
-    if (!left.length) return false;
-    sayIn(lane, { ev: "dropped", qids: left.map((w) => w.prompt.qid) });
-    sayIn(lane, { ev: "done", stop: "cancelled" });
-    return true;
-  };
-  const goOnWithTheLine = (): void => {
-    for (const { conversation, kind, folder, model } of line.list()) {
-      if (lanesWith(kind, conversation).length) continue;
-      const lane = startLane(kind, { ...optionsFor(kind), session: conversation, ...(kind === "agent" ? { cwd: folder } : {}), ...(model ? { model } : {}) });
-      lane.id = conversation;
-      connect(lane);
-    }
-    startWaiting();
-  };
   const isAnswering = (kind: SessionKind, id: string): boolean => lanesWith(kind, id).some((l) => l.running);
   const letGo = (lane: Lane): void => {
     if (lane.endsWith && !clients.has(lane.endsWith) && front.get(lane.kind) === lane) front.delete(lane.kind);
-    if (lane.running || lane.starting || isWaiting(lane) || front.get(lane.kind) === lane || windowsOn(lane).length || !lanes.delete(lane)) return;
+    if (lane.running || lane.starting || front.get(lane.kind) === lane || windowsOn(lane).length || !lanes.delete(lane)) return;
     const engine = lane.created?.engine;
     stopOnceIdle();
     if (engine) setTimeout(() => { void engine.idle().then(() => engine.close()); }, 0);
@@ -419,7 +382,7 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
     return lane;
   };
   const laneToOpenIn = (lane: Lane, windows: readonly Client[]): Lane => {
-    if (!lane.running && !lane.starting && !isWaiting(lane) && windowsOn(lane).every((c) => windows.includes(c))) return lane;
+    if (!lane.running && !lane.starting && windowsOn(lane).every((c) => windows.includes(c))) return lane;
     const { session: _session, ...own } = lane.options;
     const copy = idOf(lane) === undefined ? undefined : copies.of(idOf(lane)!);
     const opened = startLane(lane.kind, copy ? { ...own, cwd: copy.folder } : own);
@@ -427,14 +390,17 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
     turnTo(windows, opened);
     return opened;
   };
-  const showTo = (windows: readonly Client[], lane: Lane): void => {
-    const id = idOf(lane)!;
-    const before = lane.said.findLast((e) => e.caps);
-    const waiting = line.of(id).map(({ prompt }): EngineEvent => ({ ev: "queued", qid: prompt.qid, text: prompt.text }));
+  const snapshotOf = (lane: Lane): Entry[] => {
+    const id = idOf(lane);
+    const begun = lane.said.findLast((e) => e.starts);
+    const state = latestOf(lane.said.filter((e) => e.seq >= (begun?.seq ?? 0) || e.caps));
+    if (id === undefined) return state;
+    const page = lane.journal.page(id);
     const copy = copies.of(id);
-    const lines = [{ ev: "loaded" as const, id, items: lane.journal.items(id) ?? [] }, ...(copy ? [{ ev: "copy" as const, state: "made" as const, folder: copy.path, branch: copy.branch }] : []), ...lane.turn, ...waiting].map((e) => entryOf(lane, e));
-    for (const c of windows) for (const e of before ? [before, ...lines] : lines) tell(c, e);
+    const opened = page.items.length ? entryOf(lane, { ev: "loaded", id, ...page }) : begun?.ev === "session" ? begun : entryOf(lane, { ev: "session", id });
+    return [opened, ...state, ...[...(copy ? [{ ev: "copy" as const, state: "made" as const, folder: copy.path, branch: copy.branch }] : []), ...(lane.running ? lane.turn : [])].map((e) => entryOf(lane, e))];
   };
+  const showTo = (windows: readonly Client[], lane: Lane): void => { const lines = snapshotOf(lane); for (const c of windows) for (const e of lines) tell(c, e); };
   const searchIndexOf = (lane: Lane): SearchIndex | undefined => lane.conversations.index;
   const meaningOf = (lane: Lane) => lane.conversations.meaning;
 
@@ -465,7 +431,7 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
     if (!file.ok) return [];
     const now = resolved(lane.options.model, file.value, envOf(lane), path);
     const programNow = now.ok && !!now.value.cli;
-    const added = programNow ? [] : Object.entries(file.value?.models ?? {}).filter(([id, e]) => !e.command && !lane.engineModels?.has(id) && (!e.local || id === runningLocal())).map(([id, e]) => ({ ...modelInfoOf(id, e), handover: true as const }));
+    const added = programNow ? [] : Object.entries(file.value?.models ?? {}).filter(([id, e]) => !e.command && !lane.engineModels?.has(id) && (!e.local || id === runningLocal())).map(([id, e]) => ({ ...modelInfoOf(id, e, file.value), handover: true as const }));
     return [...added, ...otherKind(file.value, programNow, lane.kind === "chat")];
   };
   const removedModels = (lane: Lane): Set<string> => {
@@ -477,13 +443,14 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
   const pushModels = (): void => { for (const lane of lanes) if (lane.engineCaps) say(lane, lane.engineCaps); };
   const entryOf = (lane: Lane, e: EngineEvent): Entry => {
     const stamped = encoder.stamp(lane.kind === "agent" || e.ev === "computer.notice" ? e : { ...e, kind: lane.kind });
-    return { seq: stamped.seq, line: JSON.stringify(stamped), hereOnly: SHOWN_ONLY_HERE.has(e.ev), kind: lane.kind, starts: e.ev === "session" || e.ev === "loaded", caps: e.ev === "caps" };
+    return { seq: stamped.seq, line: JSON.stringify(stamped), hereOnly: SHOWN_ONLY_HERE.has(e.ev), kind: lane.kind, starts: e.ev === "session" || e.ev === "loaded", caps: e.ev === "caps", key: `${lane.kind}:${e.ev}:${String((e as { id?: unknown }).id ?? "")}`, stream: SNAPSHOT_COVERS.has(e.ev), ev: e.ev };
   };
   const say = (lane: Lane, e: EngineEvent): void => {
     if (OF_ONE_CONVERSATION.has(e.ev)) { sayIn(lane, e); return; }
     noteTyped(e);
     const entry = entryOf(lane, e);
-    keep(shared, entry, HISTORY);
+    const gone = keep(shared, entry, kept);
+    if (gone) sharedLost = gone.seq;
     broadcast(entry);
   };
   const withAbilities = (lane: Lane, e: Extract<EngineEvent, { ev: "caps" }>): EngineEvent => {
@@ -500,7 +467,7 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
     if (e.ev === "taken" && lane.kind === "agent" && lane.created) folderBook.used(lane.created.cwd);
     if (e.ev === "taken") { lane.running = true; lane.starting = false; lane.turn = []; } else if (e.ev === "done") { lane.running = false; lane.starting = false; }
     if (lane.running) keep(lane.turn, e, MOST_TURN_EVENTS);
-    if (e.ev === "approval" || e.ev === "question") lane.asking = true; else if (e.ev === "tool" || e.ev === "done") lane.asking = false;
+    if (e.ev === "approval" || e.ev === "question") lane.asking = true; else if (e.ev === "settled" || e.ev === "tool" || e.ev === "done") lane.asking = false;
     if (e.ev === "tool" && e.status === "running") toolUsage.add(e.name);
     noteFiles(lane, e);
   };
@@ -522,19 +489,20 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
     const wasRunning = lane.running;
     follow(lane, e);
     if (e.ev === "done") ended(lane);
-    const said = e.ev === "caps" ? withAbilities(lane, e) : e;
+    const said: EngineEvent = e.ev === "caps" ? withAbilities(lane, e) : e.ev === "loaded" ? { ev: "loaded", id: e.id, ...lane.journal.page(e.id) } : e;
     noteTyped(said);
     const entry = entryOf(lane, said);
-    keep(lane.said, entry, HISTORY);
+    const gone = keep(lane.said, entry, kept);
+    if (gone) lane.lost = gone.seq;
     const on = new Set(windowsOn(lane));
     const aside: Said | undefined = (wasRunning || lane.running) && on.size < clients.size ? { line: JSON.stringify({ ...JSON.parse(entry.line), bg: idOf(lane) ?? "" }), hereOnly: entry.hereOnly } : undefined;
     for (const c of clients) if (on.has(c)) tell(c, entry); else if (aside) tell(c, aside);
     if (e.ev === "taken" && lane.created) tellSessions(lane);
     tellBackground();
-    if (e.ev === "done") { letGo(lane); startWaiting(); }
+    if (e.ev === "done") letGo(lane);
   };
-  const backgroundFor = (c: Client): { id: string; kind?: "chat"; state: "approval" | "working" | "waiting" }[] => [...lanes].filter((l) => (l.running || isWaiting(l)) && idOf(l) && laneOf(c, l.kind) !== l)
-    .map((l) => ({ id: idOf(l)!, ...(l.kind === "chat" ? { kind: "chat" as const } : {}), state: !l.running ? "waiting" as const : l.asking ? "approval" as const : "working" as const }));
+  const backgroundFor = (c: Client): { id: string; kind?: "chat"; state: "approval" | "working" }[] => [...lanes].filter((l) => l.running && idOf(l) && laneOf(c, l.kind) !== l)
+    .map((l) => ({ id: idOf(l)!, ...(l.kind === "chat" ? { kind: "chat" as const } : {}), state: l.asking ? "approval" as const : "working" as const }));
   const NOTHING_IN_THE_BACKGROUND = "[]";
   const toldBackground = new Map<Client, string>();
   const tellBackgroundTo = (c: Client): void => {
@@ -550,7 +518,8 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
     open: (url) => { try { bunSpawn(["/usr/bin/open", url]); } catch (error) { process.emitWarning(STATE_WORDS.browserNotOpened(error instanceof Error ? error.message : String(error))); } },
     ...(hubOptions.computerPlatform ? { platform: hubOptions.computerPlatform } : {}),
   });
-  const { originBook } = hubOptions.devices ?? new DeviceStore(devicesPath(io.env));
+  const deviceStore = hubOptions.devices ?? new DeviceStore(devicesPath(io.env));
+  const { originBook } = deviceStore;
   const schedules = new ScheduleStore(schedulesPath(io.env), originBook);
   const inThisEngine: RunTask = (job, signal) => runTask(job, signal, {
     io, where: scheduledDir(io.env),
@@ -587,7 +556,12 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
       return undefined;
     }
   };
-  const tellSessions = (lane: Lane, archived = false): void => { orSaid(lane, () => { say(lane, { ev: "sessions", items: listSessions(lane, archived) }); }); };
+  const sessionsPage = (lane: Lane, archived: boolean, before?: number): EngineEvent => {
+    const all = listSessions(lane, archived, { ...(before !== undefined ? { before } : {}), limit: SESSIONS_PAGE + 1 }).filter((s) => before === undefined || (!s.pinned && s.updated < before));
+    const items = all.slice(0, SESSIONS_PAGE);
+    return { ev: "sessions", items, ...(before !== undefined ? { before } : {}), ...(all.length > items.length ? { more: true as const } : {}) };
+  };
+  const tellSessions = (lane: Lane, archived = false): void => { orSaid(lane, () => { say(lane, sessionsPage(lane, archived)); }); };
   const programTools = new ToolDesk();
   const engineFor = (lane: Lane, earlier?: string): ReturnType<typeof createEngine> => {
     const owner = {};
@@ -602,25 +576,22 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
   };
   const main = (): Lane => laneFor(primary);
   connect(main());
-  goOnWithTheLine();
   queueMicrotask(() => { void refreshRemote().then((changed) => { if (changed) relistAll(); announceImportable(); }); });
   const watching = main().created || hubOptions.watch === false ? undefined : setInterval(() => { if (connect(main())) clearInterval(watching); }, WATCH_MS);
   watching?.unref?.();
 
-  const listSessions = (lane: Lane, archived = false): SessionInfo[] => {
+  const listSessions = (lane: Lane, archived = false, page: { before?: number; limit?: number } = {}): SessionInfo[] => {
     const all = new Map<string, SessionInfo>();
     const mine = remote.filter((s) => (s.kind ?? "agent") === lane.kind);
     const tag = (s: SessionInfo): SessionInfo => (lane.kind === "chat" ? { ...s, kind: "chat" } : s);
-    const here = [...new FileSessionStore(lane.storeDir).list().map(tag), ...lane.journal.list().map(tag)];
+    const here = [...new FileSessionStore(lane.storeDir).list(page.limit, page.before).map(tag), ...lane.journal.list(page.limit, page.before).map(tag)];
     const local = new Set(here.map((s) => s.id));
     for (const s of [...mine.map((s): SessionInfo => (local.has(s.id) ? s : { ...s, where: "cloud" })), ...here]) { const had = all.get(s.id); const winner = !had || s.updated > had.updated ? s : had; const project = winner.project ?? (had === winner ? s.project : had?.project); all.set(s.id, { ...winner, ...(project ? { project } : {}) }); }
-    for (const { conversation, kind, folder, prompt } of line.list()) if (kind === lane.kind && !all.has(conversation)) all.set(conversation, tag({ id: conversation, title: titleOf([{ k: "user", text: prompt.text }]), updated: Date.now(), messages: 0, project: basename(folder) }));
     const meta = lane.meta.read();
     const gone = new Set(meta.removed), pinned = new Set(meta.pinned), hidden = new Set(meta.archived), unread = new Set(meta.unread), finished = new Set(meta.done);
     const shown = [...all.values()].filter((s) => !gone.has(s.id) && hidden.has(s.id) === archived).map((s): SessionInfo => ({ ...s, ...(meta.titles[s.id] ? { title: meta.titles[s.id]! } : {}), ...(pinned.has(s.id) ? { pinned: true as const } : {}), ...(unread.has(s.id) ? { unread: true as const } : {}), ...(finished.has(s.id) ? { done: true as const } : {}), ...(archived ? { archived: true as const } : {}) }));
     const working = new Set([...lanes].filter((l) => l.kind === lane.kind && l.running).map(idOf));
-    const inLine = new Set(line.list().map((w) => w.conversation));
-    return shown.map((s) => (working.has(s.id) ? { ...s, running: true as const } : inLine.has(s.id) ? { ...s, waiting: true as const } : s)).sort((a, b) => Number(b.pinned === true) - Number(a.pinned === true) || b.updated - a.updated).slice(0, MOST_LISTED);
+    return shown.map((s) => (working.has(s.id) ? { ...s, running: true as const } : s)).sort((a, b) => Number(b.pinned === true) - Number(a.pinned === true) || b.updated - a.updated);
   };
   const adoptWatched = async (lane: Lane, id: string): Promise<void> => {
     const store = new FileSessionStore(lane.storeDir);
@@ -676,7 +647,7 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
     lane.conversations.fill(db);
     const meta = lane.meta.read();
     const hidden = new Set(includeArchived ? [] : meta.archived);
-    const mine = new Map(listSessions(lane, false).concat(includeArchived ? listSessions(lane, true) : []).map((s) => [s.id, s]));
+    const mine = new Map(listSessions(lane, false, EVERY_SESSION).concat(includeArchived ? listSessions(lane, true, EVERY_SESSION) : []).map((s) => [s.id, s]));
     const hits: SearchHit[] = db.search(query, limit + hidden.size).filter((h) => !hidden.has(h.id)).map((h) => { const row = mine.get(h.id); return { ...h, ...(meta.titles[h.id] ? { title: meta.titles[h.id]! } : {}), ...(row?.project ? { project: row.project } : {}) }; });
     const words = query.toLowerCase().split(/\s+/).filter(Boolean);
     const seen = new Set(hits.map((h) => h.id));
@@ -701,7 +672,7 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
     const told = (ok: boolean, newId?: string, msg?: string): void => { say(lane, { ev: "forked", id, ...(newId ? { newId } : {}), ok, ...(msg ? { msg } : {}) }); };
     if (!/^[A-Za-z0-9_-]{1,80}$/.test(id)) { told(false, undefined, "That conversation was not found."); return; }
     const newId = randomUUID();
-    const all = [...listSessions(lane), ...listSessions(lane, true)];
+    const all = [...listSessions(lane, false, EVERY_SESSION), ...listSessions(lane, true, EVERY_SESSION)];
     const from = all.find((s) => s.id === id);
     const title = `${from?.title ?? "Conversation"} (fork)`.slice(0, 80);
     if (from?.where === "cloud") {
@@ -729,7 +700,7 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
   };
 
   const manage = (lane: Lane, cmd: Extract<Command, { cmd: "new" | "rename" | "remove" | "pin" | "archive" | "mark" }>): void => {
-    const relist = (): void => { say(lane, { ev: "sessions", items: listSessions(lane) }); };
+    const relist = (): void => { say(lane, sessionsPage(lane, false)); };
     const fresh = (over: Lane): boolean => {
       delete (over.options as { session?: string }).session;
       const again = restartLane(over);
@@ -825,7 +796,7 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
     return count;
   };
 
-  const itemsOf = (lane: Lane, id: string): { items: readonly { k: "user" | "assistant" | "tool"; text: string }[]; project?: string } | undefined => {
+  const itemsOf = (lane: Lane, id: string): { items: readonly HistoryItem[]; project?: string } | undefined => {
     const store = new FileSessionStore(lane.storeDir);
     const messages = store.load(id);
     const items = lane.journal.items(id) ?? (messages ? historyOf(messages, MOST_HISTORY_ITEMS) : undefined);
@@ -877,6 +848,7 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
     const parts: { k: "user" | "assistant" | "tool"; text: string }[][] = [[]];
     let size = 0;
     for (const item of got.items) {
+      if (item.k === "summary") continue;
       if (parts.at(-1)!.length >= 100 || (size > 200_000 && parts.at(-1)!.length)) { parts.push([]); size = 0; }
       parts.at(-1)!.push({ k: item.k, text: item.text.slice(0, 4000) });
       size += item.text.length;
@@ -895,7 +867,7 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
     told(true);
   };
 
-  const arriving = new Map<string, { parts: ({ k: "user" | "assistant" | "tool"; text: string }[] | undefined)[]; at: number; title: string; project?: string; updated: number }>();
+  const arriving = new Map<string, { parts: (HistoryItem[] | undefined)[]; at: number; title: string; project?: string; updated: number }>();
   const receive = (lane: Lane, cmd: Extract<Command, { cmd: "receive" }>): void => {
     const said = (ok: boolean, msg?: string): void => { say(lane, { ev: "received", id: cmd.id, ok, ...(msg ? { msg } : {}) }); };
     const now = Date.now();
@@ -909,7 +881,7 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
     arriving.set(key, entry);
     if (entry.parts.some((p) => !p)) return;
     arriving.delete(key);
-    const items = entry.parts.flat() as { k: "user" | "assistant" | "tool"; text: string }[];
+    const items = entry.parts.flatMap((p) => p ?? []);
     if (items.length > MOST_HISTORY_ITEMS || !items.length) { said(false, "that conversation is empty or too long"); return; }
     const store = new FileSessionStore(lane.storeDir);
     if (!store.load(cmd.id) && !lane.journal.items(cmd.id)) {
@@ -1126,7 +1098,7 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
     try { devices.remove(cmd.id); } catch (error) { answer({ failed: cmd.id }); throw error; }
     if (!itself && (!from || asked.getStore()?.by === from)) answer();
   };
-  const atWork = (): boolean => runner.busy || [...lanes].some((lane) => lane.running || lane.starting || isWaiting(lane) || lane.created?.engine.busy);
+  const atWork = (): boolean => runner.busy || [...lanes].some((lane) => lane.running || lane.starting || lane.created?.engine.busy);
   const stopWaits = new Set<{ stop(): void; timer: ReturnType<typeof setTimeout> }>();
   const stopOnceIdle = (): void => {
     if (!stopWaits.size || atWork()) return;
@@ -1136,7 +1108,6 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
   const answerStop = (cmd: Extract<Command, { cmd: "engine.stop" }>, reply: (text: string) => void, from?: Client): void => {
     const end = hubOptions.stop;
     if (!end || (from && !isAtThisComputer(from))) { reply(JSON.stringify({ ev: "error", msg: "The engine can be stopped only on its own computer." })); return; }
-    if (cmd.ifAlone && [...clients].some((c) => c !== from)) { reply(JSON.stringify({ ev: "engine.busy" })); return; }
     const stop = (): void => { reply(JSON.stringify({ ev: "engine.stopping" })); queueMicrotask(end); };
     if (!cmd.whenIdle || !atWork()) { stop(); return; }
     const busy = (): void => reply(JSON.stringify({ ev: "engine.busy" }));
@@ -1147,6 +1118,8 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
   const standing = new Map<ComputerNoticeKind, string>();
   const deviceQuestions = new Map<string, { line: string; settle(choice: DeviceChoice): void }>();
   const tellOwners = (line: string): void => { for (const c of clients) if (isAtThisComputer(c)) c.send(line); };
+  const isADevice = (c: Client): boolean => c.leaves === true && c.grant !== undefined;
+  const deviceLabel = (c: Client | undefined): string | undefined => (c && isADevice(c) ? deviceStore.list().find((d) => d.id === c.grant!.id)?.label ?? "Another device" : undefined);
   const askAboutDevice = (question: { origin: string; code: string }, over: AbortSignal): Promise<DeviceChoice> => new Promise((resolve) => {
     const id = randomUUID();
     const settle = (choice: DeviceChoice): void => {
@@ -1178,7 +1151,7 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
     pushModels();
   };
 
-  const run = (text: string, send: (text: string) => void, from?: Client): void => {
+  const run = (text: string, send: (text: string) => void, from?: Client): Promise<unknown> | undefined => {
     const req = requestIdOf(text);
     const reply = req === undefined ? send : (line: string): void => send(withRequestId(line, req));
     const told = (error: unknown): void => {
@@ -1188,18 +1161,18 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
       }
       reply(JSON.stringify({ ev: "error", msg: !from || isAtThisComputer(from) ? `${error.message} (${error.path})` : error.message }));
     };
-    const work = (): void => { try { carryOut(text, reply, from, told)?.catch(told); } catch (error) { told(error); } };
-    if (from && req !== undefined && isAtThisComputer(from)) asked.run({ by: from, req }, work); else work();
+    const work = (): Promise<unknown> | undefined => { try { return carryOut(text, reply, from, told)?.catch(told); } catch (error) { told(error); return undefined; } };
+    return from && req !== undefined && isAtThisComputer(from) ? asked.run({ by: from, req }, work) : work();
   };
 
-  const carryOut = (text: string, reply: (text: string) => void, from: Client | undefined, told: (error: unknown) => void): Promise<unknown> | undefined => {
+  const carryOut = (text: string, reply: (text: string) => void, from: Client | undefined, told: (error: unknown) => void, aimed = false): Promise<unknown> | undefined => {
     const parsed = parseCommand(text);
     if (!parsed.ok) { reply(JSON.stringify({ ev: "error", msg: `bad command: ${parsed.error}` })); return; }
     const word = parsed.value.cmd === "window" ? parsed.value.questions : parsed.value.cmd === "prompt" ? parsed.value.questions : undefined;
     if (from && word !== undefined && clients.has(from)) { if (word) answering.add(from); else answering.delete(from); }
     if (parsed.value.cmd === "window") return;
     if (from?.grant && !originBook.allows([from.grant.id])) return;
-    if (from && !isAtThisComputer(from) && createsLastingAccess(parsed.value)) { reply(JSON.stringify({ ev: "error", msg: KEPT_HERE_SAID })); return; }
+    if (from && !isAtThisComputer(from) && createsLastingAccess(parsed.value) && !(isADevice(from) && A_DEVICE_MAY_KEEP.has(parsed.value.cmd))) { reply(JSON.stringify({ ev: "error", msg: KEPT_HERE_SAID })); return; }
     if (parsed.value.cmd === "devices" || parsed.value.cmd === "devices.remove") { void answerDevices(parsed.value, reply, from).catch(told); return; }
     if (parsed.value.cmd === "engine.stop") { answerStop(parsed.value, reply, from); return; }
     if (parsed.value.cmd === "device.answer") {
@@ -1251,16 +1224,21 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
     const looked = laneOf(from, parsed.value.kind ?? primary);
     const opens = parsed.value.cmd === "load" || parsed.value.cmd === "new";
     const windows = from && clients.has(from) ? [from] : windowsOn(looked);
+    if (parsed.value.cmd === "prompt" && parsed.value.conversation && !aimed && idOf(looked) !== undefined && idOf(looked) !== parsed.value.conversation) {
+      const prompt = parsed.value;
+      return Promise.resolve(carryOut(JSON.stringify({ cmd: "load", id: prompt.conversation, kind: looked.kind }), reply, from, told, true)).then(() => carryOut(JSON.stringify(prompt), reply, from, told, true));
+    }
     if (parsed.value.cmd === "load") {
-      const there = lanesWith(looked.kind, parsed.value.id).find((l) => l.running || l !== looked);
+      const there = lanesWith(looked.kind, parsed.value.id).sort((a, b) => Number(b === looked) - Number(a === looked))[0];
       if (there) { turnTo(windows, there); showTo(windows, there); return; }
     }
+    if (parsed.value.cmd === "history") { const { id, before, limit } = parsed.value; reply(JSON.stringify(encoder.stamp({ ev: "history", id, ...looked.journal.page(id, before, limit) }))); return; }
     const command = parsed.value;
     const lane = opens ? laneToOpenIn(looked, windows) : looked;
     const now = parsed.value.cmd === "new" && !lane.created ? undefined : connect(lane);
     if (parsed.value.cmd === "sessions") {
       const archived = parsed.value.archived === true;
-      say(lane, { ev: "sessions", items: listSessions(lane, archived) });
+      say(lane, sessionsPage(lane, archived, parsed.value.before));
       return refreshRemote().then((changed) => { if (changed) tellSessions(lane, archived); announceImportable(); });
     }
     if (parsed.value.cmd === "import") { if (!signedIn()) { say(lane, { ev: "error", msg: "Sign in to bring conversations from the cloud." }); return; } return importHosted(parsed.value.ids); }
@@ -1320,11 +1298,15 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
         pushModels();
         return;
       }
-      const id = cmd.id ?? newEndpointId(cmd.name, Object.keys(known));
+      const named = cmd.name.trim() || (() => { try { return new URL(cmd.baseUrl).host; } catch { return ""; } })();
+      if (!named) { fail("Give this provider a name."); return; }
+      const id = cmd.id ?? newEndpointId(named, Object.keys(known));
       const key = cmd.key === undefined ? known[id]?.key : cmd.key === "" ? undefined : cmd.key;
       const keep = (api: EndpointRecord["api"]): void => {
-        const written = saveEndpoint(path, id, { name: cmd.name, baseUrl: cmd.baseUrl, api, ...(key ? { key } : {}), models: cmd.models });
+        const by = deviceLabel(from);
+        const written = saveEndpoint(path, id, { name: named, baseUrl: cmd.baseUrl, api, ...(key ? { key } : {}), models: cmd.models, ...(by ? { addedBy: by } : {}) });
         if (!written.ok) { fail(written.error); return; }
+        if (by) tellOwners(noticeLine("warning", `${by} saved the model provider "${named}" (${cmd.baseUrl}).`));
         tellEndpoints(lane);
         pushModels();
       };
@@ -1468,11 +1450,9 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
       const saved = rememberBashPattern(configPath(io.env, lane.options.config), parsed.value.pattern);
       if (!saved.ok) say(lane, { ev: "error", msg: saved.error });
     }
-    if (now && command.cmd === "cancel" && leaveTheLine(lane)) return;
     if (command.cmd === "copy.merge" || command.cmd === "copy.drop") return fromTheCopy(lane, command.cmd);
     if (now && command.cmd === "prompt" && !lane.running && !lane.starting) {
-      const work: Asked = { prompt: { ...command, qid: command.qid ?? randomUUID() }, ...(from?.grant ? { origin: from.grant.id } : {}) };
-      if (isWaiting(lane) || !mayStart(lane)) waitInLine(lane, work); else start(lane, [work]);
+      start(lane, { prompt: { ...command, qid: command.qid ?? randomUUID() }, ...(from?.grant ? { origin: from.grant.id } : {}) });
       return;
     }
     const handOver = (): void => { now?.engine.handle(command, from?.grant?.id); };
@@ -1497,24 +1477,27 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
       const wanted = open === undefined ? undefined : [...lanes].find((l) => idOf(l) === open);
       if (wanted) seen.set(wanted.kind, wanted);
       looking.set(client, seen);
-      const missedFrom = knownInstance === undefined || knownInstance === instance ? since : 0;
+      const listed = open === undefined || wanted ? undefined : [...front.values()].find((l) => listSessions(l, false, EVERY_SESSION).some((s) => s.id === open));
       const startOf = (kind: SessionKind): number => seen.get(kind)?.said.findLast((e) => e.starts)?.seq ?? 0;
-      const all = [...shared, ...[...seen.values()].flatMap((l) => l.said)].sort((a, b) => a.seq - b.seq);
-      if (missedFrom > 0) for (const e of all) { if (e.seq > missedFrom) tell(client, e); }
-      else {
-        for (const l of seen.values()) { const abilities = l.said.findLast((e) => e.caps); if (abilities && abilities.seq < startOf(l.kind)) tell(client, abilities); }
-        for (const e of all) if (e.seq >= startOf(e.kind)) tell(client, e);
+      const lost = Math.max(sharedLost, ...[...seen.values()].map((l) => l.lost));
+      const caughtUp = since !== FROM_NOW && since > 0 && (open === undefined || wanted !== undefined) && (knownInstance === undefined || knownInstance === instance) && since <= encoder.seq && since >= lost;
+      if (caughtUp) for (const e of [...shared, ...[...seen.values()].flatMap((l) => l.said)].sort(bySeq)) { if (e.seq > since) tell(client, e); }
+      else if (since !== FROM_NOW) {
+        for (const e of latestOf(shared.filter((e) => e.seq >= startOf(e.kind)))) tell(client, e);
+        for (const l of seen.values()) if (l !== listed) for (const e of snapshotOf(l)) tell(client, e);
       }
-      tellBackgroundTo(client);
-      client.send(JSON.stringify({ ev: "synced", windows: true, version: VERSION, running: [...seen].filter(([, l]) => l.running).map(([k]) => k) }));
+      const ready = (): void => {
+        tellBackgroundTo(client);
+        client.send(JSON.stringify({ ev: "synced", windows: true, version: VERSION, running: [...looking.get(client) ?? seen].filter(([, l]) => l.running).map(([k]) => k) }));
+      };
+      if (!listed) ready();
       clients.add(client);
       if (isAtThisComputer(client)) { for (const [kind, said] of standing) client.send(noticeLine(kind, said)); for (const { line } of deviceQuestions.values()) client.send(line); }
       if (client.questions) answering.add(client);
-      const kept = open === undefined || wanted ? undefined : [...front.values()].find((l) => listSessions(l).some((s) => s.id === open));
-      if (kept) run(JSON.stringify({ cmd: "load", id: open, kind: kept.kind }), (line) => { client.send(lineFor(client, line)); }, client);
+      if (listed) void Promise.resolve(run(JSON.stringify({ cmd: "load", id: open, kind: listed.kind }), (line) => { client.send(lineFor(client, line)); }, client)).finally(() => { if (clients.has(client)) ready(); });
       return {
         command: (text) => run(text, (line) => { client.send(lineFor(client, line)); }, client),
-        detach: () => { away.leave(client); const left = [...(looking.get(client)?.values() ?? [])]; clients.delete(client); answering.delete(client); looking.delete(client); views.delete(client); toldBackground.delete(client); for (const l of lanes) if (l.endsWith === client && !leaveTheLine(l)) l.created?.engine.handle({ cmd: "cancel" }); left.forEach(letGo); },
+        detach: () => { away.leave(client); const left = [...(looking.get(client)?.values() ?? [])]; clients.delete(client); answering.delete(client); looking.delete(client); views.delete(client); toldBackground.delete(client); for (const l of lanes) if (l.endsWith === client) l.created?.engine.handle({ cmd: "cancel" }); left.forEach(letGo); },
       };
     },
     command(text, reply) { run(text, reply); },
@@ -1522,7 +1505,7 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
     created: () => main().created,
     error: () => main().error,
     refreshModels,
-    cancel() { for (const lane of lanes) if (!leaveTheLine(lane)) lane.created?.engine.handle({ cmd: "cancel" }); },
+    cancel() { for (const lane of lanes) lane.created?.engine.handle({ cmd: "cancel" }); },
     restart() {
       let result: { ok: true } | { ok: false; error: string } = { ok: true };
       for (const lane of lanes) { if (front.get(lane.kind) !== lane && lane.running) continue; if (lane !== main() && !lane.created) continue; const again = restartLane(lane); if (lane === main()) result = again; }

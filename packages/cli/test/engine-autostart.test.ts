@@ -1,7 +1,7 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { engineAutostart, type AutostartRun } from "../src/engine-autostart.ts";
+import { engineAutostart, startWithTheComputer, type Autostart, type AutostartRun } from "../src/engine-autostart.ts";
 import { remove, tempDir } from "./helpers.ts";
 
 const dirs: string[] = [];
@@ -148,4 +148,30 @@ test("a system with no way to start things at sign-in says so", () => {
   const w = world("freebsd");
   expect(w.autostart.on()).toEqual({ ok: false, error: "Starting at sign-in could not be turned on: this system is not supported." });
   expect(w.autostart.isOn()).toBe(false);
+});
+
+describe("signing in to an account", () => {
+  const recorder = () => {
+    const did: string[] = [];
+    const autostart = (): Autostart => ({ on: () => { did.push("on"); return { ok: true }; }, off: () => { did.push("off"); return { ok: true }; }, isOn: () => did.at(-1) === "on" });
+    return { did, autostart };
+  };
+
+  test("makes the engine start with the computer, so the computer can be reached from anywhere", () => {
+    const r = recorder();
+    startWithTheComputer(undefined, r.autostart, () => undefined);
+    expect(r.did).toEqual(["on"]);
+  });
+
+  test("leaves it off when the person turned it off", () => {
+    const r = recorder();
+    startWithTheComputer(false, r.autostart, () => undefined);
+    expect(r.did).toEqual([]);
+  });
+
+  test("says why when the system refuses, and goes on", () => {
+    const said: string[] = [];
+    startWithTheComputer(undefined, () => ({ on: () => ({ ok: false, error: "no permission" }), off: () => ({ ok: true }), isOn: () => false }), (line) => said.push(line));
+    expect(said.join("")).toContain("no permission");
+  });
 });

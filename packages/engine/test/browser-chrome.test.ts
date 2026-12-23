@@ -16,6 +16,7 @@ import type { Part } from "../src/types.ts";
 /** The tool against a real browser: these skip where none is installed (the stand-in tests in browser-fake.test.ts cover the same logic everywhere). */
 const chrome = findChrome();
 const PASSWORD = "Zx9!kQ7mPw";
+const PAGE_ARRIVES_WITHIN_MS = 20_000;
 const posted: string[] = [];
 const deadPort = (): number => { const probe = Bun.serve({ port: 0, fetch: () => new Response("") }); const port = probe.port!; probe.stop(true); return port; };
 const sockets: string[] = [];
@@ -124,7 +125,8 @@ describe.skipIf(!chrome)("using the browser", () => {
     const jump = await run({ action: "open", url: at("jump") });
     await run({ action: "click", ref: refOf(jump, /button "Leave"/) });
     let tabs = "";
-    for (let i = 0; i < 50 && !tabs.includes("/about"); i++) { await new Promise((r) => setTimeout(r, 100)); tabs = await run({ action: "tabs" }); }
+    for (const until = Date.now() + PAGE_ARRIVES_WITHIN_MS; !tabs.includes("/about") && Date.now() < until; ) tabs = await run({ action: "tabs" });
+    expect(tabs).toContain("/about");
     const late = await run({ action: "click", ref: 1 });
     expect(late).toContain("Error: the page went to");
     expect(late).toContain("Nothing was done.");

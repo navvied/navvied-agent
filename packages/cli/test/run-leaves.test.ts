@@ -9,7 +9,7 @@ afterAll(() => { mock.stop(); dirs.forEach(remove); });
 
 const running = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch { return false; } };
 
-test("navvied run that started the engine ends only when that engine's process has left, so its folders can be deleted at once", async () => {
+test("navvied run leaves the engine it started running for the computer to be reached, and navvied engine stop ends it", async () => {
   const state = tempDir(), work = tempDir();
   dirs.push(state, work);
   const env = { ...process.env, HOME: state, XDG_STATE_HOME: state, XDG_CONFIG_HOME: state, NAVVIED_GUEST_MODELS: "0", NAVVIED_BASE_URL: mock.url, NAVVIED_MODEL: "mock-model", NAVVIED_WINDOW: "100000" };
@@ -17,5 +17,8 @@ test("navvied run that started the engine ends only when that engine's process h
   expect(await run.exited).toBe(0);
   const record = readEngineRecord(env)!;
   expect(record.pid).not.toBe(run.pid);
+  expect(running(record.pid)).toBe(true);
+  const stop = Bun.spawn([process.execPath, join(import.meta.dir, "..", "src", "main.ts"), "engine", "stop"], { env, stdout: "ignore", stderr: "ignore" });
+  expect(await stop.exited).toBe(0);
   expect(running(record.pid)).toBe(false);
 }, 60_000);

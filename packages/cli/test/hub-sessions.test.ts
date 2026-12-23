@@ -31,7 +31,7 @@ describe("a conversation that was only watched", () => {
     expect(got.some((e) => e.ev === "error")).toBe(false);
     const loaded = got.find((e) => e.ev === "loaded") as unknown as { id: string; items: { k: string; text: string }[] };
     expect(loaded.id).toBe("old-chat");
-    expect(loaded.items.map((i) => i.k)).toEqual(["user", "assistant"]);
+    expect(loaded.items.map((i) => i.k)).toEqual(["user", "assistant", "tool"]);
     await hub.stop();
   });
 });

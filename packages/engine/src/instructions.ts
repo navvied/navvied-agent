@@ -4,14 +4,12 @@ import { dirname, join, relative, resolve } from "node:path";
 export const INSTRUCTION_FILE = "NAVVIED.md";
 /** In each folder only the first of these that exists is read, so a project that keeps two names for the same text is not read twice. */
 export const INSTRUCTION_FILES: readonly string[] = [INSTRUCTION_FILE];
-const MAX_FILE = 20_000;
-const MAX_TOTAL = 60_000;
 
 const readFile = (path: string): string | undefined => {
   try {
     if (!existsSync(path) || !statSync(path).isFile()) return undefined;
     const text = readFileSync(path, "utf8").trim();
-    return text ? text.slice(0, MAX_FILE) : undefined;
+    return text || undefined;
   } catch { return undefined; }
 };
 
@@ -55,5 +53,5 @@ export function loadInstructions(cwd: string, userDir?: string, memory?: string,
   if (memory) parts.push(memory);
   if (!parts.length) return undefined;
   const all = parts.join("\n\n");
-  return all.length > MAX_TOTAL ? `${all.slice(0, MAX_TOTAL)}\n… [instructions truncated]` : all;
+  return all;
 }

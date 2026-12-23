@@ -53,7 +53,7 @@ function mcpAsks(value: Record<string, unknown>): Pick<McpEntry, "sampling" | "e
 export interface McpEntry { command?: string; args?: string[]; env?: Record<string, string>; cwd?: string; url?: string; headers?: Record<string, string>; oauth?: { clientId?: string; clientSecret?: string; scope?: string }; sampling?: "ask" | "allow" | "off"; elicitation?: "ask" | "off"; maxTokens?: number; maxPerTurn?: number }
 
 export interface TerminalConfig { docker?: { image?: string }; env?: string[] }
-export interface ConfigFile { default?: string; a2a?: A2aConfig; terminal?: TerminalConfig; sandbox?: "on" | "off" | { network?: boolean }; folders?: string[]; guestModels?: boolean; steps?: "list" | "fold" | "all"; applyPatch?: "auto" | "on" | "off"; fallback?: string[]; theme?: string; accent?: string; autoUpdate?: boolean; webProxy?: { url: string; token: string }; media?: MediaConfig; models: Record<string, ModelEntry>; providers?: Record<string, SavedProvider>; endpoints?: Record<string, EndpointRecord>; mcp?: Record<string, McpEntry>; hooks?: HookConfig; syncConversations?: boolean; permissions?: RuleSet; skills?: { approval?: "ask" | "auto" }; memory?: { extract?: "off" | "rules" | "model"; embeddings?: EmbeddingSettings } }
+export interface ConfigFile { default?: string; a2a?: A2aConfig; terminal?: TerminalConfig; sandbox?: "on" | "off" | { network?: boolean }; folders?: string[]; guestModels?: boolean; steps?: "list" | "fold" | "all"; applyPatch?: "auto" | "on" | "off"; fallback?: string[]; theme?: string; accent?: string; autoUpdate?: boolean; autostart?: boolean; webProxy?: { url: string; token: string }; media?: MediaConfig; models: Record<string, ModelEntry>; providers?: Record<string, SavedProvider>; endpoints?: Record<string, EndpointRecord>; mcp?: Record<string, McpEntry>; hooks?: HookConfig; syncConversations?: boolean; permissions?: RuleSet; skills?: { approval?: "ask" | "auto" }; memory?: { extract?: "off" | "rules" | "model"; embeddings?: EmbeddingSettings } }
 
 export interface ResolvedModel {
   name: string;
@@ -97,7 +97,6 @@ export const jobsDir = (env: Env, platform: Platform = process.platform): string
 export const copiesPath = (env: Env, platform: Platform = process.platform): string => joiner(platform)(stateDir(env, platform), "copies.json");
 export const copiesDir = (env: Env, platform: Platform = process.platform): string => joiner(platform)(stateDir(env, platform), "copies");
 export const placesPath = (env: Env, platform: Platform = process.platform): string => joiner(platform)(stateDir(env, platform), "places.json");
-export const waitingPath = (env: Env, platform: Platform = process.platform): string => joiner(platform)(stateDir(env, platform), "waiting.json");
 export const draftsPath = (env: Env, platform: Platform = process.platform): string => joiner(platform)(stateDir(env, platform), "drafts.json");
 export const toolUsagePath = (env: Env, platform: Platform = process.platform): string => joiner(platform)(stateDir(env, platform), "tool-usage.json");
 export const schedulesPath = (env: Env, platform: Platform = process.platform): string => joiner(platform)(stateDir(env, platform), "schedules.json");
@@ -318,7 +317,7 @@ function loadConfigFile(path: string): Result<ConfigFile | null> {
     for (const [id, v] of Object.entries(raw.endpoints)) {
       if (!isObj(v) || typeof v.name !== "string" || typeof v.baseUrl !== "string" || !/^https?:\/\//.test(v.baseUrl) || !(v.api === "chat" || v.api === "responses" || v.api === "messages" || v.api === "ollama") || !Array.isArray(v.models)) return { ok: false, error: `${path}: endpoints: "${id}" needs a name, a baseUrl, an api and a list of models` };
       const models = v.models.filter((m): m is Record<string, unknown> => isObj(m) && typeof m.id === "string" && !!m.id).map((m) => ({ id: m.id as string, ...(typeof m.window === "number" && m.window > 0 ? { window: m.window } : {}), ...(typeof m.vision === "boolean" ? { vision: m.vision } : {}), ...(typeof m.pdf === "boolean" ? { pdf: m.pdf } : {}) }));
-      endpoints[id] = { name: v.name, baseUrl: v.baseUrl, api: v.api, ...(typeof v.key === "string" && v.key ? { key: v.key } : {}), models };
+      endpoints[id] = { name: v.name, baseUrl: v.baseUrl, api: v.api, ...(typeof v.key === "string" && v.key ? { key: v.key } : {}), models, ...(typeof v.addedBy === "string" && v.addedBy ? { addedBy: v.addedBy } : {}) };
     }
     if (Object.keys(endpoints).length) config.endpoints = endpoints;
   }
@@ -375,6 +374,7 @@ function loadConfigFile(path: string): Result<ConfigFile | null> {
   if (typeof raw.theme === "string") config.theme = raw.theme;
   if (typeof raw.accent === "string") config.accent = raw.accent;
   if (typeof raw.autoUpdate === "boolean") config.autoUpdate = raw.autoUpdate;
+  if (typeof raw.autostart === "boolean") config.autostart = raw.autostart;
   return { ok: true, value: config };
 }
 

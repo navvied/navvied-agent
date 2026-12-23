@@ -52,13 +52,14 @@ describe("finding skills", () => {
     expect(all.map((s) => s.name).sort()).toEqual(["deploy", "other"]);
     expect(loadSkills({})).toEqual([]);
   });
-  test("reading gives the instructions without the block, shortened when huge, and names the other files in the folder", () => {
+  test("reading gives the whole instructions without the block, however long, and names every other file in the folder", () => {
     const root = temp();
     skill(root, "big", `---\ndescription: d\n---\n${"x".repeat(40_000)}`, { "template.md": "t", "notes.txt": "n" });
     const [s] = loadSkills({ user: root });
     const text = readSkill(s!);
     expect(text.startsWith("# Skill: big\n\nxxx")).toBe(true);
-    expect(text).toContain("… [shortened]");
+    expect(text).toContain(`${"x".repeat(40_000)}`);
+    expect(text).not.toContain("shortened");
     expect(text).toContain("Files next to this skill");
     expect(text).toContain("template.md");
     expect(text).not.toContain("description: d");

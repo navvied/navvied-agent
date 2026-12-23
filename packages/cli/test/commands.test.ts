@@ -133,12 +133,12 @@ describe("run", () => {
   test("a second Ctrl+C gives up at once", async () => {
     const { env } = setup();
     const f = fakeIO({ env });
+    const finishedBefore = mock.finished();
     const p = main(["run", "be slow please"], f.io);
     await until(() => f.listening() && mock.streaming() > 0);
     f.interrupt(); f.interrupt();
     expect(await p).toBe(130);
-    // It gave up without waiting for the model: the answer was still being sent when the program ended.
-    expect(mock.streaming()).toBeGreaterThan(0);
+    expect(mock.finished()).toBe(finishedBefore);
   });
 
   test("a saved session can be continued with --session", async () => {

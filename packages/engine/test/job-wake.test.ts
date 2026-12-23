@@ -67,7 +67,7 @@ describe("a command that ended wakes an idle conversation", () => {
     r.send(prompt("go", { mode: "auto" }));
     // The model's request is not an event of the engine, so this one is looked for.
     await until(() => r.provider.requests.length >= 2, 15_000);
-    await wait(400);
+    await r.when(() => r.of("job").some((e) => e.id === "job1" && e.status === "done"));
     r.send({ cmd: "cancel" });
     await r.engine.idle();
     await wait(300);

@@ -59,6 +59,8 @@ export interface FileNote {
 export interface PromptCommand {
   cmd: "prompt";
   text: string;
+  /** The conversation the window shows: the message goes to that one, opened first when the window was moved off it. */
+  conversation?: string;
   /** Set only by the program's own A2A server for a message that came from another agent; a command read from a window never has it (it is dropped). */
   from?: PromptFrom;
   /** Client-chosen id (a UUID). The engine confirms it with a `taken` event; re-sending a known qid is a no-op. */
@@ -85,14 +87,17 @@ export interface CompactCommand { cmd: "compact" }
 /** What the window that sends it can do for the person: `questions`, that it draws a `question` and sends the answer. The agent asks only while such a window is attached; a window that says nothing is not counted. Sent only to a hub whose `synced` has `windows`. */
 export interface WindowCommand { cmd: "window"; questions: boolean }
 export interface LoadCommand { cmd: "load"; id: string }
+export interface HistoryCommand { cmd: "history"; id: string; before: number; limit?: number }
 /** Asks for the saved sessions of this engine, newest first (answered with a `sessions` event). */
-export interface SessionsCommand { cmd: "sessions"; /** List the archived conversations instead of the others. */ archived?: boolean }
+export interface SessionsCommand { cmd: "sessions"; /** List the archived conversations instead of the others. */ archived?: boolean; /** The next page: the conversations updated before this time (ms since the epoch), pinned ones excluded. */ before?: number }
 /** Looks for words in what was said in the saved conversations (answered with a `found` event). */
 export interface SearchCommand { cmd: "search"; query: string; limit?: number; /** Also look in archived conversations. */ includeArchived?: boolean }
 /** Use another of the models in `caps.models` from the next message on. The conversation carries over. */
 export interface ModelCommand { cmd: "model"; id: string }
 /** Set the reasoning effort from the next message on. `auto` sends none. */
 export interface EffortCommand { cmd: "effort"; level: Effort | "auto" }
+/** Use another permission mode from the next step on, in every window: the engine keeps it and tells every window with `caps.mode`. */
+export interface ModeCommand { cmd: "mode"; mode: PermMode }
 /** Stop one background command (a `job` event with status `running`). Unknown or finished ids are ignored. */
 export interface JobStopCommand { cmd: "job.stop"; id: string }
 export interface CheckpointsCommand { cmd: "checkpoints" }
@@ -151,7 +156,7 @@ export interface ToolsCommand { cmd: "tools" }
 /** Switch one tool, or a whole set of tools (named by its id), on or off for the conversations that start afterwards. */
 export interface ToolToggleCommand { cmd: "tool.toggle"; name: string; enabled: boolean }
 export interface DevicesCommand { cmd: "devices" }
-export interface EngineStopCommand { cmd: "engine.stop"; whenIdle?: true; ifAlone?: true; waitSeconds?: number }
+export interface EngineStopCommand { cmd: "engine.stop"; whenIdle?: true; waitSeconds?: number }
 export interface DeviceRemoveCommand { cmd: "devices.remove"; id: string }
 export type DeviceChoice = "once" | "always" | "no";
 export interface DeviceAnswerCommand { cmd: "device.answer"; id: string; choice: DeviceChoice }
@@ -301,7 +306,7 @@ export interface PinCommand { cmd: "pin"; id: string; pinned: boolean }
 export interface RestoreCommand { cmd: "restore"; id: string; preview?: boolean }
 
 /** Every command may say which kind of conversation it is for. */
-export type Command = (MemoryAddCommand | LookSetCommand | EngineStopCommand | ScheduleCancelCommand | ScheduleDueCommand | McpSigninCommand | McpPromptsCommand | McpPromptCommand | ProvidersCommand | LocalRunCommand | LocalStopCommand | LocalFileCommand | LocalModelsCommand | AccountsCommand | AccountSigninCommand | AccountSigninCodeCommand | AccountSigninIdCommand | AccountLoginCommand | AccountInstallCommand | LocalRecommendedCommand | LocalOllamaCommand | LocalOllamaPullCommand | LocalRuntimeCommand | LocalSearchCommand | MachineCommand | EndpointsCommand | EndpointSaveCommand | EndpointRemoveCommand | EndpointModelsCommand | ProviderModelsCommand | ProviderUseCommand | ProviderSaveCommand | ProviderRemoveCommand | PromptCommand | CancelCommand | ApproveCommand | AnswerCommand | WindowCommand | CompactCommand | ModelCommand | EffortCommand | LoadCommand | SessionsCommand | SearchCommand | CheckpointsCommand | RestoreCommand | JobStopCommand | NewCommand | RenameCommand | RemoveCommand | PinCommand | ImportCommand | TransferCommand | ForkCommand | ArchiveCommand | MarkCommand | ReceiveCommand | SchedulesCommand | ScheduleAddCommand | ScheduleUpdateCommand | ScheduleRemoveCommand | ScheduleRunCommand | ScheduleRunsCommand | ComputerStateCommand | ComputerPermissionCommand | ComputerOnCommand | PluginsCommand | PluginToggleCommand | DraftCommand | DraftsCommand | ToolsCommand | DevicesCommand | DeviceRemoveCommand | DeviceAnswerCommand | RemoteLinkCommand | ViewCommand | WebLinkCommand | AccountRefreshCommand | CopyCommand | PlaceCommand | PlacesCommand | PlaceAddCommand | PlaceRemoveCommand | PlaceAnswerCommand | ToolToggleCommand | ToolSetupCommand | ToolSetupAnswerCommand | TerminalUseCommand | SandboxUseCommand | ArtifactsCommand | ArtifactReadCommand | MemoryPendingCommand | SkillReviewCommand | SkillRollbackCommand | MediaReadCommand | A2aListCommand | A2aPeerAddCommand | A2aPeerRemoveCommand | A2aTokenAddCommand | A2aTokenRevokeCommand | MemoryListCommand | MemoryEditCommand | MemoryForgetCommand | MemoryExtractCommand | McpResourcesCommand | McpResourceCommand | McpToolsCommand | PluginInstallCommand | ComputerControlCommand) & { kind?: SessionKind };
+export type Command = (MemoryAddCommand | LookSetCommand | EngineStopCommand | ScheduleCancelCommand | ScheduleDueCommand | McpSigninCommand | McpPromptsCommand | McpPromptCommand | ProvidersCommand | LocalRunCommand | LocalStopCommand | LocalFileCommand | LocalModelsCommand | AccountsCommand | AccountSigninCommand | AccountSigninCodeCommand | AccountSigninIdCommand | AccountLoginCommand | AccountInstallCommand | LocalRecommendedCommand | LocalOllamaCommand | LocalOllamaPullCommand | LocalRuntimeCommand | LocalSearchCommand | MachineCommand | EndpointsCommand | EndpointSaveCommand | EndpointRemoveCommand | EndpointModelsCommand | ProviderModelsCommand | ProviderUseCommand | ProviderSaveCommand | ProviderRemoveCommand | PromptCommand | CancelCommand | ApproveCommand | AnswerCommand | WindowCommand | CompactCommand | ModelCommand | EffortCommand | ModeCommand | LoadCommand | HistoryCommand | SessionsCommand | SearchCommand | CheckpointsCommand | RestoreCommand | JobStopCommand | NewCommand | RenameCommand | RemoveCommand | PinCommand | ImportCommand | TransferCommand | ForkCommand | ArchiveCommand | MarkCommand | ReceiveCommand | SchedulesCommand | ScheduleAddCommand | ScheduleUpdateCommand | ScheduleRemoveCommand | ScheduleRunCommand | ScheduleRunsCommand | ComputerStateCommand | ComputerPermissionCommand | ComputerOnCommand | PluginsCommand | PluginToggleCommand | DraftCommand | DraftsCommand | ToolsCommand | DevicesCommand | DeviceRemoveCommand | DeviceAnswerCommand | RemoteLinkCommand | ViewCommand | WebLinkCommand | AccountRefreshCommand | CopyCommand | PlaceCommand | PlacesCommand | PlaceAddCommand | PlaceRemoveCommand | PlaceAnswerCommand | ToolToggleCommand | ToolSetupCommand | ToolSetupAnswerCommand | TerminalUseCommand | SandboxUseCommand | ArtifactsCommand | ArtifactReadCommand | MemoryPendingCommand | SkillReviewCommand | SkillRollbackCommand | MediaReadCommand | A2aListCommand | A2aPeerAddCommand | A2aPeerRemoveCommand | A2aTokenAddCommand | A2aTokenRevokeCommand | MemoryListCommand | MemoryEditCommand | MemoryForgetCommand | MemoryExtractCommand | McpResourcesCommand | McpResourceCommand | McpToolsCommand | PluginInstallCommand | ComputerControlCommand) & { kind?: SessionKind };
 /** What this computer is, as far as it could be read: a card or a number that could not be read is not there, never a guess. */
 export interface MachineInfo {
   os: "linux" | "wsl" | "macos" | "windows" | "unknown";
@@ -317,14 +322,14 @@ export interface LocalFile { repo: string; /** The page of the model on the hub:
 export interface AccountInfo { /** `navvied`, or the id of a program of the list the engine keeps. */ id: string; installed?: boolean; version?: string; signedIn?: boolean; email?: string; plan?: string }
 /** A ready-made request a connected program offers, with the arguments it takes. */
 export interface McpPromptInfo { server: string; name: string; description?: string; arguments?: { name: string; description?: string; required?: true }[] }
-export interface EndpointSaved { id: string; name: string; baseUrl: string; api: "chat" | "responses" | "messages" | "ollama"; /** Whether a key is saved: it is never sent back. */ key: boolean; models: EndpointModel[] }
+export interface EndpointSaved { id: string; name: string; baseUrl: string; api: "chat" | "responses" | "messages" | "ollama"; /** Whether a key is saved: it is never sent back. */ key: boolean; models: EndpointModel[]; /** The device that added or last changed it, when that was not this computer itself. */ addedBy?: string }
 export interface ProviderSaved { id: string; key: boolean; /** The address the person set instead of the provider's own. */ base?: string; /** A provider that signs in with a credential file of the computer: whether one was found now (its path and contents are never said). */ credential?: boolean; region?: string; fields?: Record<string, string> }
 export type CommandName = Command["cmd"];
 
 /* ── engine → front-end ─────────────────────────────────────────────────────────────────────────────────────── */
 
 /** A saved session as a list shows it. `updated` is in ms since the epoch. */
-export interface SessionInfo { waiting?: true; /** Absent: `agent`. */ kind?: SessionKind; /** A reply is being written for it right now, on this computer (in front, or in the background). */ running?: true; /** A turn ended while no window was looking, and nobody has opened it since. */ unread?: true; /** Marked complete by the person. */ done?: true; /** Archived (only in the archived list). */ archived?: true; /** Where it is kept: on this computer, or in the cloud (the account). Absent: this computer. */ where?: "this" | "cloud"; /** Kept at the top of the list. */ pinned?: true; id: string; title: string; updated: number; messages: number; /** Where it took place when that is not this computer: the name of another computer, or "hosted". */ source?: string; /** The folder it was about (its name only), so a list can be grouped by project. */ project?: string }
+export interface SessionInfo { /** Absent: `agent`. */ kind?: SessionKind; /** A reply is being written for it right now, on this computer (in front, or in the background). */ running?: true; /** A turn ended while no window was looking, and nobody has opened it since. */ unread?: true; /** Marked complete by the person. */ done?: true; /** Archived (only in the archived list). */ archived?: true; /** Where it is kept: on this computer, or in the cloud (the account). Absent: this computer. */ where?: "this" | "cloud"; /** Kept at the top of the list. */ pinned?: true; id: string; title: string; updated: number; messages: number; /** Where it took place when that is not this computer: the name of another computer, or "hosted". */ source?: string; /** The folder it was about (its name only), so a list can be grouped by project. */ project?: string }
 
 /** A file a conversation wrote. `path` is for showing on the same machine only. */
 export interface ArtifactInfo { id: string; conversation: string; name: string; bytes: number; updated: number; mime: string; path?: string }
@@ -378,7 +383,7 @@ export interface ScheduleRunInfo { at: number; outcome: "fine" | "failed" | "sto
 export interface SearchHit { id: string; title: string; snippet: string; updated: number; where?: "cloud"; project?: string }
 
 /** One step of a loaded conversation: what the person said, what the model answered, or the name of a tool it used. */
-export interface HistoryItem { k: "user" | "assistant" | "tool"; text: string; /** On what another agent asked (see `user`). */ from?: PromptFrom; /** Only on what the person said, and only when it was said in this program: the id the message was sent with, so a window that has the message already (its own bubble, or the live event) recognises it. */ qid?: string }
+export interface HistoryItem { k: "user" | "assistant" | "tool" | "summary"; text: string; /** On what another agent asked (see `user`). */ from?: PromptFrom; /** Only on what the person said, and only when it was said in this program: the id the message was sent with, so a window that has the message already (its own bubble, or the live event) recognises it. */ qid?: string }
 
 /** One model a person can switch to. A page shows `name`, never a real model id. */
 export interface ModelInfo {
@@ -484,6 +489,8 @@ export interface Capabilities {
   /** Permission modes the engine supports (empty: none). */
   modes: PermMode[];
   defaultMode?: PermMode;
+  /** The mode in use now, the same in every window. */
+  mode?: PermMode;
   /** The `compact` command works. */
   compact: boolean;
   /** `checkpoints` and `restore` work. */
@@ -520,7 +527,7 @@ export type RestoreChange = "revert" | "recreate" | "remove";
 export interface RestoreEntry { repo: string; path: string; change: RestoreChange }
 
 /** Every event may say which kind of conversation it belongs to (absent: `agent`). */
-export type BackgroundState = "working" | "approval" | "waiting";
+export type BackgroundState = "working" | "approval";
 export interface ComputerNoticeEvent { ev: "computer.notice"; kind: ComputerNoticeKind; said: string }
 export type EngineEvent = (EngineEventBody & { kind?: SessionKind }) | ComputerNoticeEvent;
 export const sessionKindOf = (e: EngineEvent): SessionKind => (e.ev === "computer.notice" ? "agent" : e.kind ?? "agent");
@@ -644,12 +651,14 @@ type EngineEventBody =
   | { ev: "remote.link"; id: string; link: string; expiresInSeconds: number }
   | { ev: "synced"; /** This hub takes a window's own word of what it can do: it is answered with `window`. */ windows?: true; /** The version of the program that runs the hub, so a page can show what it is connected to. */ version?: string; /** Which kinds of conversation have a reply being written right now, so a page that lost the end of one knows it is over. */ running?: string[] }
   /** A saved session is now the one in use. `items` is its conversation in short form, so every window can show it; the next prompt continues it and saves into it. */
-  | { ev: "loaded"; id: string; items?: HistoryItem[] }
+  | { ev: "loaded"; id: string; items?: HistoryItem[]; from?: number }
+  | { ev: "history"; id: string; from: number; items: HistoryItem[] }
+  | { ev: "summarized" }
   /** The saved sessions, newest first. */
-  | { ev: "sessions"; items: SessionInfo[] }
+  | { ev: "sessions"; items: SessionInfo[]; /** Set on a page asked for with `before`: the page adds to the list instead of replacing it. */ before?: number; /** More conversations are older than the last one listed. */ more?: true }
   /** The answer to `search`: the conversations that mention the words, best first, each with the passage (the words in [brackets]). */
   | { ev: "found"; query: string; items: SearchHit[] }
-  | { ev: "caps"; kind?: SessionKind; questions?: true; manage?: true; rowActions?: true; schedule?: true; plugins?: true; skillReview?: true; memory?: true; memoryNotes?: true; media?: true; a2a?: true; mcpBrowse?: true; pluginInstall?: true; toolList?: true; devices?: true; drafts?: true; places?: true; artifacts?: true; scheduleNote?: string; folders?: Capabilities["folders"]; steer: boolean; modes: PermMode[]; defaultMode?: PermMode; compact: boolean; checkpoints?: boolean; models?: ModelInfo[]; efforts?: Effort[]; effort?: Effort; vision?: boolean }
+  | { ev: "caps"; kind?: SessionKind; questions?: true; manage?: true; rowActions?: true; schedule?: true; plugins?: true; skillReview?: true; memory?: true; memoryNotes?: true; media?: true; a2a?: true; mcpBrowse?: true; pluginInstall?: true; toolList?: true; devices?: true; drafts?: true; places?: true; artifacts?: true; scheduleNote?: string; folders?: Capabilities["folders"]; steer: boolean; modes: PermMode[]; defaultMode?: PermMode; mode?: PermMode; compact: boolean; checkpoints?: boolean; models?: ModelInfo[]; efforts?: Effort[]; effort?: Effort; vision?: boolean }
   | { ev: "checkpoints"; items: CheckpointInfo[] }
   /** The outcome of `restore`. A restore saves the current state first as `undoId`, so it can be undone. */
   | { ev: "restore"; id: string; preview: boolean; changes: RestoreEntry[]; undoId?: string }
@@ -675,6 +684,8 @@ type EngineEventBody =
   | { ev: "approval"; id: string; title: string; options: ApprovalOption[]; change?: ApprovalChange; tool?: string; /** Why this is asked even in a mode that mostly does not ask (it cannot be undone), in plain words. */ risk?: string; /** Present when the question is a consent to use one application on the screen. */ screen?: ScreenAsk; /** Present when the question is to upload a file with the Browser tool. */ upload?: UploadAsk }
   /** The agent asks the person one to four questions and waits (only when `caps.questions` is set). Answered with the `answer` command; `tool` is the step that asked. */
   | { ev: "question"; id: string; questions: QuestionItem[]; tool?: string }
+  /** An approval or a question is closed (answered from any window, or withdrawn): every window takes its card down, and a window that sent the answer knows it arrived. */
+  | { ev: "settled"; id: string }
   /** Plan mode finished: the plan was streamed as `text`; the user may approve it. */
   | { ev: "plan_proposal"; id: string }
   | { ev: "phase"; name: "" | "starting" | "compacting" }

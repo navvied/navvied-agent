@@ -82,7 +82,7 @@ jobs:
           set -euo pipefail
           state=$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft 2>/dev/null || echo none)
           case "$state" in
-            none) gh release create "$GITHUB_REF_NAME" release/* --draft --verify-tag --title "$GITHUB_REF_NAME" --notes "" ;;
+            none) gh release create "$GITHUB_REF_NAME" release/* --draft --verify-tag --title "Navvied Agent $GITHUB_REF_NAME" --notes "" ;;
             true) gh release upload "$GITHUB_REF_NAME" release/* --clobber ;;
             *) echo "::error::$GITHUB_REF_NAME is already published; a published release is not changed"; exit 1 ;;
           esac

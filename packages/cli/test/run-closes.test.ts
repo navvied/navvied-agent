@@ -4,6 +4,8 @@ import { join } from "node:path";
 import { main } from "../src/main.ts";
 import { Conversations } from "../src/conversations.ts";
 import { searchIndexPath } from "../src/config.ts";
+import { readEngineRecord } from "../src/engine-registry.ts";
+import { engineAnswers } from "../src/reach-engine.ts";
 import { fakeIO, remove, startMockModel, stopEngines, tempDir, until } from "./helpers.ts";
 
 let mock: ReturnType<typeof startMockModel>;
@@ -22,6 +24,17 @@ const stillOpen = (folder: string): string[] => readdirSync("/proc/self/fd").fla
     const at = readlinkSync(`/proc/self/fd/${fd}`);
     return at.startsWith(`${folder}/`) ? [at.slice(folder.length + 1)] : [];
   } catch { return []; }
+});
+
+describe("the engine stays when the program that started it ends", () => {
+  test("after run ends, the engine it started still answers, so the computer can be reached from anywhere", async () => {
+    const s = setup();
+    expect(await main(["run", "say hello", "--cwd", s.work], fakeIO({ env: s.env }).io)).toBe(0);
+    const record = readEngineRecord(s.env);
+    expect(record).toBeDefined();
+    expect(await engineAnswers(record!)).toBe(true);
+    await stopEngines();
+  });
 });
 
 describe("a command that has ended, with the engine it started, holds no file of its own", () => {

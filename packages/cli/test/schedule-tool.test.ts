@@ -134,12 +134,12 @@ describe("the Schedule tool on this computer", () => {
     expect(said).toBe(5);
   });
 
-  test("the most jobs and a bad schedule are refused in plain sentences", async () => {
+  test("a bad schedule is refused in a plain sentence, and there is no most jobs on this computer", async () => {
     const { dir, store } = open();
     const c = ctx(new ComputerSchedule(runnerOf(store), { cwd: dir, chat: false, canChange: true, now: () => T0 }));
     expect(await run({ action: "create", prompt: "x", when: "every 5s" }, c)).toContain("once every 60 seconds");
-    for (let i = 0; i < 50; i++) ok(store.add({ cron: "0 9 * * *", prompt: `p${i}`, cwd: dir }, T0));
-    expect(await run({ action: "create", prompt: "one more", when: "daily at 09:00" }, c)).toBe("Error: At most 50 jobs are kept. Remove one first.");
+    for (let i = 0; i < 60; i++) ok(store.add({ cron: "0 9 * * *", prompt: `p${i}`, cwd: dir }, T0));
+    expect(await run({ action: "create", prompt: "one more", when: "daily at 09:00" }, c)).not.toContain("Error");
   });
 
   test("the last outcome and the newest runs show, with a missed run's due time and where its output is kept", async () => {

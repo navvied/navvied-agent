@@ -1,7 +1,7 @@
 import { CloudSchedule, type OriginBook, type ScheduleBackend, type ScheduleInput, type ScheduleJob, type ScheduleRun } from "@navvied/engine";
 import { engineDesk } from "./engine-desk.ts";
 import type { TaskDesk } from "./schedule-run.ts";
-import { MOST_JOBS, ScheduleStore, fieldsOf as fields, nextDue, timingText, type Job, type RunRecord } from "./schedules.ts";
+import { ScheduleStore, fieldsOf as fields, nextDue, timingText, type Job, type RunRecord } from "./schedules.ts";
 
 const plain = (text: string): string => `${text.charAt(0).toUpperCase()}${text.slice(1)}`;
 const outcome = (r: RunRecord): ScheduleRun["outcome"] => (r.code === undefined ? "running" : r.code === 0 ? "ok" : "failed");
@@ -9,7 +9,6 @@ const outcome = (r: RunRecord): ScheduleRun["outcome"] => (r.code === undefined 
 /** The Schedule tool's jobs on this computer: the file of tasks the person's own list and the `navvied schedule` command use. */
 export class ComputerSchedule implements ScheduleBackend {
   readonly about = "It runs only while navvied is open on this computer.";
-  readonly maxJobs = MOST_JOBS;
 
   constructor(private readonly desk: TaskDesk, private readonly o: { cwd: string; chat: boolean; canChange: boolean; now?: () => number; changed?: () => void }) {}
 

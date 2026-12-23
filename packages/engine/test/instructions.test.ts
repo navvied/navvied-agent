@@ -55,20 +55,13 @@ describe("loadInstructions", () => {
     expect(loadInstructions(d)).toBeUndefined();
   });
 
-  test("size is capped per file and in total", () => {
+  test("every file is read whole, however long, and nothing is cut from the total", () => {
     const d = tmp(); mkdirSync(join(d, ".git"));
-    put(d, "x".repeat(50_000));
-    const one = loadInstructions(d)!;
-    expect(one.length).toBeLessThan(20_100);
-    for (const n of ["a", "b", "c", "d"]) put(join(d, n), "y".repeat(20_000));
-    const deep = loadInstructions(join(d, "d"))!;
-    expect(deep.length).toBeLessThan(40_200);
-    const three = tmp(), nested = join(three, "1/2/3/4");
-    mkdirSync(join(three, ".git"));
-    for (const p of ["", "1", "1/2", "1/2/3", "1/2/3/4"]) put(join(three, p), "z".repeat(20_000));
-    const capped = loadInstructions(nested)!;
-    expect(capped.length).toBeLessThan(60_100);
-    expect(capped.endsWith("[instructions truncated]")).toBe(true);
+    const nested = join(d, "1/2/3/4");
+    for (const p of ["", "1", "1/2", "1/2/3", "1/2/3/4"]) put(join(d, p), `${p || "top"} ${"z".repeat(50_000)} end`);
+    const all = loadInstructions(nested)!;
+    for (const p of ["top", "1", "1/2", "1/2/3", "1/2/3/4"]) expect(all).toContain(`${p} ${"z".repeat(50_000)} end`);
+    expect(all).not.toContain("truncated");
   });
 });
 

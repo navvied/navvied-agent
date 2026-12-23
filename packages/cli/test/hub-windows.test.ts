@@ -9,11 +9,11 @@ afterAll(() => { mock.stop(); dirs.forEach(remove); });
 
 type Ev = { ev: string; id?: string; bg?: string; seq?: number; items?: { id: string; state?: string; unread?: boolean }[]; msg?: string; text?: string; qid?: string };
 
-function openHub(room = 8) {
+function openHub() {
   const state = tempDir(), work = tempDir();
   dirs.push(state, work);
   const env = { HOME: state, XDG_STATE_HOME: state, XDG_CONFIG_HOME: state, NAVVIED_BASE_URL: mock.url, NAVVIED_MODEL: "mock-model", NAVVIED_WINDOW: "100000" };
-  const hub = createHub({ json: false, yes: false, thinking: false, cwd: work } as never, fakeIO({ env }).io, { watch: false, room });
+  const hub = createHub({ json: false, yes: false, thinking: false, cwd: work } as never, fakeIO({ env }).io, { watch: false });
   const look = (since = 0, open?: string) => {
     const got: Ev[] = [];
     const attached: Attached = hub.attach({ send: (line) => { got.push(JSON.parse(String(line))); } }, since, undefined, open);

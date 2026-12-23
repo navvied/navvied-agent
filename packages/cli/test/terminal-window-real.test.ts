@@ -1,6 +1,8 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { Stamped } from "@navvied/protocol";
-import { join } from "node:path";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { configPath } from "../src/config.ts";
 import { readEngineRecord } from "../src/engine-registry.ts";
 import { viewEngine } from "../src/engine-view.ts";
 import { remove, startMockModel, tempDir, until } from "./helpers.ts";
@@ -58,6 +60,33 @@ describe("the terminal is a window of the computer's one engine", () => {
     app.view.close();
     first.program.kill();
     second.program.kill();
+    await pc.stop();
+  }, 60_000);
+
+  test("a model chosen in the app for the terminal's conversation is shown in the terminal, and its next message goes to it", async () => {
+    const pc = computer();
+    const file = configPath(pc.env);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, JSON.stringify({ default: "own", models: { own: { baseUrl: mock.url, model: "mock-model", window: 100000, apiKey: "k" }, other: { baseUrl: mock.url, model: "mock-other", window: 100000, apiKey: "k" } } }));
+    const terminal = pc.terminal("one");
+    terminal.type("hello from the terminal");
+    await until(() => terminal.shown().includes("all done here"));
+    const app = await pc.app();
+    await until(() => app.heard.some((e) => e.ev === "synced"));
+    const listed = () => app.heard.flatMap((e) => (e.ev === "sessions" ? e.items : [])).find((c) => c.title === "hello from the terminal");
+    app.view.send({ cmd: "sessions" }, (e) => { app.heard.push(e as Stamped); });
+    await until(() => listed() !== undefined);
+    app.view.send({ cmd: "load", id: listed()!.id }, (e) => { app.heard.push(e as Stamped); });
+    await until(() => app.heard.some((e) => e.ev === "loaded" && e.id === listed()!.id));
+    app.view.send({ cmd: "model", id: "other" }, (e) => { app.heard.push(e as Stamped); });
+    await until(() => app.heard.some((e) => e.ev === "caps" && e.models?.find((m) => m.current)?.id === "other"));
+    await until(() => terminal.shown().includes("Now using mock-other"));
+    const asked = mock.requests.length;
+    terminal.type("and now");
+    await until(() => terminal.shown().split("all done here").length === 3);
+    expect(mock.requests.slice(asked).map((r) => r.body.model)).toContain("mock-other");
+    app.view.close();
+    terminal.program.kill();
     await pc.stop();
   }, 60_000);
 

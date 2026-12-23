@@ -106,6 +106,10 @@ function readHandshake(frame: string): Handshake {
   throw new Error("not a handshake");
 }
 
+export function isHandshake(frame: string): boolean {
+  try { readHandshake(frame); return true; } catch { return false; }
+}
+
 async function freshHalf(): Promise<{ shown: string; privateKey: CryptoKey }> {
   const pair = await subtle().generateKey(AGREEMENT, false, ["deriveBits"]);
   return { shown: await rawOf(pair.publicKey), privateKey: pair.privateKey };

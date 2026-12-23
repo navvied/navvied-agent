@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   Opener, Sealer, answerLink, computerIdOf, computerRegistrationSigned, signComputerRegistration, deviceCode, exportIdentity, fromBase64Url, importIdentity, inviteFromLink, keyHashOf,
-  newIdentity, offerLink, inviteLink, relayHelloSigned, signRelayHello, toBase64Url,
+  isHandshake, newIdentity, offerLink, inviteLink, relayHelloSigned, signRelayHello, toBase64Url,
 } from "../src/index.ts";
 
 const anyone = (): boolean => true;
@@ -23,6 +23,14 @@ describe("a key read back from where it was kept", () => {
 });
 
 describe("a computer and a device that each hold their own key", () => {
+  test("an offer and an answer read as a handshake; a sealed message, plain text and a broken frame do not", async () => {
+    const { computer, device, id } = await pair();
+    const offered = await offerLink(device, id);
+    const answered = await answerLink(computer, offered.frame, anyone);
+    const sealed = await new Sealer(answered.link, "engine").seal("hello");
+    expect([offered.frame, answered.frame, sealed, framed({ k: "only" }), "not base64!"].map(isHandshake)).toEqual([true, true, false, false, false]);
+  });
+
   test("the computer's id is made from its public key, so no other key can stand behind it", async () => {
     const a = await newIdentity(), b = await newIdentity();
     expect(await computerIdOf(a.publicKey)).toMatch(/^[A-Za-z0-9_-]{32}$/);

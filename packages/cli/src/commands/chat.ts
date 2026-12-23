@@ -75,6 +75,7 @@ export async function chatCommand(initial: string | undefined, options: Options,
   let approval: string | undefined;
   let proposed = false;
   let capsNow: Extract<EngineEvent, { ev: "caps" }> | undefined;
+  let capsFor: string | undefined;
   let switching = false;
   let switchingHandover = false;
   let summarised = false;
@@ -141,15 +142,17 @@ export async function chatCommand(initial: string | undefined, options: Options,
     if (e.ev === "caps") {
       const before = capsNow;
       capsNow = e;
-      const named = e.models?.find((m) => m.current)?.name;
-      if (away && current && named) current = { ...current, modelName: named };
       modes = e.modes;
       const was = before?.models?.find((m) => m.current), now = e.models?.find((m) => m.current);
-      if (switching && now && now.id !== was?.id) {
+      const sameConversation = capsFor === conversation;
+      capsFor = conversation;
+      if (current && now && (away || now.id !== was?.id)) current = { ...current, entry: now.id, modelName: now.name };
+      if (now && was && now.id !== was.id && (switching || sameConversation)) {
+        const asked = switching;
         switching = false;
         if (switchingHandover) switchingHandover = false;
         else sayBetweenReplies(`${paint(io.color, "cyan", "✓")} Now using ${paint(io.color, "bold", now.name)}. Your next message goes to it.`);
-        if (summarised) say(paint(io.color, "dim", "The conversation was longer than its memory, so the earliest messages were summarised.\nNothing was deleted: /checkpoints still has every change."));
+        if (asked && summarised) say(paint(io.color, "dim", "The conversation was longer than its memory, so the earliest messages were summarised.\nNothing was deleted: /checkpoints still has every change."));
       }
       if (before && e.effort !== before.effort) say(`${paint(io.color, "cyan", "✓")} Effort is now ${e.effort ? effortLabel(e.effort) : "Auto"}. Your next message uses it.`);
       dock?.refresh();
@@ -163,7 +166,7 @@ export async function chatCommand(initial: string | undefined, options: Options,
     if (e.ev === "checkpoints") { listed = e.items; if (checkpointsAsked) { checkpointsAsked = false; void chooseCheckpoint(e.items); } }
     if (e.ev === "found" && searchAsked === e.query) { searchAsked = undefined; void chooseHit(e.query, e.items); }
     if (e.ev === "sessions" && listAsked) { listAsked = false; void menus?.conversations(e.items); }
-    if (e.ev === "loaded") say(`${paint(io.color, "cyan", "✓")} Opened ${e.items ? `a conversation of ${e.items.length} step${e.items.length === 1 ? "" : "s"}` : "a conversation"}. Your next message continues it.${e.items?.length ? `\n${e.items.slice(-4).map((i) => paint(io.color, "dim", `  ${i.k === "user" ? "you" : i.k === "assistant" ? "navvied" : "tool"}: ${i.text.replace(/\s+/g, " ").slice(0, 100)}`)).join("\n")}` : ""}`);
+    if (e.ev === "loaded") { const steps = (e.from ?? 0) + (e.items?.filter((i) => i.k !== "summary").length ?? 0), shown = e.items?.filter((i) => i.k !== "summary") ?? []; say(`${paint(io.color, "cyan", "✓")} Opened ${e.items ? `a conversation of ${steps} step${steps === 1 ? "" : "s"}` : "a conversation"}. Your next message continues it.${shown.length ? `\n${shown.slice(-4).map((i) => paint(io.color, "dim", `  ${i.k === "user" ? "you" : i.k === "assistant" ? "navvied" : "tool"}: ${i.text.replace(/\s+/g, " ").slice(0, 100)}`)).join("\n")}` : ""}`); }
     if (e.ev === "restore" && e.preview && e.changes.length) {
       restoring = e.id;
       if (presenter && io.choose) void confirmRestore(e);

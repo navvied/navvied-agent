@@ -4,6 +4,7 @@ import { validateCommand } from "./validate.ts";
 
 /** Longest line the decoder accepts (a prompt with images is the largest legitimate message). */
 export const MAX_LINE = 64 * 1024 * 1024;
+export const FROM_NOW = "now";
 
 export const encodeCommand = (c: Command): string => JSON.stringify(c) + "\n";
 

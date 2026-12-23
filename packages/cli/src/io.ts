@@ -22,6 +22,7 @@ export interface LineOptions {
 export interface IO {
   stdout: { write(text: string): void };
   stderr: { write(text: string): void };
+  engineLog?: { write(text: string): void };
   stdin: AsyncIterable<string>;
   interactive: boolean;
   color: boolean;

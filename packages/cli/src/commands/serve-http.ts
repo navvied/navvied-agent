@@ -15,6 +15,7 @@ import { createRelayOwner } from "../relay-owner.ts";
 import { connectLink } from "../connect-link.ts";
 import { pairStream } from "../pair-stream.ts";
 import { configPath, loadConfig } from "../config.ts";
+import { startWithTheComputer, type Autostart } from "../engine-autostart.ts";
 import { discover, listModels, saveModel, useModel } from "../model-setup.ts";
 import { createHub, type Attached, type Hub } from "./hub.ts";
 import type { A2aRelay } from "../a2a-relay.ts";
@@ -23,7 +24,7 @@ import { whyOf } from "../why.ts";
 import { DEFAULT_SITE } from "./web.ts";
 import { VERSION } from "../help.ts";
 import { failedRequest, type Report } from "../failed-request.ts";
-import { KEPT_HERE_SAID, NEW_DEVICE_TITLE, bearerOf, createsLastingAccess, newDeviceSaid } from "@navvied/protocol";
+import { FROM_NOW, KEPT_HERE_SAID, NEW_DEVICE_TITLE, bearerOf, createsLastingAccess, newDeviceSaid } from "@navvied/protocol";
 import { NotSaved } from "@navvied/engine";
 import type { IO } from "../io.ts";
 import { WEB_ASSETS } from "../web-assets.ts";
@@ -84,6 +85,7 @@ export interface HttpDeps {
   relayAskWaitMs?: number;
   report?: Report;
   stop?: () => void;
+  autostart?: () => Autostart;
 }
 
 export async function startHttpServer(options: Options, io: IO, deps: HttpDeps = {}): Promise<{ ok: true; server: HttpServer } | { ok: false; error: string }> {
@@ -101,12 +103,17 @@ export async function startHttpServer(options: Options, io: IO, deps: HttpDeps =
     allowed.add(origin);
   }
   const report = deps.report ?? ((line: string) => { io.stderr.write(line); });
+  const startsWithTheComputer = (): void => {
+    if (!deps.autostart) return;
+    const file = loadConfig(configPath(io.env, options.config));
+    startWithTheComputer(file.ok ? file.value?.autostart : undefined, deps.autostart, report);
+  };
   const store = deps.store ?? new DeviceStore(devicesPath(io.env));
   const hub = deps.hub ?? createHub(options, io, {
     ...(deps.engine ? { engine: true } : {}),
     ...(deps.stop ? { stop: deps.stop } : {}),
     devices: store,
-    onSignedIn: (account) => relay.join(account),
+    onSignedIn: async (account) => { await relay.join(account); startsWithTheComputer(); },
     onSignOut: async (account) => {
       relay.leave();
       await disconnectThisComputer(io.fetch, account, places.keyFile).catch((error: unknown) => { io.stderr.write(`navvied: this computer could not be removed from the account: ${whyOf(error)}\n`); });
@@ -227,7 +234,7 @@ export async function startHttpServer(options: Options, io: IO, deps: HttpDeps =
 
   const siteDeps = { fetch: io.fetch, account: () => readAccount(accountPath(io.env, options.config)), site: io.env.NAVVIED_SERVER ?? DEFAULT_SERVER, inCloud: () => runsInCloud(options, io.env),
     here: () => savedComputerId(places.keyFile) };
-  type Socket = { since: number; instance?: string; open?: string; isApp: boolean; admission: Admission; unwatch?: () => void; leave?: () => void; window?: Attached; cloud?: { target: string; headers: Record<string, string> }; tunnel?: Tunnel };
+  type Socket = { since: number | typeof FROM_NOW; instance?: string; open?: string; isApp: boolean; admission: Admission; unwatch?: () => void; leave?: () => void; window?: Attached; cloud?: { target: string; headers: Record<string, string> }; tunnel?: Tunnel };
   const route = async (incoming: Request, srv: Bun.Server<Socket>): Promise<Response | undefined> => {
     let req = incoming;
     const url = new URL(req.url);
@@ -240,11 +247,11 @@ export async function startHttpServer(options: Options, io: IO, deps: HttpDeps =
     if (url.pathname === "/ws") {
       if (!authorised(url, req)) return reply("unauthorised\n", 401, "text/plain");
       if (!originOk(req)) return reply("forbidden\n", 403, "text/plain");
-      const since = Number(url.searchParams.get("since"));
+      const asked = url.searchParams.get("since"), since = asked === FROM_NOW ? FROM_NOW : Number(asked);
       const instance = url.searchParams.get("instance") ?? undefined;
       const open = url.searchParams.get("open") ?? undefined;
       const chosen = protocolKey(req);
-      return srv.upgrade(req, { data: { since: Number.isFinite(since) && since > 0 ? since : 0, ...(instance ? { instance } : {}), ...(open ? { open } : {}), isApp: isApp(url, req), admission: admission(url, req) }, ...(chosen ? { headers: { "sec-websocket-protocol": chosen } } : {}) }) ? undefined : reply("expected a WebSocket\n", 426, "text/plain");
+      return srv.upgrade(req, { data: { since: since === FROM_NOW || (Number.isFinite(since) && since > 0) ? since : 0, ...(instance ? { instance } : {}), ...(open ? { open } : {}), isApp: isApp(url, req), admission: admission(url, req) }, ...(chosen ? { headers: { "sec-websocket-protocol": chosen } } : {}) }) ? undefined : reply("expected a WebSocket\n", 426, "text/plain");
     }
     if (url.pathname === SESSION_PATH || url.pathname === RELAY_PATH) {
       if (!originOk(req)) return reply("forbidden\n", 403, "text/plain");

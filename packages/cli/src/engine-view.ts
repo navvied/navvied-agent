@@ -1,4 +1,5 @@
 import { parseEvent, type EngineEvent, type Stamped } from "@navvied/protocol";
+import { FROM_NOW } from "@navvied/protocol";
 import type { ToHub } from "./providers/link.ts";
 
 const KEY_PROTOCOL = "navvied-key.";
@@ -13,11 +14,10 @@ export interface Seen { instance: string; seq: number; open?: string }
 
 export interface EngineView { send: ToHub; connected(): boolean; seen(): Seen | undefined; close(): void }
 
-const FROM_NOW_ON = Number.MAX_SAFE_INTEGER;
 
 export function viewEngine(at: EngineAddress, on: ViewEvents, seen?: Seen | "from now on"): Promise<EngineView> {
   const before = seen === "from now on" ? undefined : seen;
-  const since = seen === "from now on" ? FROM_NOW_ON : seen?.seq ?? 0;
+  const since = seen === "from now on" ? FROM_NOW : String(seen?.seq ?? 0);
   const address = `ws://127.0.0.1:${at.port}/ws?since=${since}${before ? `&instance=${encodeURIComponent(before.instance)}` : ""}${before?.open ? `&open=${encodeURIComponent(before.open)}` : ""}`;
   const socket = new WebSocket(address, [`${KEY_PROTOCOL}${at.token}`]);
   let known: Seen | undefined;

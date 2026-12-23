@@ -244,6 +244,7 @@ test("the macOS disk image is the bundler's own, made after the storage daemon i
 test("a release has one writer: it publishes a draft only after the command line and every desktop job succeeded and every file is attached", () => {
   const text = (p: string) => readFileSync(resolve(HERE, "../../.github/workflows", p), "utf8");
   const release = text("release.yml"), desktop = text("desktop.yml");
+  expect(release).toContain('--title "Navvied Agent $GITHUB_REF_NAME"');
   for (const w of [release, desktop, text("ci.yml")]) expect(w).not.toContain("continue-on-error");
   expect(desktop).toContain("  workflow_call:\n");
   expect(desktop).not.toMatch(/action-gh-release|gh release|tags: \[/);

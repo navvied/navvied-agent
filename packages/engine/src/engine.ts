@@ -1,6 +1,7 @@
 import { OriginBook, OriginWork, joinedOrigins, originsOf } from "./origins.ts";
 import { NotSaved } from "./file-lock.ts";
 import { RetryProvider, type RetryOptions } from "./providers/retry.ts";
+import { ModelSilent } from "./providers/net.ts";
 import { historyOf } from "./store.ts";
 import { dirname, join, relative, resolve } from "node:path";
 import { REFUSED, RecentIds, type McpPromptInfo, type ApprovalOption, type Command, type Effort, type EngineEvent, type FileNote, type ModelInfo, type PermMode, type PictureInfo, type PlanEntry, type QuestionItem, type PromptCommand, type SessionKind, type ScreenAsk, type UploadAsk, type PromptFrom, type ScreenOutcome, type StopReason, type ToolOutcome, type TurnTokens } from "@navvied/protocol";
@@ -18,7 +19,7 @@ import type { MediaFile, MediaShelf } from "./media/shelf.ts";
 import { extractByModel, extractByRules, type Proposal } from "./memory-extract.ts";
 import { approvalChange } from "./approval-change.ts";
 import { Jobs } from "./jobs.ts";
-import { DEFAULT_ASK_WAIT_S, MOST_QUESTIONS_PER_TURN, NOBODY_ANSWERS, QuestionBroker, answersText } from "./questions.ts";
+import { MOST_QUESTIONS_PER_TURN, NOBODY_ANSWERS, QuestionBroker, answersText } from "./questions.ts";
 import { isolate } from "./worktree.ts";
 import { McpAnswers, type McpHost } from "./mcp-host.ts";
 import { Sampler } from "./mcp-sampling.ts";
@@ -65,7 +66,7 @@ import { sourceOf, untrusted } from "./tools/untrusted.ts";
 import type { AgentDef } from "./agents.ts";
 import type { Media } from "./media/media.ts";
 import { RepeatWatch, repeatNote, repeatStop, stepKey } from "./repeat-watch.ts";
-import type { ComputerHelper, Message, ModelReply, Part, PeerBook, Provider, Recall, ScheduleBackend, SessionStore, Tool, ToolCall, ToolContext, WebProxy } from "./types.ts";
+import type { ComputerHelper, EngineLogEntry, Message, ModelReply, Part, PeerBook, Provider, Recall, ScheduleBackend, SessionStore, Tool, ToolCall, ToolContext, WebProxy } from "./types.ts";
 
 /** What the engine asks of the connected programs for a person: their prompts, and the text of one. */
 interface McpPrompts { prompts(): Promise<McpPromptInfo[]>; prompt(server: string, name: string, args: Record<string, string>, signal: AbortSignal): Promise<string> }
@@ -102,6 +103,7 @@ export interface EngineOptions {
   /** The model is a small one that runs here: it gets few tools and a short prompt. Decided by the model, never by its window: a hosted model with a short window still gets every tool, with shorter results. */
   small?: boolean;
   emit: (event: EngineEvent) => void;
+  log?: (entry: EngineLogEntry) => void;
   store?: SessionStore;
   /** Continue a saved session (needs `store`). */
   sessionId?: string;
@@ -126,10 +128,8 @@ export interface EngineOptions {
   escalate?: (question: ApprovalAsk) => Promise<ApprovalAnswer>;
   /** Whether a person is looking at this conversation right now (a window or a terminal is attached). Without it nobody is: a question is not waited for. */
   attended?: () => boolean;
-  /** How long a question waits for the person, in milliseconds (default: ten minutes with a window attached, no wait without). */
+  /** How long a question waits for the person, in milliseconds (default: until it is answered or the turn is stopped). */
   askWaitMs?: number;
-  /** What helpers may use: how many work at once, how many steps and how many seconds each may take. */
-  helperLimits?: { parallel?: number; steps?: number; seconds?: number };
   /** The person's earlier conversations, for the Recall tool. */
   recall?: Recall;
   /** Where the Schedule tool keeps its jobs; without it the tool is not offered. */
@@ -196,6 +196,10 @@ export interface EngineOptions {
   model?: ModelInfo;
 }
 
+type LogLine = EngineLogEntry extends infer E ? (E extends unknown ? Omit<E, "conversation"> : never) : never;
+const LOGGED_ERROR_CHARS = 300;
+const THE_MODEL = "The model";
+
 interface Queued { qid?: string; text: string; images: NonNullable<PromptCommand["images"]>; attached?: string; parts?: Part[]; files?: FileNote[]; from?: PromptFrom; grants?: readonly string[] }
 
 /** `{"path": "...", "limit": 0}`: what a call to a tool looks like, from its parameter schema. */
@@ -223,12 +227,9 @@ export const SMALL_WINDOW = 40_000;
 /** How many turns the news of commands may start before the person writes again, and the least time between two. */
 const MOST_WAKES = 12;
 const WAKE_GAP_MS = 2000;
-/** The steps a helper may take before it must answer. */
 /** How often what a running command printed is sent on, and the most of it that is. */
 const LIVE_EVERY_MS = 150;
 const LIVE_MOST = 200_000;
-const HELPER_PARALLEL = 4;
-const HELPER_SECONDS = 600;
 const NOT_FOR_PROGRAMS = new Set([AGENT_TOOL_NAME]);
 /** What every helper is told about its answer: the one who asked reads only that. */
 const HELPER_RULE = "Answer with what you found, with file paths and line numbers. No preamble and no list of what you did.";
@@ -314,8 +315,6 @@ export class Engine implements AgentEngine, LentTools {
   #questionEnd: "none" | "answered" | "nobody" = "none";
   #sinceAnswer = 0;
   /** Helpers at work: how many hold a place, who waits for one, and the ones started in the background (to stop them). */
-  #helpersBusy = 0;
-  readonly #helperQueue: (() => void)[] = [];
   readonly #background = new Map<string, AbortController>();
   /** Each background helper until its answer has been handed to the conversation (see {@link idle}). */
   readonly #helpers = new Set<Promise<void>>();
@@ -450,6 +449,7 @@ export class Engine implements AgentEngine, LentTools {
       case "compact": return this.#compactCommand();
       case "model": return this.#useModel(cmd.id);
       case "effort": return this.#setEffort(cmd.level);
+      case "mode": if (this.#kind === "agent") { this.#gate.mode.choose(cmd.mode, originsOf(grant)); this.#announce(); } return;
       case "load": return this.#load(cmd.id);
       case "sessions": return this.#emit({ ev: "sessions", items: this.#o.store?.list?.() ?? [] });
       case "checkpoints": return this.#listCheckpoints();
@@ -630,6 +630,7 @@ export class Engine implements AgentEngine, LentTools {
   }
 
   #prompt(cmd: PromptCommand, from: readonly string[] = []): void {
+    this.#log({ at: "prompt", ...(cmd.qid ? { qid: cmd.qid } : {}) });
     const grants = this.#origins.bornWith(from);
     if (!this.#origins.book.allows(grants)) {
       if (this.#o.bornOf?.length) this.#emit({ ev: "done", stop: "cancelled" });
@@ -638,7 +639,7 @@ export class Engine implements AgentEngine, LentTools {
     this.#origins.hold(grants);
     if (cmd.qid && !this.#qids.isNew(cmd.qid)) return;
     this.#wakes = 0;
-    if (cmd.mode && this.#kind === "agent") this.#gate.mode.choose(cmd.mode, grants);
+    if (cmd.mode && this.#kind === "agent" && cmd.mode !== this.#mode) { this.#gate.mode.choose(cmd.mode, grants); this.#announce(); }
     if (cmd.effort) this.#effort = cmd.effort;
     const item: Queued = { text: cmd.text, images: cmd.images ?? [], ...(cmd.qid ? { qid: cmd.qid } : {}), ...(cmd.from ? { from: cmd.from } : {}), ...(grants.length ? { grants } : {}) };
     this.#attach(item, cmd);
@@ -764,7 +765,7 @@ export class Engine implements AgentEngine, LentTools {
   #announce(): void {
     const sw = this.#o.switcher;
     this.#emit({
-      ev: "caps", steer: true, ...(this.#kind === "agent" ? { questions: true as const } : {}), ...(this.#kind === "chat" ? { kind: "chat" as const, modes: [] } : { modes: ["ask", "edits", "plan", "auto", "bypass"] as PermMode[], defaultMode: "auto" as const }), compact: true,
+      ev: "caps", steer: true, ...(this.#kind === "agent" ? { questions: true as const } : {}), ...(this.#kind === "chat" ? { kind: "chat" as const, modes: [] } : { modes: ["ask", "edits", "plan", "auto", "bypass"] as PermMode[], defaultMode: "auto" as const, mode: this.#mode }), compact: true,
       ...(this.#o.checkpoints && this.#kind === "agent" ? { checkpoints: true } : {}),
       ...(sw ? { models: sw.models.map((m) => ({ ...m, current: m.id === (this.#wantModel ?? this.#model) })) } : this.#o.model ? { models: [{ ...this.#o.model, current: true }] } : {}),
       ...(this.#efforts?.length ? { efforts: this.#efforts } : {}),
@@ -879,6 +880,7 @@ export class Engine implements AgentEngine, LentTools {
   }
 
   async #turn(first: Queued): Promise<void> {
+    const began = Date.now();
     this.#cancelled = false;
     this.#keepsQueue = false;
     this.#origins.turnBegins();
@@ -911,7 +913,7 @@ export class Engine implements AgentEngine, LentTools {
     } catch (e) {
       if (this.#cancelled) stop = "cancelled";
       else {
-        const message = e instanceof Error ? e.message : String(e);
+        const message = e instanceof ModelSilent ? e.words(this.#modelName()) : e instanceof Error ? e.message : String(e);
         this.#emit({ ev: "error", msg: REFUSES_PICTURES.test(message) && this.#learnBlind() ? BLIND : message });
         stop = "error";
       }
@@ -928,6 +930,7 @@ export class Engine implements AgentEngine, LentTools {
       const rest = stop === "end_turn" ? this.#queue.shift() ?? again ?? this.#woken() : this.#keepsQueue && stop === "cancelled" ? this.#queue.shift() : undefined;
       this.#origins.turnBegins();
       if (!rest) { this.#busy = false; this.#dropQueue(); }
+      this.#log({ at: "turn_end", stop, ms: Date.now() - began });
       this.#emit({ ev: "done", stop });
       if (rest) { this.#running = this.#turn(rest); await this.#running; }
     }
@@ -1061,6 +1064,9 @@ export class Engine implements AgentEngine, LentTools {
       let thinkingSince: number | undefined;
       const endThought = (): void => { if (thinkingSince !== undefined) { this.#emit({ ev: "thought_end", ms: Date.now() - thinkingSince }); thinkingSince = undefined; } };
       const said = (text: string): void => { if (text) { endThought(); this.#emit({ ev: "text", text }); } };
+      let calledAt = 0;
+      let heard = true;
+      const hear = (): void => { if (!heard) { heard = true; this.#log({ at: "first_token", ms: Date.now() - calledAt }); } };
       const ask = (effort: Effort | undefined): Promise<ModelReply> => this.#provider.stream(
         {
           system: systemPrompt({ cwd: this.#o.cwd, platform: process.platform, date: (this.#o.now?.() ?? new Date()).toISOString().slice(0, 10), ...(this.#persona ? { persona: this.#persona } : {}), ...(this.#noting.length && !this.#keptByModel ? { noted: this.#noting } : {}), ...(this.#reference ? { reference: this.#reference } : {}), tools: tools.map((t) => t.name), ...(also.length ? { also } : {}), ...(finished.length ? { finished } : {}), ...(instructions ? { instructions } : {}), ...(skills.length ? { skills: skillsPrompt(skills, small)! } : {}), small, ...(this.#kind === "chat" ? { kind: "chat" as const, sandboxed: this.#o.sandboxed === true } : {}) }, this.#mode) + (this.#noTools.has(this.#model ?? "") ? `\n\n${toolsInPrompt(tools)}` : ""),
@@ -1070,13 +1076,13 @@ export class Engine implements AgentEngine, LentTools {
         },
         this.#abort.signal,
         {
-          text: (text) => said(written.push(text)),
-          thought: (text) => { thinkingSince ??= Date.now(); this.#emit({ ev: "thought", text }); },
-          toolStarted: (id, name) => { endThought(); if (name !== PLAN_TOOL_NAME) this.#emit({ ev: "tool", id, name, status: "running", progress: 0 }); },
+          text: (text) => { hear(); said(written.push(text)); },
+          thought: (text) => { hear(); thinkingSince ??= Date.now(); this.#emit({ ev: "thought", text }); },
+          toolStarted: (id, name) => { hear(); endThought(); if (name !== PLAN_TOOL_NAME) this.#emit({ ev: "tool", id, name, status: "running", progress: 0 }); },
           retry: (info) => this.#emit({ ev: "retry", ...info }),
+          calling: (target) => { calledAt = Date.now(); heard = false; this.#log({ at: "model_call", ...target }); },
         },
       );
-      // A server that does not know the effort field answers 400; the same request goes again without it, once, and the model is taken as one without an effort setting.
       let model: ModelReply;
       try { model = await ask(this.#effort); }
       catch (e) {
@@ -1085,12 +1091,10 @@ export class Engine implements AgentEngine, LentTools {
         else throw e;
       }
 
-      // The model has the news only once its request has gone through: a request that failed does not use it up.
       this.#jobs.told(news.map((n) => n.id));
       said(written.finish());
       endThought();
       let reply: ModelReply = written.calls.length || written.shown !== model.content ? { ...model, content: written.shown, calls: [...model.calls, ...written.calls] } : model;
-      // A model that cannot call tools may end its reply with `$ command` lines: they become one Bash call, when Bash is offered.
       const typed = !reply.calls.length && tools.some((t) => t.name === "Bash") ? dollarCommand(reply.content) : undefined;
       if (typed) reply = { ...reply, calls: [{ id: `text${this.#messages.length}_$`, name: "Bash", arguments: JSON.stringify({ command: typed }) }] };
       this.#lastContext = reply.usage?.prompt || estimateTokens(this.#messages);
@@ -1110,13 +1114,7 @@ export class Engine implements AgentEngine, LentTools {
       this.#sinceTodo++;
       this.#sinceAnswer += reply.calls.length;
 
-      // Helpers (and other tools that only read) asked for in the same step run side by side; anything that may change something runs alone and in order, because it may need an answer from the person.
-      const writesLater = (c: ToolCall): boolean => { // a helper allowed to change things must not run beside another one
-        if (c.name !== AGENT_TOOL_NAME || (this.#mode !== "auto" && this.#mode !== "bypass")) return false;
-        const named = parseLenient(c.arguments)?.agent;
-        return typeof named === "string" && !!this.#o.agents?.find((d) => d.name === named)?.tools;
-      };
-      const together = reply.calls.length > 1 && reply.calls.every((c) => { const t = tools.find((x) => x.name === c.name); return t?.readOnly === true && !writesLater(c); });
+      const together = reply.calls.length > 1 && reply.calls.every((c) => { const t = tools.find((x) => x.name === c.name); return t?.readOnly === true; });
       if (together) {
         const outputs = await Promise.all(reply.calls.map((call) => (this.#cancelled ? "[interrupted]" : this.#runTool(call, tools))));
         reply.calls.forEach((call, i) => this.#answer(call, outputs[i]!));
@@ -1174,7 +1172,7 @@ export class Engine implements AgentEngine, LentTools {
     this.#notify("approval", ask.title);
     const withdrawn = (): void => { this.#gate.approvals.answer(id, DENY, undefined, true); };
     gone?.addEventListener("abort", withdrawn, { once: true });
-    return answer.finally(() => gone?.removeEventListener("abort", withdrawn));
+    return answer.finally(() => { gone?.removeEventListener("abort", withdrawn); this.#emit({ ev: "settled", id }); });
   }
 
   /** Whether a person can answer a question now. */
@@ -1206,12 +1204,12 @@ export class Engine implements AgentEngine, LentTools {
     const { id, answer } = this.#questions.open();
     this.#emit({ ev: "question", id, questions, tool });
     this.#notify("question", questions[0]?.question ?? "The agent has a question");
-    const wait = this.#o.askWaitMs ?? DEFAULT_ASK_WAIT_S * 1000;
+    const wait = this.#o.askWaitMs ?? 0;
     const timer = wait > 0 ? setTimeout(() => { if (!tool.startsWith("mcp:") && !this.#o.gate) this.#expired.set(id, questions); for (const old of [...this.#expired.keys()].slice(0, -20)) this.#expired.delete(old); this.#questions.close(id); }, wait) : undefined;
     const stop = (): void => this.#questions.close(id);
     signal.addEventListener("abort", stop, { once: true });
     try { return await answer; }
-    finally { clearTimeout(timer); signal.removeEventListener("abort", stop); }
+    finally { clearTimeout(timer); signal.removeEventListener("abort", stop); this.#emit({ ev: "settled", id }); }
   }
 
   /** The task list as the last TodoWrite of a saved conversation left it. */
@@ -1280,16 +1278,6 @@ export class Engine implements AgentEngine, LentTools {
     return true;
   }
 
-  /** Waits until fewer than the most helpers are working, then holds a place until `fn` ends. `held`: the place was taken already. */
-  async #inSlot<T>(fn: () => Promise<T>, held = false): Promise<T> {
-    const most = this.#o.helperLimits?.parallel ?? HELPER_PARALLEL;
-    if (!held) {
-      while (this.#helpersBusy >= most) await new Promise<void>((r) => this.#helperQueue.push(r));
-      this.#helpersBusy++;
-    }
-    try { return await fn(); } finally { this.#helpersBusy--; this.#helperQueue.shift()?.(); }
-  }
-
   #relayApproval(ask: ApprovalAsk, parent: string, answeredBy: (origins: readonly string[]) => void): Promise<ApprovalAnswer> {
     const asked = this.#relay.then(() => this.#approve({ ...ask, title: `A helper asks: ${ask.title}`, tool: `${parent}.${ask.tool}` })).then((given) => { answeredBy(originsOf(given.by)); return given; });
     this.#relay = asked.catch(() => undefined);
@@ -1298,17 +1286,13 @@ export class Engine implements AgentEngine, LentTools {
 
   async #delegate(parent: string, task: { description: string; prompt: string; agent?: string; background?: boolean }, signal: AbortSignal): Promise<string> {
     const def = task.agent ? this.#o.agents?.find((a) => a.name === task.agent) : undefined;
-    const writes = !!def?.tools && (this.#mode === "auto" || this.#mode === "bypass");
-    if (!task.background) return this.#inSlot(() => this.#helper(parent, task, def, writes, signal, true, (by) => this.#origins.atWorkOn(by)));
-    if (writes && def?.isolation !== "worktree") return "Error: a helper that changes files works in the foreground, or in a copy of the project (isolation: worktree in its definition), never in the background beside you.";
-    const most = this.#o.helperLimits?.parallel ?? HELPER_PARALLEL;
-    if (this.#helpersBusy >= most) return `Error: ${most} helpers are already working. Wait for one to finish, or ask in the foreground.`;
-    this.#helpersBusy++;
+    const writes = this.#mode !== "plan";
+    if (!task.background) return this.#helper(parent, task, def, writes, signal, true, (by) => this.#origins.atWorkOn(by));
     const id = `helper${this.#nextHelper++}`;
     const own = new AbortController();
     this.#background.set(id, own);
     this.#origins.helperStarted(id);
-    const worked = this.#inSlot(() => this.#helper(parent, task, def, writes, own.signal, false, (by) => this.#origins.helperJoined(id, by)), true);
+    const worked = this.#helper(parent, task, def, writes, own.signal, false, (by) => this.#origins.helperJoined(id, by));
     const handed: Promise<void> = worked.catch((e: unknown) => `Error: the helper could not finish: ${e instanceof Error ? e.message : String(e)}`).then((result) => {
       this.#background.delete(id);
       this.#helpers.delete(handed);
@@ -1324,16 +1308,12 @@ export class Engine implements AgentEngine, LentTools {
   async #helper(parent: string, task: { description: string; prompt: string; agent?: string }, def: AgentDef | undefined, writes: boolean, signal: AbortSignal, shown: boolean, answeredBy: (origins: readonly string[]) => void): Promise<string> {
     let answer = "";
     let steps = 0;
-    const limits = this.#o.helperLimits ?? {};
     const copy = writes && def?.isolation === "worktree" ? await isolate(this.#o.cwd) : undefined;
     if (copy && "error" in copy) return `Error: ${copy.error}`;
-    const allowed = def?.tools ? this.#on.filter((t) => def.tools!.includes(t.name) && !NOT_FOR_HELPERS.has(t.name) && (writes || t.readOnly)) : this.#on.filter((t) => t.readOnly && !NOT_FOR_HELPERS.has(t.name));
-    const own = new AbortController();
-    let late = false;
-    const timer = setTimeout(() => { late = true; own.abort(); }, (limits.seconds ?? HELPER_SECONDS) * 1000);
+    const allowed = this.#on.filter((t) => (!def?.tools || def.tools.includes(t.name)) && !NOT_FOR_HELPERS.has(t.name) && (writes || t.readOnly));
     const helper = new Engine({
       home: this.#paths.home!,
-      provider: this.#provider, originBook: this.#origins.book, bornOf: this.#origins.current(), cwd: copy?.dir ?? this.#o.cwd, window: this.#window, small: this.#small, heartbeatMs: 0, ...(limits.steps ? { maxSteps: limits.steps } : {}),
+      provider: this.#provider, originBook: this.#origins.book, bornOf: this.#origins.current(), cwd: copy?.dir ?? this.#o.cwd, window: this.#window, small: this.#small, heartbeatMs: 0,
       allowPrivateNetwork: this.#o.allowPrivateNetwork, noQuestions: true,
       ...(this.#o.noQuestions ? {} : { escalate: (ask: ApprovalAsk) => this.#relayApproval(ask, parent, answeredBy) }),
       tools: allowed,
@@ -1353,13 +1333,12 @@ export class Engine implements AgentEngine, LentTools {
     });
     const stop = (): void => helper.handle({ cmd: "cancel" });
     signal.addEventListener("abort", stop, { once: true });
-    own.signal.addEventListener("abort", stop, { once: true });
     let said: string;
     try {
-      helper.handle({ cmd: "prompt", text: task.prompt, mode: "auto" });
+      helper.handle({ cmd: "prompt", text: task.prompt, mode: this.#mode });
       await helper.idle();
-      said = signal.aborted ? "[interrupted]" : (answer.trim() || (steps ? "The helper looked around but wrote no answer." : "The helper wrote no answer.")) + (late ? `\n[the helper ran out of time (${limits.seconds ?? HELPER_SECONDS} seconds)]` : "");
-    } finally { clearTimeout(timer); signal.removeEventListener("abort", stop); await helper.shutdown(); }
+      said = signal.aborted ? "[interrupted]" : (answer.trim() || (steps ? "The helper looked around but wrote no answer." : "The helper wrote no answer."));
+    } finally { signal.removeEventListener("abort", stop); await helper.shutdown(); }
     return `${said}${copy ? await copy.finish() : ""}`;
   }
 
@@ -1533,6 +1512,7 @@ export class Engine implements AgentEngine, LentTools {
       const summed = joinedOrigins(next[0]?.origins, ...this.#messages.filter((m) => !next.includes(m)).map((m) => m.origins));
       if (next[0] && summed.length) next[0] = { ...next[0], origins: summed };
       this.#messages = next;
+      this.#emit({ ev: "summarized" });
       this.#files.forgetShown();
       this.#lastContext = estimateTokens(next);
       this.#emit({ ev: "usage", ctx: this.#lastContext, win: this.#window, out: 0 });
@@ -1652,5 +1632,16 @@ export class Engine implements AgentEngine, LentTools {
     return h.count ? `${h.text}\n[${h.count} secret ${h.count === 1 ? "value is" : "values are"} hidden as [hidden:N] marks; write a mark in Edit or Write to keep that value as it is]` : h.text;
   }
 
-  #emit(event: EngineEvent): void { attempt(() => this.#o.emit(event)); }
+  #emit(event: EngineEvent): void {
+    if (event.ev === "error") this.#log({ at: "error", msg: hideSecrets(event.msg, this.#secrets()).slice(0, LOGGED_ERROR_CHARS) });
+    else if (event.ev === "retry") this.#log({ at: "retry", reason: event.reason, attempt: event.attempt, of: event.of });
+    attempt(() => this.#o.emit(event));
+  }
+
+  #log(entry: LogLine): void { if (this.#o.log) attempt(() => this.#o.log!({ conversation: this.sessionId, ...entry } as EngineLogEntry)); }
+
+  #modelName(): string {
+    const info = this.#o.switcher ? this.#o.switcher.models.find((m) => m.id === this.#model) : this.#o.model;
+    return info?.name ?? THE_MODEL;
+  }
 }

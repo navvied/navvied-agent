@@ -16,6 +16,7 @@ export const LIMITS = {
   paths: 100,
   pathLength: 4096,
   id: 200,
+  historyPage: 200,
 } as const;
 
 /** The largest a prompt command's own JSON can be: its text plus every attachment at the limit (images and files share one cap). */
@@ -107,6 +108,7 @@ function validateOne(raw: unknown): Result<Command> {
       if (raw.files !== undefined) { const r = files(raw.files); if (!r.ok) return r; if (r.value.length) cmd.files = r.value; }
       if ((cmd.images?.length ?? 0) + (cmd.files?.length ?? 0) > LIMITS.attachments) return fail(`at most ${LIMITS.attachments} images and files per prompt`);
       if (raw.effort !== undefined) { if (!EFFORTS.includes(raw.effort as Effort)) return fail(`prompt.effort must be one of ${EFFORTS.join(", ")}`); cmd.effort = raw.effort as Effort; }
+      if (typeof raw.conversation === "string" && /^[A-Za-z0-9_-]{1,80}$/.test(raw.conversation)) cmd.conversation = raw.conversation;
       if (raw.mode !== undefined) { if (!PERM_MODES.includes(raw.mode as PermMode)) return fail(`prompt.mode must be one of ${PERM_MODES.join(", ")}`); cmd.mode = raw.mode as PermMode; }
       if (raw.questions === true) cmd.questions = true;
       if (raw.paths !== undefined) {
@@ -127,6 +129,9 @@ function validateOne(raw: unknown): Result<Command> {
     case "model":
       if (!isId(raw.id)) return fail("model needs an id");
       return ok({ cmd: "model", id: raw.id });
+    case "mode":
+      if (!PERM_MODES.includes(raw.mode as PermMode)) return fail(`mode.mode must be one of ${PERM_MODES.join(", ")}`);
+      return ok({ cmd: "mode", mode: raw.mode as PermMode });
     case "effort":
       if (raw.level !== "auto" && !EFFORTS.includes(raw.level as Effort)) return fail(`effort.level must be auto or one of ${EFFORTS.join(", ")}`);
       return ok({ cmd: "effort", level: raw.level as Effort | "auto" });
@@ -147,7 +152,12 @@ function validateOne(raw: unknown): Result<Command> {
     case "load":
       if (!isId(raw.id)) return fail("load needs an id");
       return ok({ cmd: "load", id: raw.id });
-    case "sessions": return ok({ cmd: "sessions", ...(raw.archived === true ? { archived: true } : {}) });
+    case "history":
+      if (!isId(raw.id)) return fail("history needs an id");
+      if (!Number.isInteger(raw.before) || (raw.before as number) < 0) return fail("history.before must be the index of an item");
+      if (raw.limit !== undefined && (!Number.isInteger(raw.limit) || (raw.limit as number) < 1 || (raw.limit as number) > LIMITS.historyPage)) return fail(`history.limit must be from 1 to ${LIMITS.historyPage}`);
+      return ok({ cmd: "history", id: raw.id, before: raw.before as number, ...(raw.limit !== undefined ? { limit: raw.limit as number } : {}) });
+    case "sessions": return ok({ cmd: "sessions", ...(raw.archived === true ? { archived: true } : {}), ...(typeof raw.before === "number" && Number.isFinite(raw.before) ? { before: raw.before } : {}) });
     case "receive": {
       if (!isId(raw.id)) return fail("receive needs an id");
       if (typeof raw.title !== "string" || raw.title.length > 200) return fail("receive.title must be text");
@@ -292,7 +302,7 @@ function validateOne(raw: unknown): Result<Command> {
     case "engine.stop":
       if (raw.whenIdle !== undefined && raw.whenIdle !== true) return fail("engine.stop.whenIdle must be true when it is given");
       if (raw.waitSeconds !== undefined && !(Number.isInteger(raw.waitSeconds) && (raw.waitSeconds as number) >= 0 && (raw.waitSeconds as number) <= MOST_STOP_WAIT_S)) return fail(`engine.stop.waitSeconds must be a whole number from 0 to ${MOST_STOP_WAIT_S}`);
-      return ok({ cmd: "engine.stop", ...(raw.ifAlone === true ? { ifAlone: true } : {}), ...(raw.whenIdle ? { whenIdle: true as const } : {}), ...(raw.waitSeconds !== undefined ? { waitSeconds: raw.waitSeconds as number } : {}) });
+      return ok({ cmd: "engine.stop", ...(raw.whenIdle ? { whenIdle: true as const } : {}), ...(raw.waitSeconds !== undefined ? { waitSeconds: raw.waitSeconds as number } : {}) });
     case "devices": return ok({ cmd: "devices" });
     case "devices.remove":
       if (typeof raw.id !== "string" || !/^[A-Za-z0-9_:-]{1,200}$/.test(raw.id)) return fail("devices.remove needs the id of a device");

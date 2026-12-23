@@ -29,7 +29,6 @@ export interface SkillInfo {
 }
 
 export const NAME = /^[a-z0-9][a-z0-9-]{0,63}$/;
-const MAX_BODY = 30_000;
 const DESCRIPTION = 300;
 
 export const skillHash = (text: string): string => createHash("sha256").update(text).digest("hex").slice(0, 16);
@@ -81,9 +80,8 @@ export function loadSkills(dirs: { user?: string; project?: string[]; /** Folder
 /** What to read: the instructions, and the names of any other files in the folder, which can be read with Read. */
 export function readSkill(skill: SkillInfo): string {
   const body = parseFrontmatter(readFileSync(join(skill.dir, "SKILL.md"), "utf8")).body.trim();
-  const others = readdirSync(skill.dir).filter((f) => f !== "SKILL.md").slice(0, 30);
-  const text = body.length > MAX_BODY ? `${body.slice(0, MAX_BODY)}\n… [shortened]` : body;
-  return `# Skill: ${skill.name}\n\n${text}${others.length ? `\n\nFiles next to this skill, in ${skill.dir}: ${others.join(", ")}` : ""}`;
+  const others = readdirSync(skill.dir).filter((f) => f !== "SKILL.md");
+  return `# Skill: ${skill.name}\n\n${body}${others.length ? `\n\nFiles next to this skill, in ${skill.dir}: ${others.join(", ")}` : ""}`;
 }
 
 /** The skills the model may load: not switched off for it, and accepted by the person. */

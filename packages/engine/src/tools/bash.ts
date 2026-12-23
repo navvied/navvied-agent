@@ -77,7 +77,7 @@ async function runOne(a: Record<string, unknown>, ctx: ToolContext): Promise<str
     const current = (): Launch => launch;
     const guarded = (): boolean => { const l = current(); return l.confined && l.guarded; };
     const withLine = (text: string): string => { const l = current().line; return l ? `${text}\n${l}` : text; };
-    if (a.interactive === true || a.run_in_background === true) { const full = ctx.jobs.room(); if (full) return full; }
+    if (a.interactive === true || a.run_in_background === true) ctx.jobs.forgetFinished();
     if (a.interactive === true) {
       if (ctx.backend && ctx.backend.id !== "local") return `Error: a program you type to runs on this computer only, and commands are set to run elsewhere. Retry without interactive: ${example({ command })}`;
       const job = ctx.jobs.start(argv(false), where.cwd, str(a.description) || command.slice(0, 80), scriptEnv(), true, undefined, guarded());

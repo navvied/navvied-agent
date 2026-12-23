@@ -34,7 +34,9 @@ describe("serve --stdio", () => {
     expect(all.filter((e) => e.ev === "text").map((e) => (e as { text: string }).text).join("")).toBe("all done here");
     const numbers = all.flatMap((e) => ("seq" in e ? [Number(e.seq)] : []));
     expect(numbers).toEqual([...new Set(numbers)].sort((a, b) => a - b));
-    expect(f.err()).toBe(""); // stdout carries the protocol; stderr stays quiet
+    const logged = f.err().trim().split("\n").map((line) => line.split(" ")[1]);
+    expect(logged).toEqual(["prompt", "model_call", "first_token", "turn_end"]);
+    expect(f.err()).not.toContain("hello");
   });
 
   test("bad input never crashes the server: it answers with an error event and carries on", async () => {

@@ -2,7 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { main } from "../src/main.ts";
 import { askToPair } from "../src/commands/web.ts";
 import { connectLink } from "../src/connect-link.ts";
-import { fakeIO, fakeSystem, remove, startMockModel, tempDir, until } from "./helpers.ts";
+import { fakeIO, fakeSystem, remove, startMockModel, stopEngines, tempDir, until } from "./helpers.ts";
 
 const mock = startMockModel();
 const dirs: string[] = [];
@@ -15,7 +15,7 @@ const env = () => {
 };
 
 describe("navvied web", () => {
-  test("starts the engine, opens the page with the address and key after the #, and stops on Ctrl+C", async () => {
+  test("starts the engine, opens the page with the address and key after the #, and on Ctrl+C ends while the engine stays for the page", async () => {
     const system = fakeSystem();
     const f = fakeIO({ env: env(), system });
     const running = main(["web", "--site", "https://beta.example"], f.io);
@@ -32,7 +32,8 @@ describe("navvied web", () => {
     expect(f.err()).toContain("It will ask you here");
     f.interrupt();
     expect(await running).toBe(0);
-    await expect(fetch(`${params.get("connect")}/api/info`)).rejects.toThrow();
+    expect((await fetch(`${params.get("connect")}/api/info`, { headers: { authorization: `Bearer ${params.get("key")}` } })).status).toBe(200);
+    await stopEngines();
   });
   test("refuses a site that is not a plain web address", async () => {
     const f = fakeIO({ env: env() });

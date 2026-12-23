@@ -3,7 +3,6 @@ import type { QuestionItem } from "@navvied/protocol";
 /** Most questions one turn may ask: a page that makes the model ask again and again gets no more after this. */
 export const MOST_QUESTIONS_PER_TURN = 3;
 /** How long a window is waited for when one is attached (seconds), unless the program says otherwise. */
-export const DEFAULT_ASK_WAIT_S = 600;
 
 /** What the model is told when nobody can answer: it must go on, and say what it assumed. */
 export const NOBODY_ANSWERS = "Nobody can answer now: pick the most reasonable option, say what you assumed, and do the work.";

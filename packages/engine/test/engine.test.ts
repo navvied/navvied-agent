@@ -419,6 +419,7 @@ describe("context and compaction", () => {
     expect(t.find((e) => e.ev === "usage")!).toMatchObject({ out: 0 });
     expect((t.find((e) => e.ev === "usage") as { ctx: number }).ctx).toBeLessThan(before);
     expect(t.at(-1)).toEqual({ ev: "done", stop: "compacted" });
+    expect(t.filter((e) => e.ev === "summarized")).toHaveLength(1);
     expect(r.provider.summaries.length).toBe(1);
     await r.turn(prompt("after"));
     const head = r.provider.requests.at(-1)!.messages[0]!;
@@ -431,6 +432,7 @@ describe("context and compaction", () => {
     await r.turn(prompt("hi"));
     const t = await r.turn({ cmd: "compact" });
     expect(t.some((e) => e.ev === "error" && /Nothing to compact/.test(e.msg))).toBe(true);
+    expect(t.some((e) => e.ev === "summarized")).toBe(false);
     expect(t.at(-1)).toEqual({ ev: "done", stop: "error" });
     r.cleanup();
   });

@@ -1,6 +1,6 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { Jobs, defaultTools } from "../src/index.ts";
-import { MOST_JOBS } from "../src/jobs.ts";
+import { KEPT_FINISHED } from "../src/jobs.ts";
 import type { ToolContext } from "../src/types.ts";
 import { HOOK_MS, cleanupAll, prompt, rig } from "./helpers.ts";
 
@@ -71,27 +71,25 @@ describe("the news reaches the model, once", () => {
 
 describe("how many commands are kept", () => {
   const ctx = (jobs: Jobs): ToolContext => ({ cwd: process.cwd(), signal: new AbortController().signal, emit: () => undefined, allowPrivateNetwork: false, jobs });
-  test("when all of the most are running, another is refused with the way to make room", async () => {
+  test("as many commands run in the background as are started; none is refused", async () => {
     const jobs = new Jobs(() => undefined);
     const c = ctx(jobs);
-    for (let i = 0; i < MOST_JOBS; i++) await tool("Bash").run({ command: `sleep ${20 + i}`, run_in_background: true, description: `sleeper ${i}` }, c);
-    const refused = await tool("Bash").run({ command: "echo more", run_in_background: true }, c);
-    expect(refused).toBe(`Error: ${MOST_JOBS} commands are already running in the background. Stop one with KillShell first (job1, the oldest, is "sleeper 0"): KillShell {"job_id": "job1"}. Then start this again.`);
-    expect(jobs.list().length).toBe(MOST_JOBS);
-    expect(await tool("Bash").run({ command: "python3 -q", interactive: true }, c)).toContain("already running in the background");
-    await tool("KillShell").run({ job_id: "job1" }, c);
-    await waitFor(() => jobs.list()[0]!.status !== "running");
-    expect(await tool("Bash").run({ command: "echo room", run_in_background: true }, c)).toContain("Started job17");
+    for (let i = 0; i < 40; i++) expect(await tool("Bash").run({ command: `sleep ${20 + i}`, run_in_background: true, description: `sleeper ${i}` }, c)).toContain(`Started job${i + 1}`);
+    expect(jobs.list().filter((j) => j.status === "running").length).toBe(40);
     jobs.close();
   }, 30_000);
-  test("finished ones are forgotten, the oldest first, to make room, and running ones never are", async () => {
+  test("finished ones are forgotten, the oldest first, beyond how many are kept, and running ones never are", async () => {
     const jobs = new Jobs(() => undefined);
-    for (let i = 0; i < MOST_JOBS; i++) jobs.start(node(i === 5 ? "setTimeout(() => {}, 20000)" : "0"), process.cwd(), `job number ${i}`);
-    await waitFor(() => jobs.list().filter((j) => j.status !== "running").length === MOST_JOBS - 1);
-    expect(jobs.room()).toBeUndefined();
-    expect(jobs.list().length).toBe(MOST_JOBS - 1);
+    for (let i = 0; i < KEPT_FINISHED + 1; i++) jobs.start(node(i === 5 ? "setTimeout(() => {}, 20000)" : "0"), process.cwd(), `job number ${i}`);
+    await waitFor(() => jobs.list().filter((j) => j.status !== "running").length === KEPT_FINISHED);
+    jobs.forgetFinished();
     expect(jobs.list().some((j) => j.id === "job6")).toBe(true);
+    expect(jobs.list().filter((j) => j.status !== "running").length).toBe(KEPT_FINISHED);
+    jobs.start(node("0"), process.cwd(), "one more");
+    await waitFor(() => jobs.list().filter((j) => j.status !== "running").length === KEPT_FINISHED + 1);
+    jobs.forgetFinished();
     expect(jobs.list().some((j) => j.id === "job1")).toBe(false);
+    expect(jobs.list().filter((j) => j.status !== "running").length).toBe(KEPT_FINISHED);
     jobs.close();
   }, 30_000);
 });

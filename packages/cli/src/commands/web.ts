@@ -7,7 +7,7 @@ import type { EngineEvent } from "@navvied/protocol";
 import { isConfigured } from "../config.ts";
 import { leaveEngine } from "../conversation.ts";
 import { viewEngine, type EngineView } from "../engine-view.ts";
-import { engineRuns, reachEngine } from "../reach-engine.ts";
+import { reachEngine } from "../reach-engine.ts";
 
 export const DEFAULT_SITE = "https://navvied.com";
 
@@ -35,7 +35,6 @@ type Asking = Extract<EngineEvent, { ev: "device.asking" }>;
 
 export async function webCommand(options: Options, io: IO): Promise<number> {
   const c = io.color;
-  const ran = await engineRuns(io.env);
   const ended = Promise.withResolvers<number>();
   const asked = new Map<string, AbortController>();
   const answer = async (e: Asking): Promise<void> => {
@@ -57,7 +56,7 @@ export async function webCommand(options: Options, io: IO): Promise<number> {
   const made = await new Promise<Extract<EngineEvent, { ev: "web.link" }> | string>((done) => {
     view.send({ cmd: "web.link", ...(options.site ? { site: options.site } : {}) }, (e) => { if (e.ev === "web.link") done(e); else if (e.ev === "error") done(e.msg); });
   });
-  if (typeof made === "string") { io.stderr.write(`error: ${made}\n`); await leaveEngine(view, ran, at); return EXIT.usage; }
+  if (typeof made === "string") { io.stderr.write(`error: ${made}\n`); leaveEngine(view); return EXIT.usage; }
   io.system.open(made.link);
   io.stderr.write(`\n  ${paint(c, "cyan", "⬢")} ${paint(c, "bold", "navvied is running on this computer")}\n\n  Opening ${paint(c, "bold", made.site)} in your browser.\n  It will ask you here, in this window, before it can connect.\n\n`);
   if (!isConfigured(options, io)) io.stderr.write("  No model is connected yet. Run navvied init in another window; this one picks it up by itself.\n\n");
@@ -65,6 +64,6 @@ export async function webCommand(options: Options, io: IO): Promise<number> {
   const off = io.onInterrupt(() => { ended.resolve(EXIT.ok); });
   const code = await ended.promise;
   off();
-  await leaveEngine(view, ran, at);
+  leaveEngine(view);
   return code;
 }

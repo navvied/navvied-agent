@@ -103,3 +103,9 @@ export function engineAutostart(o: AutostartOptions): Autostart {
   if (o.platform === "win32") return onWindows(run, words);
   return unsupported;
 }
+
+export function startWithTheComputer(chosen: boolean | undefined, autostart: () => Autostart, report: (line: string) => void): void {
+  if (chosen === false) return;
+  const made = autostart().on();
+  if (!made.ok) report(`navvied: the engine could not be set to start with this computer: ${made.error}\n`);
+}

@@ -1,10 +1,9 @@
 import type { Command, EngineEvent, Result } from "@navvied/protocol";
 import { resolve } from "node:path";
 import type { Options } from "./args.ts";
-import { viewEngine, type EngineAddress, type EngineView } from "./engine-view.ts";
-import { untilGone } from "./stop-engine.ts";
+import { viewEngine, type EngineView } from "./engine-view.ts";
 import type { IO } from "./io.ts";
-import { engineRuns, reachEngine } from "./reach-engine.ts";
+import { reachEngine } from "./reach-engine.ts";
 
 const LOST = "navvied's engine stopped before the work was done.";
 const OF_THE_WORK: ReadonlySet<EngineEvent["ev"]> = new Set<EngineEvent["ev"]>([
@@ -27,14 +26,9 @@ export const launchOf = (options: Options, io: IO): Extract<Command, { cmd: "vie
   env: Object.fromEntries(Object.entries(io.env).filter((v): v is [string, string] => v[1] !== undefined)),
 });
 
-export async function leaveEngine(view: EngineView, ran: boolean, at: EngineAddress): Promise<void> {
-  const stopping = !ran && view.connected() && await new Promise<boolean>((done) => { view.send({ cmd: "engine.stop", whenIdle: true, ifAlone: true }, (e) => done(e.ev === "engine.stopping")); });
-  view.close();
-  if (stopping) await untilGone(at.pid);
-}
+export const leaveEngine = (view: EngineView): void => { view.close(); };
 
 export const openConversation: OpenConversation = async (options, io, emit) => {
-  const ran = await engineRuns(io.env);
   const at = await (io.reach?.() ?? reachEngine(io.env));
   const atRest = new Set<() => void>();
   let working = 0, left = false;
@@ -53,7 +47,7 @@ export const openConversation: OpenConversation = async (options, io, emit) => {
   if (options.answers) view.send({ cmd: "window", questions: true }, take);
   const leave = async (): Promise<void> => {
     left = true;
-    await leaveEngine(view, ran, at);
+    leaveEngine(view);
   };
   const opened = await new Promise<Extract<EngineEvent, { ev: "viewing" }> | string>((done) => {
     view.send({ ...launchOf(options, io), mine: true }, (e) => { if (e.ev === "viewing") done(e); else if (e.ev === "error") done(e.msg); else take(e); });

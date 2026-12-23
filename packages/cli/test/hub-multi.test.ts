@@ -11,13 +11,13 @@ afterAll(() => { mock.stop(); dirs.forEach(remove); });
 
 type Ev = { ev: string; id?: string; bg?: string; items?: { id: string; state?: string; unread?: boolean; running?: boolean }[]; msg?: string; text?: string; qid?: string; [k: string]: unknown };
 
-function open(room?: number) {
+function open() {
   const state = tempDir(), work = tempDir();
   dirs.push(state, work);
   execFileSync("git", ["init", "-q"], { cwd: work, env: gitEnv() });
   execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "start"], { cwd: work, env: gitEnv() });
   const env = { HOME: state, XDG_STATE_HOME: state, XDG_CONFIG_HOME: state, NAVVIED_BASE_URL: mock.url, NAVVIED_MODEL: "mock-model", NAVVIED_WINDOW: "100000" };
-  const hub = createHub({ json: false, yes: false, thinking: false, cwd: work } as never, fakeIO({ env }).io, { watch: false, ...(room ? { room } : {}) });
+  const hub = createHub({ json: false, yes: false, thinking: false, cwd: work } as never, fakeIO({ env }).io, { watch: false });
   const got: Ev[] = [];
   hub.attach({ send: (line) => { got.push(JSON.parse(String(line))); } }, 0);
   const send = (cmd: object): void => hub.command(JSON.stringify(cmd), () => undefined);
@@ -73,23 +73,8 @@ describe("several conversations at once on one computer", () => {
     await r.hub.stop();
   });
 
-  test("only as many as there is room for are answered at once; more waits for its turn", async () => {
-    const r = open(3);
-    for (let i = 0; i < 3; i++) {
-      r.send({ cmd: "prompt", text: `slow number ${i}`, qid: `q${i}` });
-      await until(() => r.got.some((e) => e.ev === "taken" && e.qid === `q${i}`));
-      r.send({ cmd: "new" });
-      if (i < 2) await until(() => r.sessionIds().length === i + 2);
-    }
-    r.send({ cmd: "prompt", text: "slow number 3", qid: "q3" });
-    await until(() => r.got.some((e) => e.ev === "queued" && e.qid === "q3" && !e.bg));
-    expect(r.got.some((e) => e.ev === "error")).toBe(false);
-    expect(r.lastBackground().map((x) => x.state)).toEqual(["working", "working", "working"]);
-    await r.end();
-  });
-
-  test("a computer with room for more than five answers more than five", async () => {
-    const r = open(8);
+  test("more than five conversations are answered at once", async () => {
+    const r = open();
     for (let i = 0; i < 7; i++) {
       r.send({ cmd: "prompt", text: `slow number ${i}`, qid: `q${i}` });
       await until(() => r.got.some((e) => e.ev === "taken" && e.qid === `q${i}`));

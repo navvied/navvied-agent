@@ -10,8 +10,6 @@ import type { Job } from "./schedules.ts";
 import { FinalAnswer, answerWithNobodyThere } from "./unattended.ts";
 import { EXIT } from "./commands/run.ts";
 
-const LONGEST_MS = 30 * 60_000;
-const MOST_TEXT = 40_000;
 
 export interface TaskHost {
   io: IO;
@@ -19,7 +17,6 @@ export interface TaskHost {
   where: string;
   extras: Omit<EngineExtras, "bornOf" | "lookOnly" | "attended">;
   now?: () => number;
-  longestMs?: number;
 }
 
 interface Outcome { code: number | null; text: string; cancelled?: true }
@@ -54,7 +51,6 @@ async function converse(job: Job, signal: AbortSignal, host: TaskHost): Promise<
   const stopped: string[] = [];
   const halt = (why: string): void => { stopped.push(why); engine.handle({ cmd: "cancel" }); };
   const cancel = (): void => halt("[stopped: it was cancelled]");
-  const timer = setTimeout(() => halt("[stopped: it took longer than 30 minutes]"), host.longestMs ?? LONGEST_MS);
   signal.addEventListener("abort", cancel, { once: true });
   try {
     if (signal.aborted) cancel();
@@ -63,11 +59,10 @@ async function converse(job: Job, signal: AbortSignal, host: TaskHost): Promise<
       await engine.idle();
     }
   } finally {
-    clearTimeout(timer);
     signal.removeEventListener("abort", cancel);
     dispose();
   }
-  const text = [...said, answer.text.trim(), ...stopped].filter(Boolean).join("\n").slice(0, MOST_TEXT);
+  const text = [...said, answer.text.trim(), ...stopped].filter(Boolean).join("\n");
   if (signal.aborted || stop === "cancelled") return { code: null, text, cancelled: true };
   if (stopped.length) return { code: null, text };
   return { code: failed || stop === "error" ? EXIT.failed : EXIT.ok, text };

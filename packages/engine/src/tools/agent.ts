@@ -4,7 +4,7 @@ import { clip, outputBudget, str } from "./util.ts";
 
 export const AGENT_TOOL_NAME = "Agent";
 
-const BASE = "Give a research task to a helper that reads alone and reports what it found, with file paths. It does not see this conversation: describe the task fully. background: true returns at once; the answer arrives later.";
+const BASE = "Give a task to a helper that works on its own with the same tools (read, edit, run) and reports back, with file paths. It does not see this conversation: describe the task fully. background: true returns at once; the answer arrives later.";
 
 /** The tool, with the helpers the person defined (when there are any) named in it. */
 export function agentTool(defs: readonly AgentDef[] = []): Tool {

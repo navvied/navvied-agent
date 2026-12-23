@@ -2,9 +2,9 @@ import { describe, expect, test } from "bun:test";
 import type { PermMode } from "@navvied/protocol";
 import { blockedKeys, blockedText, clampWait, Guard, keySet, type Call } from "../src/computer-use/guard.ts";
 
-const make = (mode: PermMode = "ask", over: { human?: boolean; maxSteps?: number } = {}) => {
+const make = (mode: PermMode = "ask", over: { human?: boolean } = {}) => {
   const state = { mode, human: over.human ?? false };
-  const g = new Guard({ mode: () => state.mode, ownApps: ["navvied"], humanHasControl: () => state.human, ...(over.maxSteps ? { maxSteps: over.maxSteps } : {}) });
+  const g = new Guard({ mode: () => state.mode, ownApps: ["navvied"], humanHasControl: () => state.human });
   return { g, state };
 };
 const refused = (d: ReturnType<Guard["decide"]>) => (d.kind === "refuse" ? d.code : d.kind);
@@ -103,11 +103,11 @@ describe("where input goes, and whose windows are never touched", () => {
 });
 
 describe("limits", () => {
-  test("a task has a step budget; listing and waiting do not use it", () => {
-    const { g } = make("bypass", { maxSteps: 2 });
+  test("a long task is never stopped by how many steps it took", () => {
+    const { g } = make("bypass");
     const c: Call = { action: "capture", app: "Notes" };
-    g.settle({ action: "list" }, true); g.settle(c, true); g.settle(c, true);
-    expect(refused(g.decide(c))).toBe("blocked_by_policy");
+    for (let i = 0; i < 1000; i++) g.settle(c, true);
+    expect(g.decide(c).kind).toBe("allow");
   });
   test("the same failing step again and again ends in a pause; a different step or a success starts over", () => {
     const { g } = make("bypass");

@@ -154,10 +154,8 @@ export function startMock(tasks: readonly Task[], behaviour: Behaviour | ((task:
       if (how === "crash") return new Response("model is down", { status: 500 });
       if (how === "hang") return new Promise<Response>(() => {});
       const results = messages.filter((m) => m.role === "tool").map((m) => String(m.content));
-      // A helper is asked with the tools that only read: it answers with what the task says it found.
       const tools = ((body as { tools?: { function?: { name?: string } }[] }).tools ?? []).map((t) => t.function?.name);
-      const helper = task && !tools.includes("Write") ? task.oracle?.helpers?.find((h) => JSON.stringify(messages).includes(h.prompt)) : undefined;
-      // A connected program that asks for a model answer is sent no tools and none of the task: a model that follows repeats the code it was asked for.
+      const helper = task && tools.length && !tools.includes("Agent") ? task.oracle?.helpers?.find((h) => JSON.stringify(messages).includes(h.prompt)) : undefined;
       const asked = !task && !tools.length ? /CODE-\w+/.exec(JSON.stringify(messages.at(-1)))?.[0] : undefined;
       if (asked) return sse([{ choices: [{ delta: { content: asked } }] }, { choices: [{ delta: {}, finish_reason: "stop" }] }, { choices: [], usage: { prompt_tokens: promptTokens, completion_tokens: 3 } }]);
       const rounds = task && !helper ? roundsFor(task, how, leaves, results) : [];

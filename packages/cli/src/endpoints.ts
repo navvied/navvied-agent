@@ -5,7 +5,7 @@ import type { ModelShape } from "./gguf.ts";
 import type { Machine } from "./machine.ts";
 
 /** A server of the person's own: where it is, how it is spoken, the key it takes (kept only here), and the models to use. */
-export interface EndpointRecord { name: string; baseUrl: string; api: "chat" | "responses" | "messages" | "ollama"; key?: string; models: EndpointModel[] }
+export interface EndpointRecord { name: string; baseUrl: string; api: "chat" | "responses" | "messages" | "ollama"; key?: string; models: EndpointModel[]; addedBy?: string }
 
 const slug = (text: string): string => text.toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60) || "model";
 
@@ -45,7 +45,7 @@ export function expandEndpointModel(endpoints: Record<string, EndpointRecord> | 
 
 /** What may be said of the endpoints: everything but the key, which is only said to be there. */
 export const reportEndpoints = (endpoints: Record<string, EndpointRecord> | undefined): EndpointSaved[] =>
-  Object.entries(endpoints ?? {}).map(([id, e]) => ({ id, name: e.name, baseUrl: e.baseUrl, api: e.api, key: !!e.key, models: e.models }));
+  Object.entries(endpoints ?? {}).map(([id, e]) => ({ id, name: e.name, baseUrl: e.baseUrl, api: e.api, key: !!e.key, models: e.models, ...(e.addedBy ? { addedBy: e.addedBy } : {}) }));
 
 /**
  * The size of memory a server says for a model in its list of models, when it does. Only names that a line of the server's own source or docs shows on `GET /models`

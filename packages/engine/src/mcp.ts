@@ -7,7 +7,7 @@ import { ChildEnv, spawn, type ChildProcess } from "./process-start.ts";
 import { killTree, launch, usesProcessGroups } from "./platform.ts";
 import { OAuthSession, type OAuthClient, type OAuthStore } from "./mcp-oauth.ts";
 import { plain, type McpContent, type McpResult } from "./mcp-result.ts";
-import { Deadline } from "./mcp-deadline.ts";
+import { Deadline, UNTIL_STOPPED } from "./mcp-deadline.ts";
 import { McpRequestError, type McpHandlers } from "./mcp-host.ts";
 
 /** A server is either a program started here (`command`) or one reached over the web (`url`, with the headers it wants, such as a token). */
@@ -43,7 +43,6 @@ export interface McpCapabilities { resources: boolean; prompts: boolean }
 
 const PROTOCOL = "2025-06-18";
 const HANDSHAKE_MS = 15_000;
-const CALL_MS = 120_000;
 const MOST_LISTED = 500;
 
 const DOING: Record<string, string> = { initialize: "starting up", "tools/list": "listing its tools", "tools/call": "running a tool", "resources/list": "listing its resources", "resources/templates/list": "listing its resources", "resources/read": "reading a resource", "prompts/list": "listing its prompts", "prompts/get": "getting a prompt" };
@@ -130,7 +129,7 @@ abstract class McpBase implements McpLike {
   tools(): Promise<McpToolInfo[]> { return this.#list("tools/list", "tools"); }
 
   async callTool(tool: string, args: Record<string, unknown>, signal: AbortSignal): Promise<McpResult> {
-    return ((await this.send("tools/call", { name: tool, arguments: args }, CALL_MS, signal)) ?? {}) as McpResult;
+    return ((await this.send("tools/call", { name: tool, arguments: args }, UNTIL_STOPPED, signal)) ?? {}) as McpResult;
   }
 
   async call(tool: string, args: Record<string, unknown>, signal: AbortSignal): Promise<string> {
@@ -146,14 +145,14 @@ abstract class McpBase implements McpLike {
   }
 
   async readResource(uri: string, signal: AbortSignal): Promise<McpContent[]> {
-    const r = (await this.send("resources/read", { uri }, CALL_MS, signal)) as { contents?: { uri?: string; text?: string; blob?: string; mimeType?: string }[] } | undefined;
+    const r = (await this.send("resources/read", { uri }, UNTIL_STOPPED, signal)) as { contents?: { uri?: string; text?: string; blob?: string; mimeType?: string }[] } | undefined;
     return (r?.contents ?? []).map((c) => (c.mimeType?.startsWith("image/") && c.blob ? { type: "image", data: c.blob, mimeType: c.mimeType } : { type: "resource", resource: c }));
   }
 
   prompts(): Promise<McpPrompt[]> { return this.#list("prompts/list", "prompts"); }
 
   async getPrompt(name: string, args: Record<string, string>, signal: AbortSignal): Promise<McpPromptText> {
-    const r = (await this.send("prompts/get", { name, arguments: args }, CALL_MS, signal)) as McpPromptText | undefined;
+    const r = (await this.send("prompts/get", { name, arguments: args }, UNTIL_STOPPED, signal)) as McpPromptText | undefined;
     return { ...(r?.description ? { description: r.description } : {}), messages: r?.messages ?? [] };
   }
 }

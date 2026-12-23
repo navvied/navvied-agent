@@ -38,8 +38,6 @@ export interface GuardInput {
   /** Names the person's own navvied windows go by. */
   ownApps: readonly string[];
   humanHasControl: () => boolean;
-  /** Most steps one task may take, and how many identical failures in a row end it. */
-  maxSteps?: number;
   maxRepeats?: number;
 }
 
@@ -52,7 +50,6 @@ const stop = (code: Refusal, next: string): Decision => ({ kind: "refuse", code,
 export class Guard {
   private approved = new Set<string>();
   private target: string | undefined;
-  private steps = 0;
   private lastFailed = ""; private repeats = 0;
 
   constructor(private i: GuardInput) {}
@@ -64,7 +61,6 @@ export class Guard {
     if (call.action === "type" && blockedText(call.text ?? "")) return stop("blocked_by_policy", "This text is never typed. Do something else.");
     if (call.action === "key" && blockedKeys(call.keys ?? "")) return stop("blocked_by_policy", "This shortcut is never pressed. Do something else.");
     if (this.i.humanHasControl()) return stop("human_has_control", "The person is using the screen. Wait, then capture again.");
-    if (this.steps >= (this.i.maxSteps ?? 200)) return stop("blocked_by_policy", "The step limit of this task is reached. Tell the person what is done and what is left.");
     if (this.repeats >= (this.i.maxRepeats ?? 3)) return stop("blocked_by_policy", "The same step failed several times. Capture and try something different, or stop.");
     if (FREE.has(call.action)) return { kind: "allow" };
 
@@ -87,15 +83,13 @@ export class Guard {
   /** The person said yes to what `decide` asked: an app approved stays approved for the conversation. */
   approve(app: string): void { this.approved.add(app); }
 
-  /** Called after a call that was allowed: counts the step, keeps the target, and watches for the same failure again and again. */
   settle(call: Call, delivered: boolean): void {
     if (FREE.has(call.action)) return;
-    this.steps++;
     if (call.action === "capture" && delivered && call.app) this.target = call.app;
     const key = `${call.action}|${call.app ?? this.target ?? ""}|${call.text ?? ""}|${call.keys ?? ""}`;
     if (delivered) { this.repeats = 0; this.lastFailed = ""; } else if (key === this.lastFailed) this.repeats++; else { this.lastFailed = key; this.repeats = 1; }
   }
 
   /** A new conversation, or the person turned computer use off: nothing carries over. */
-  reset(): void { this.approved.clear(); this.target = undefined; this.steps = 0; this.lastFailed = ""; this.repeats = 0; }
+  reset(): void { this.approved.clear(); this.target = undefined; this.lastFailed = ""; this.repeats = 0; }
 }

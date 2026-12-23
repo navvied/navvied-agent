@@ -18,7 +18,7 @@ export type JobStatus = "running" | "done" | "failed" | "stopped";
 export interface JobView { id: string; title: string; status: JobStatus; code: number | null; startedAt: number }
 
 const KEEP = 400_000;
-export const MOST_JOBS = 16;
+export const KEPT_FINISHED = 16;
 export const MOST_HITS = 3;
 const QUIT_MS = 3000;
 const STOP_GRACE_MS = 1500;
@@ -270,12 +270,9 @@ export class Jobs {
     if (line !== undefined) { job.hit = cleanOutput(line).trim().slice(0, 200); job.hits++; this.o.onNews?.(); }
   }
 
-  room(): string | undefined {
-    for (const [id, job] of this.#jobs) { if (this.#jobs.size < MOST_JOBS) break; if (job.status !== "running") this.#jobs.delete(id); }
-    if (this.#jobs.size < MOST_JOBS) return undefined;
-    const oldest = this.#owned()[0];
-    if (!oldest) return `Error: ${MOST_JOBS} commands are still ending in the background. Start this again in a moment.`;
-    return `Error: ${MOST_JOBS} commands are already running in the background. Stop one with KillShell first (${oldest.id}, the oldest, is "${oldest.title.slice(0, 60)}"): KillShell {"job_id": "${oldest.id}"}. Then start this again.`;
+  forgetFinished(): void {
+    const finished = [...this.#jobs].filter(([, job]) => job.status !== "running");
+    for (const [id] of finished.slice(0, Math.max(0, finished.length - KEPT_FINISHED))) this.#jobs.delete(id);
   }
 
   news(): News[] {

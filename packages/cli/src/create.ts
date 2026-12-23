@@ -20,9 +20,10 @@ import type { IO } from "./io.ts";
 import { memoryPathsFor } from "./memory-ui.ts";
 import { meaningFor, notesByMeaning, vectorsFor } from "./meaning.ts";
 import { DEFAULT_SERVER, catalogOf, readAccount } from "./account.ts";
-import { INSTRUCTION_FILE_NAMES, PROVIDERS, knownEffort, signInVariables } from "./presets.ts";
+import { INSTRUCTION_FILE_NAMES, PROVIDERS, SIGN_IN_PROGRAMS, knownEffort, signInVariables } from "./presets.ts";
 import { adcCredentials } from "./adc.ts";
 import { LiveProvider } from "./live-provider.ts";
+import { engineLog } from "./engine-log.ts";
 import { savedSecrets } from "./providers.ts";
 import { credentialsFor } from "./logins.ts";
 import { mediaFor } from "./media-setup.ts";
@@ -131,13 +132,24 @@ export function resolved(choice: string | undefined, file: ConfigFile | null, en
   return { ok: true, value: { ...r.value, efforts: known.efforts, provider: { ...r.value.provider, ...(known.field ? { effortField: known.field } : {}) } } };
 }
 
-export const modelInfoOf = (id: string, e: ModelEntry): ModelInfo => ({ id, name: e.display?.name ?? e.model ?? id, blurb: e.display?.blurb ?? describeEntry(e), ...(e.display?.brand ? { brand: e.display.brand } : {}), ...(e.display?.badge ? { badge: e.display.badge } : {}), ...(e.display?.locked ? { locked: true } : {}), ...(catalogOf(id, e) ? { catalog: catalogOf(id, e)! } : {}), ...(e.local?.tools !== undefined ? { tools: e.local.tools } : {}) });
+const THIS_COMPUTER = "This computer";
+const LOOKS_LIKE_AN_ADDRESS = /^[a-z]+:\/\//i;
+const shownName = (id: string, e: ModelEntry): string => [e.display?.name, e.model, id].find((n): n is string => !!n && !LOOKS_LIKE_AN_ADDRESS.test(n)) ?? id;
+const hostOf = (address: string | undefined): string | undefined => { try { return address ? new URL(address).host : undefined; } catch { return undefined; } };
+export function providerOf(e: ModelEntry, file?: ConfigFile | null): string | undefined {
+  if (e.endpoint) return file?.endpoints?.[e.endpoint]?.name ?? e.endpoint;
+  if (e.provider) return PROVIDERS.find((p) => p.id === e.provider)?.name ?? e.provider;
+  if (e.local) return THIS_COMPUTER;
+  if (e.signIn) return SIGN_IN_PROGRAMS.find((p) => p.id === e.signIn!.provider)?.label.split(",")[0];
+  return hostOf(e.baseUrl);
+}
+export const modelInfoOf = (id: string, e: ModelEntry, file?: ConfigFile | null): ModelInfo => ({ id, name: shownName(id, e), ...(providerOf(e, file) ? { provider: providerOf(e, file)! } : {}), blurb: e.display?.blurb ?? describeEntry(e), ...(e.display?.brand ? { brand: e.display.brand } : {}), ...(e.display?.badge ? { badge: e.display.badge } : {}), ...(e.display?.locked ? { locked: true } : {}), ...(catalogOf(id, e) ? { catalog: catalogOf(id, e)! } : {}), ...(e.local?.tools !== undefined ? { tools: e.local.tools } : {}) });
 
 function switcherFor(file: ConfigFile | null, current: string, env: Record<string, string | undefined>, path: string, window: number, efforts: Effort[] | undefined): ModelSwitch | undefined {
   const own = Object.entries(file?.models ?? {}).filter(([, e]) => !e.command);
   if (own.length < 2) return undefined;
   return {
-    models: own.map(([id, e]) => modelInfoOf(id, e)),
+    models: own.map(([id, e]) => modelInfoOf(id, e, file)),
     current,
     ...(efforts?.length ? { efforts } : {}),
     use(id) {
@@ -273,6 +285,7 @@ function builtEngine(options: Options, io: IO, say: (e: EngineEvent) => void, ex
       ...(io.env.NAVVIED_CODE_OFFER === "always" ? { codeOffer: { mode: "always" as const } } : {}),
       ...(extras.wake ? { wake: true } : {}),
       provider: withFallback(serviceOf(model.value.name, model.value, file.value, io.env, path), model.value.name, file.value, io.env, path, emit),
+      ...(io.engineLog ? { log: engineLog(io.engineLog) } : {}),
       store: new FileSessionStore(kind === "chat" ? chatSessionsDir(io.env) : sessionsDir(io.env)),
       persona: leanSoul(brain),
       ...(referenceFor(brain) ? { reference: referenceFor(brain)! } : {}),

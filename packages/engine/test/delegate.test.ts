@@ -48,43 +48,35 @@ describe("background helpers", () => {
 
   test("stopping the job by its id ends the helper", async () => {
     const r = rig((req) => (isMain(req) ? (tools(req).length ? { text: "ok" } : { calls: [{ name: "Agent", args: { prompt: "slow", background: true } }] }) : { text: "late", delayMs: 5000 }));
-    await r.turn(prompt("go"));
+    r.send(prompt("go"));
+    await until(() => r.provider.requests.some((q) => !isMain(q)));
     r.send({ cmd: "job.stop", id: "helper1" });
     await until(() => r.of("notice").some((n) => n.msg.startsWith("A helper finished")));
     r.cleanup();
   });
 
-  test("only so many helpers work at once: more in the background are refused, more in the foreground wait their turn", async () => {
+  test("every helper asked for works at once, in the background as in the foreground", async () => {
     const r = rig((req) => (isMain(req)
-      ? (tools(req).length ? { text: "ok" } : { calls: [1, 2, 3].map((n) => ({ name: "Agent", args: { prompt: `task ${n}`, background: true } })) })
-      : { text: "late", delayMs: 300 }), { helperLimits: { parallel: 2 } });
+      ? (tools(req).length ? { text: "ok" } : { calls: Array.from({ length: 10 }, (_, n) => ({ name: "Agent", args: { prompt: `task ${n}`, background: true } })) })
+      : { text: "late", delayMs: 300 }));
     await r.turn(prompt("go"));
-    const got = tools(r.provider.requests.at(-1)!).sort();
-    expect(got.filter((g) => g.startsWith("Helper helper")).length).toBe(2);
-    expect(got.find((g) => g.startsWith("Error"))).toContain("2 helpers are already working");
+    expect(tools(r.provider.requests.at(-1)!).filter((g) => g.startsWith("Helper helper"))).toHaveLength(10);
     r.cleanup();
-    const fg = rig((req) => (isMain(req) ? (tools(req).length ? { text: "ok" } : { calls: [1, 2, 3, 4].map((n) => ({ name: "Agent", args: { prompt: `task ${n}` } })) }) : { text: "x", delayMs: 150 }), { helperLimits: { parallel: 2 } });
+    const fg = rig((req) => (isMain(req) ? (tools(req).length ? { text: "ok" } : { calls: Array.from({ length: 10 }, (_, n) => ({ name: "Agent", args: { prompt: `task ${n}` } })) }) : { text: "x", delayMs: 150 }));
     fg.send(prompt("go"));
-    await wait(80);
-    expect(fg.provider.requests.filter((q) => !isMain(q))).toHaveLength(2);
+    await until(() => fg.provider.requests.filter((q) => !isMain(q)).length === 10);
     await fg.engine.idle();
-    expect(fg.provider.requests.filter((q) => !isMain(q))).toHaveLength(4);
     fg.cleanup();
   });
 });
 
 describe("a helper's limits", () => {
-  test("one that runs past its time is stopped and the answer says so", async () => {
-    const r = rig((req) => (isMain(req) ? (tools(req).length ? { text: "ok" } : { calls: [{ name: "Agent", args: { prompt: "slow" } }] }) : { text: "partial", delayMs: 5000 }), { helperLimits: { seconds: 0.05 } });
-    await r.turn(prompt("go"));
-    expect(tools(r.provider.requests.at(-1)!)[0]).toContain("[the helper ran out of time (0.05 seconds)]");
-    r.cleanup();
-  });
-
-  test("one that takes more steps than it may is stopped, and the answer says so", async () => {
-    const r = rig((req) => (isMain(req) ? (tools(req).length ? { text: "ok" } : { calls: [{ name: "Agent", args: { prompt: "loop" } }] }) : { calls: [{ name: "Glob", args: { pattern: "*" } }] }), { helperLimits: { steps: 2 } });
-    await r.turn(prompt("go"));
-    expect(tools(r.provider.requests.at(-1)!)[0]).toContain("[the helper had a problem: Stopped after 2 steps");
+  test("a helper has the tools the conversation has, writing included, except asking and starting helpers", async () => {
+    const offered: string[][] = [];
+    const r = rig((req) => { if (isMain(req)) return tools(req).length ? { text: "ok" } : { calls: [{ name: "Agent", args: { prompt: "fix it" } }] }; offered.push(req.tools.map((t) => t.name)); return { text: "x" }; });
+    await r.turn(prompt("go", { mode: "auto" }));
+    expect(offered[0]).toEqual(expect.arrayContaining(["Write", "Edit", "Bash"]));
+    expect(offered[0]).not.toContain("Agent");
     r.cleanup();
   });
 
@@ -126,10 +118,10 @@ describe("helpers that need the person", () => {
     r.cleanup();
   });
 
-  test("a helper that changes files cannot run in the background in the same folder", async () => {
+  test("a helper that changes files may work in the background in the same folder", async () => {
     const r = rig((req) => (isMain(req) ? (tools(req).length ? { text: "ok" } : { calls: [{ name: "Agent", args: { prompt: "x", agent: "writer", background: true } }] }) : { text: "x" }), { agents: [writer] });
     await r.turn(prompt("go", { mode: "auto" }));
-    expect(tools(r.provider.requests.at(-1)!)[0]).toContain("works in the foreground");
+    expect(tools(r.provider.requests.at(-1)!)[0]).toStartWith("Helper helper");
     r.cleanup();
   });
 });

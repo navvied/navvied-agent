@@ -71,24 +71,19 @@ describe("keeping notes", () => {
     add(p, "project", "Use tabs in Makefiles");
     expect(keep(p, { action: "forget", scope: "project", target: "use tabs" }, { today: "d", origin: "self" })).toMatch(/matches 2 notes\. Use the id of one:/);
   });
-  test("an empty note, a long one, a repeat (also reworded), a missing place are refused in words", () => {
+  test("an empty note, a repeat (also reworded), a missing place are refused in words; a long one is kept whole", () => {
     const p = paths();
     expect(add(p, "project", "   ")).toBe("Error: the note is empty.");
-    expect(add(p, "project", "x".repeat(501))).toContain("at most 500 characters");
+    expect(add(p, "project", `a long fact ${"x".repeat(2000)}`)).toContain("Remembered");
     add(p, "project", "Same thing about the build");
     expect(add(p, "project", "same thing, about the build!")).toMatch(/^That is already remembered \([a-z0-9]{6}: /);
     expect(readNotes(p.project).split("Same thing").length).toBe(2);
     expect(add({ project: p.project }, "user", "x")).toContain("no place for notes for every project");
   });
-  test("a full file refuses with the longest notes named, and forgetting one makes room", () => {
+  test("as many notes are kept as the person gives; the prompt holds the newest that fit and says how many older ones are kept", () => {
     const p = paths();
-    for (let i = 0; i < 16; i++) add(p, "project", `note ${i} ${"word".repeat(100)}`);
-    const full = add(p, "project", `one more fact ${"z".repeat(300)}`);
-    expect(full).toContain("are full (6000 characters)");
-    expect(full).toMatch(/for example the longest: [a-z0-9]{6}: note/);
-    const [e] = parseEntries(readNotes(p.project));
-    keep(p, { action: "forget", scope: "project", target: e!.id }, { today: "d", origin: "self" });
-    expect(add(p, "project", "one more fact")).toContain("Remembered");
+    for (let i = 0; i < 40; i++) expect(add(p, "project", `note ${i} ${"word".repeat(100)}`)).toContain("Remembered");
+    expect(parseEntries(readNotes(p.project)).length).toBe(40);
   });
   test("text that tries to steer the model, hides characters or carries a secret is not kept as it is", () => {
     const p = paths();

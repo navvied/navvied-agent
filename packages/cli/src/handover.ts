@@ -12,7 +12,7 @@ export const handedOver = (name: string): string => `Now using ${name}. The conv
  */
 export function otherKind(file: ConfigFile | null, programNow: boolean, chat: boolean): ModelInfo[] {
   if (!programNow && chat) return [];
-  return Object.entries(file?.models ?? {}).filter(([, e]) => (e.command !== undefined) !== programNow).map(([id, e]) => ({ ...modelInfoOf(id, e), handover: true as const }));
+  return Object.entries(file?.models ?? {}).filter(([, e]) => (e.command !== undefined) !== programNow).map(([id, e]) => ({ ...modelInfoOf(id, e, file), handover: true as const }));
 }
 
 /** Whether a conversation may go on with this model: said before anything is closed, so a refusal leaves the engine as it was. */

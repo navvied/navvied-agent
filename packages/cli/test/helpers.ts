@@ -111,11 +111,14 @@ export const tempDir = (): string => mkdtempSync(join(tmpdir(), "navvied-cli-"))
 export const remove = (d: string): void => removeNow(d);
 
 /** A scripted model server (chat-completions API over SSE). It answers from keywords in the latest user message. */
+export const LONG_ANSWER = Array.from({ length: 2000 }, (_, i) => `word${i}`).join(" ");
+
 export function startMockModel() {
   const requests: any[] = [];
   const enc = new TextEncoder();
   /** Answers still being streamed: a test waits for this state, not for a time to pass. */
   let open = 0;
+  let finished = 0;
   /** Held answers wait here until a test lets them go (or the reader goes away). */
   let gate: Promise<void> = new Promise(() => {}), letGo = (): void => {};
   const closeGate = (): void => { gate = new Promise((r) => { letGo = r; }); };
@@ -134,6 +137,7 @@ export function startMockModel() {
           }
           c.enqueue(enc.encode("data: [DONE]\n\n"));
           c.close();
+          finished++;
         } catch { /* the reader went away */ } finally { open--; }
       },
       cancel() { gone(); },
@@ -174,10 +178,11 @@ export function startMockModel() {
       if (fetchUrl) return call("WebFetch", { url: fetchUrl[1] });
       if (/\bheld\b/.test(user)) return text("answer that waits to be let go", 100, 0, true);
       if (/\bslow\b/.test(user)) return text("thinking for a long while before answering", 100, 400);
+      if (/\ba long answer\b/.test(user)) return text(LONG_ANSWER);
       return text("all done here");
     },
   });
-  return { url: `http://127.0.0.1:${server.port}/v1`, requests, streaming: () => open, release: () => { letGo(); closeGate(); }, stop: () => server.stop(true) };
+  return { url: `http://127.0.0.1:${server.port}/v1`, requests, streaming: () => open, finished: () => finished, release: () => { letGo(); closeGate(); }, stop: () => server.stop(true) };
 }
 
 /** Ends a hub whose answers the test no longer needs: they are cancelled, not waited for (`stop()` lets running turns finish, which a slow answer makes take seconds). */

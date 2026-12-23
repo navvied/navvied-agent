@@ -37,7 +37,10 @@ export async function talkToComputer(t: Talk): Promise<{ ok: boolean; msg?: stri
         queue({ navvied: "hello", since: 0 });
         return;
       }
-      const event = JSON.parse(await channel.opener.open(frame)) as Record<string, unknown>;
+      for (const line of (await channel.opener.open(frame)).split("\n")) if (line.trim()) said(JSON.parse(line) as Record<string, unknown>);
+    };
+    const said = (event: Record<string, unknown>): void => {
+      if (over) return;
       if (event.ev === "error" && !sent) { finish({ ok: false, msg: "not-allowed" }); return; }
       if (event.ev === "alive" && !sent) { sent = true; for (const command of t.send) queue(command); return; }
       const answer = t.until(event);
