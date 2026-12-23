@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { autoUpdate } from "../src/commands/auto-update.ts";
+import { VERSION } from "../src/help.ts";
 import { findLocalServers, reachable } from "../src/model-setup.ts";
 import { assetName, detectMachine, isInstalledProgram, progressLine, releaseBase, updateCommand, updateProgram, type UpdateProgress } from "../src/commands/update.ts";
 import { loadConfig } from "../src/config.ts";
@@ -63,6 +64,17 @@ describe("navvied update", () => {
   const publish = (program: string, sum = sha(program)) => { files = { "/rel/navvied-linux-x64": program, "/rel/SHA256SUMS": `${sum}  navvied-linux-x64\n` }; };
   const target = (exe: string) => ({ base: `http://127.0.0.1:${server.port}/rel`, os: "linux" as const, arch: "x64" as const, variant: "" as const, exe, fetch });
   const installed = (text: string): string => { const exe = join(tmp(), "navvied"); writeFileSync(exe, text); chmodSync(exe, 0o755); return exe; };
+
+  test("asked to stay current, it reads the release's version first and takes only a newer one", async () => {
+    const exe = installed("this build");
+    files = { "/rel/navvied-linux-x64": "older", "/rel/SHA256SUMS": `${sha("older")}  navvied-linux-x64\n`, "/rel/latest.json": JSON.stringify({ version: "0.0.1" }) };
+    expect(await updateProgram({ ...target(exe), current: "0.4.5" })).toBe("current");
+    expect(readFileSync(exe, "utf8")).toBe("this build");
+    files["/rel/latest.json"] = JSON.stringify({ version: "0.4.6" });
+    expect(await updateProgram({ ...target(exe), current: "0.4.5" })).toBe("updated");
+    delete files["/rel/latest.json"];
+    await expect(updateProgram({ ...target(installed("x")), current: "0.4.5" })).rejects.toThrow(/could not download .*latest.json \(404\)/);
+  });
 
   test("replaces the program with the new release, verified, executable", async () => {
     const exe = installed("old program");
@@ -217,7 +229,7 @@ describe("which build a machine needs", () => {
 describe("automatic updates", () => {
   const sha = (b: string) => new Bun.CryptoHasher("sha256").update(b).digest("hex");
   const machine = { os: "linux", arch: "x64", variant: "" } as const;
-  const release = (body: string): typeof fetch => (async (u: string | URL | Request) => String(u).endsWith("SHA256SUMS") ? new Response(`${sha(body)}  navvied-linux-x64\n`) : new Response(body)) as unknown as typeof fetch;
+  const release = (body: string, version = "99.0.0"): typeof fetch => (async (u: string | URL | Request) => String(u).endsWith("latest.json") ? Response.json({ version }) : String(u).endsWith("SHA256SUMS") ? new Response(`${sha(body)}  navvied-linux-x64\n`) : new Response(body)) as unknown as typeof fetch;
   const setupExe = (content: string) => { const d = tmp(); const exe = join(d, "navvied"); writeFileSync(exe, content); return { exe, stamp: join(d, "state", "update-check") }; };
 
   const T = 400 * 24 * 3600_000;
@@ -229,6 +241,15 @@ describe("automatic updates", () => {
     expect(await autoUpdate({ env: {}, fetch: release("newer"), exe, stamp, machine, now: () => T + 1_000 })).toBe("skipped");
     expect(readFileSync(exe, "utf8")).toBe("new");
     expect(await autoUpdate({ env: {}, fetch: release("newer"), exe, stamp, machine, now: () => T + 6 * 60_000 })).toBe("updated");
+  });
+
+  test("a release that is not newer than the running program is never installed: no step back", async () => {
+    const built = setupExe("this build");
+    expect(await autoUpdate({ env: {}, fetch: release("an older release", "0.0.1"), exe: built.exe, stamp: built.stamp, machine })).toBe("current");
+    expect(readFileSync(built.exe, "utf8")).toBe("this build");
+    const same = setupExe("this build");
+    expect(await autoUpdate({ env: {}, fetch: release("the same version, built elsewhere", VERSION), exe: same.exe, stamp: same.stamp, machine })).toBe("current");
+    expect(readFileSync(same.exe, "utf8")).toBe("this build");
   });
 
   test("an up-to-date program, a program run from source, an opt-out and a network failure change nothing", async () => {
@@ -249,6 +270,7 @@ describe("updating the program, in plain sight", () => {
   const machine = { os: "linux", arch: "x64", variant: "" } as const;
   const program = (v: string) => `#!/bin/sh\necho "navvied ${v}"\n`;
   const streaming = (body: string): typeof fetch => (async (u: string | URL | Request) => {
+    if (String(u).endsWith("latest.json")) return Response.json({ version: /navvied (\S+)"/.exec(body)?.[1] ?? "99.0.0" });
     if (String(u).endsWith("SHA256SUMS")) return new Response(`${sha(body)}  navvied-linux-x64\n`);
     const bytes = new TextEncoder().encode(body), mid = Math.floor(bytes.length / 2);
     const stream = new ReadableStream({ start(c) { c.enqueue(bytes.slice(0, mid)); c.enqueue(bytes.slice(mid)); c.close(); } });
@@ -306,7 +328,7 @@ describe("updating the program, in plain sight", () => {
     expect(same.err()).toMatch(/You already have the latest version \(\S+\)\./);
     const bad = fakeIO({ fetch: (async () => new Response("no", { status: 500 })) as unknown as typeof fetch });
     expect(await updateCommand(undefined, bad.io, exe, machine)).toBe(1);
-    expect(bad.err()).toMatch(/error: could not download .*SHA256SUMS \(500\)/);
+    expect(bad.err()).toMatch(/error: could not download .*latest.json \(500\)/);
   });
 
   test("a program run from source is not touched, and it says why", async () => {

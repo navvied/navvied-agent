@@ -1,5 +1,6 @@
 import { ChildEnv, spawn } from "@navvied/engine";
 import { MOST_STOP_WAIT_S, PROTOCOL_VERSION } from "@navvied/protocol";
+import { isOlder } from "./version-order.ts";
 import { closeSync, mkdirSync, openSync, watch } from "node:fs";
 import { homedir } from "node:os";
 import { dirname } from "node:path";
@@ -30,12 +31,6 @@ export async function engineAnswers(record: EngineRecord, signal: AbortSignal = 
   } catch { return false; }
 }
 
-export function isOlder(version: string, than: string): boolean {
-  const parts = (v: string): number[] => v.split(".").map((n) => Number.parseInt(n, 10) || 0);
-  const [a, b] = [parts(version), parts(than)];
-  const at = b.findIndex((n, i) => n !== (a[i] ?? 0));
-  return at >= 0 && (a[at] ?? 0) < b[at]!;
-}
 
 async function handOver(record: EngineRecord): Promise<"gone" | "in-use"> {
   const said = await askToStop(record, { whenIdle: true, waitSeconds: MOST_STOP_WAIT_S, listenMs: PROBE_WAIT_MS });

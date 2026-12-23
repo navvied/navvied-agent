@@ -1,6 +1,7 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { readEngineRecord, writeEngineRecord } from "../src/engine-registry.ts";
-import { OLDER_ENGINE_BUSY, engineAnswers, isOlder, reachEngine } from "../src/reach-engine.ts";
+import { OLDER_ENGINE_BUSY, engineAnswers, reachEngine } from "../src/reach-engine.ts";
+import { isOlder } from "../src/version-order.ts";
 import { PROTOCOL_VERSION } from "@navvied/protocol";
 import { fakeIO, remove, startMockModel, stopEngines, tempDir, until } from "./helpers.ts";
 

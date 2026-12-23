@@ -2,6 +2,7 @@ import { bunSpawn, lockedChange } from "@navvied/engine";
 import { chmodSync, existsSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { VERSION } from "../help.ts";
+import { isOlder } from "../version-order.ts";
 import type { IO } from "../io.ts";
 import { paint } from "../render.ts";
 import { EXIT } from "./run.ts";
@@ -12,9 +13,9 @@ export interface Machine { os: "darwin" | "linux" | "windows"; arch: "arm64" | "
 
 export interface UpdateTarget extends Machine {
   base: string;
-  /** The installed program to replace. */
   exe: string;
   fetch: typeof fetch;
+  current?: string;
 }
 
 /** The release file for a machine, named the same way the installers name it. */
@@ -69,6 +70,16 @@ async function download(res: Response, report: (received: number, total: number)
 }
 
 /** Replace the installed program with the release's, after checking its checksum. */
+const MANIFEST = "latest.json";
+
+async function releasedVersion(get: (name: string) => Promise<Response>): Promise<string> {
+  const said = await (await get(MANIFEST)).json().catch(() => undefined) as { version?: unknown } | undefined;
+  if (typeof said?.version !== "string") throw new Error(`${MANIFEST} names no version`);
+  return said.version;
+}
+
+const newerThan = (released: string, current: string): boolean => isOlder(current, released);
+
 export async function updateProgram(t: UpdateTarget, progress: (p: UpdateProgress) => void = () => {}): Promise<"current" | "updated"> {
   const asset = assetName(t);
   const get = async (name: string): Promise<Response> => {
@@ -77,6 +88,7 @@ export async function updateProgram(t: UpdateTarget, progress: (p: UpdateProgres
     return res;
   };
   progress({ step: "checking" });
+  if (t.current !== undefined && !newerThan(await releasedVersion(get), t.current)) return "current";
   const sums = await (await get("SHA256SUMS")).text();
   const expected = sums.split("\n").map((l) => l.trim().split(/\s+/)).find((p) => p[1] === asset)?.[0];
   if (!expected) throw new Error(`no checksum is listed for ${asset}`);
@@ -143,7 +155,7 @@ export async function updateCommand(version: string | undefined, io: IO, exe: st
   const live = io.interactive;
   try {
     say("Checking for a newer version…");
-    const result = await updateProgram({ ...machine, base: releaseBase(io.env, version), exe, fetch: io.fetch }, (p) => {
+    const result = await updateProgram({ ...machine, base: releaseBase(io.env, version), exe, fetch: io.fetch, ...(version ? {} : { current: VERSION }) }, (p) => {
       if (p.step === "downloading") {
         if (!started) { started = Date.now(); say(`A newer version is available. Downloading${p.total ? ` (${megabytes(p.total)})` : ""}…`); }
         const now = Date.now();
