@@ -252,8 +252,13 @@ async function soakCommand(command: string[], out: string, hours: number, everyS
   });
 }
 
+export const TREE_SAMPLED = process.platform === "linux";
+const TREE_NOT_SAMPLED = "navvied-eval light: the idle and soak measures read every process from /proc, which only Linux has\n";
+const SAMPLES_THE_TREE: ReadonlySet<string | undefined> = new Set(["idle", "soak"]);
+
 export async function lightCommand(args: string[]): Promise<number> {
   const [what, ...rest] = args;
+  if (SAMPLES_THE_TREE.has(what) && !TREE_SAMPLED) { process.stderr.write(TREE_NOT_SAMPLED); return 2; }
   const one = (name: string): string | undefined => option(rest, name)[0];
   const command = one("cli")?.split(/\s+/) ?? [process.execPath, CLI];
   const number = (name: string, otherwise: number): number => { const n = Number(one(name)); return Number.isFinite(n) && n >= 0 && one(name) !== undefined ? n : otherwise; };

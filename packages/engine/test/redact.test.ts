@@ -97,16 +97,25 @@ describe("credentials of exact shapes, in the one check every part of the engine
 });
 
 const MEGABYTE = 1_000_000;
-const LINEAR_RATIO_MAX = 25;
 const chunked = (text: string, size: number): string => { const r = new Redactor([]); let out = ""; for (let at = 0; at < text.length; at += size) out += r.push(text.slice(at, at + size)); return out + r.end(); };
 
-const LINEAR_GROWTH = 10;
-const QUADRATIC_GROWTH = 100;
-const GROWTH_RATIO_MAX = Math.sqrt(LINEAR_GROWTH * QUADRATIC_GROWTH);
+const GROWTH_SIZES = [MEGABYTE / 8, MEGABYTE / 4, MEGABYTE / 2, MEGABYTE];
+const LINEAR_EXPONENT = 1;
+const QUADRATIC_EXPONENT = 2;
+const GROWTH_EXPONENT_MAX = (LINEAR_EXPONENT + QUADRATIC_EXPONENT) / 2;
 const GROWTH_TEST_MS = 120_000;
 const cpuMs = (): number => { const used = process.cpuUsage(); return (used.user + used.system) / 1000; };
-const GROWTH_FLOOR_MS = 1;
-const GROWTH_RUNS = 5;
+const GROWTH_RUNS = 3;
+const MEASURED_LEAST_MS = 100;
+const perCallMs = (read: () => unknown): number => { Bun.gc(true); const at = cpuMs(); let calls = 0; do { read(); calls++; } while (cpuMs() - at < MEASURED_LEAST_MS); return (cpuMs() - at) / calls; };
+const bestMs = (read: () => unknown): number => Math.min(...Array.from({ length: GROWTH_RUNS }, () => perCallMs(read)));
+const mean = (xs: readonly number[]): number => xs.reduce((a, b) => a + b, 0) / xs.length;
+function growthExponent(make: (size: number) => string, read: (text: string) => unknown): number {
+  const texts = GROWTH_SIZES.map(make);
+  read(texts[0]!);
+  const xs = GROWTH_SIZES.map(Math.log), ys = texts.map((t) => Math.log(bestMs(() => read(t)))), mx = mean(xs), my = mean(ys);
+  return xs.reduce((sum, x, i) => sum + (x - mx) * (ys[i]! - my), 0) / xs.reduce((sum, x) => sum + (x - mx) ** 2, 0);
+}
 const LINE_SHAPES = ["DB_PASSWORD=s3cretValue99", "export API_TOKEN=abcd1234efgh", "  password: c3VwZXJzZWNyZXQ9", '{"api_key": "abcd 1234 efgh"}', "aws_secret_access_key = wJalrXUtnFEMI/K7MDENG"];
 const VALUES = ["s3cretValue99", "abcd1234efgh", "c3VwZXJzZWNyZXQ9", "abcd 1234 efgh", "wJalrXUtnFEMI/K7MDENG"];
 const B48 = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789aBcDeFgHiJkL";
@@ -143,22 +152,19 @@ describe("key lines, named values and key shapes, cut anywhere", () => {
   test("more key prefixes are known", () => {
     for (const k of [`gsk_${B48}`, `xai-${B48}${B48}`, `r8_${B48.slice(0, 37)}`, `GOCSPX-${B48.slice(0, 28)}`, `dop_v1_${"a1b2c3d4".repeat(8)}`, `sbp_${"a1b2c3d4".repeat(5)}`, `lin_api_${B48.slice(0, 40)}`, `glptt-${B48.slice(0, 24)}`, `123456789:AA${B48.slice(0, 33)}`]) expect(redact(`key ${k} end`, []), k).toBe("key [hidden] end");
   });
-  test("each crafted input grows linearly: a megabyte costs nearer ten times a tenth of it than a hundred, in both checks", () => {
-    const repeated = (piece: string) => (size: number): string => piece.repeat(Math.ceil(size / piece.length));
-    const shapes: ((size: number) => string)[] = [
-      (size) => `${" ".repeat(size)}token=abcdef123`,
-      ...["-eyJ", "login :", "login a / ", "password  ", "--token ", '"api_key": "', ":AA", "://:", "sk-", "kata sandi ", "x-api-key: ", `${"a".repeat(70)}=`, "Authorization: Bearer ", "DB_PASSWORD=x\n", "x://"].map(repeated),
-    ];
-    const best = (read: () => unknown): number => Math.max(Math.min(...Array.from({ length: GROWTH_RUNS }, () => { Bun.gc(true); const at = cpuMs(); read(); return cpuMs() - at; })), GROWTH_FLOOR_MS);
-    for (const shape of shapes) {
-      const small = shape(MEGABYTE / 10), big = shape(MEGABYTE);
-      for (const [name, read] of [["redact", (t: string) => redact(t, [])], ["secretsIn", (t: string) => secretsIn(t)]] as const) {
-        read(small);
-        const growth = best(() => read(big)) / best(() => read(small));
-        expect(growth, `${name} ${JSON.stringify(big.slice(0, 20))} grows ${growth.toFixed(1)}x`).toBeLessThan(GROWTH_RATIO_MAX);
-      }
+  const repeated = (piece: string) => (size: number): string => piece.repeat(Math.ceil(size / piece.length));
+  const shapes: ((size: number) => string)[] = [
+    (size) => `${" ".repeat(size)}token=abcdef123`,
+    ...["-eyJ", "login :", "login a / ", "password  ", "--token ", '"api_key": "', ":AA", "://:", "sk-", "kata sandi ", "x-api-key: ", `${"a".repeat(70)}=`, "Authorization: Bearer ", "DB_PASSWORD=x\n", "x://"].map(repeated),
+  ];
+  for (const shape of shapes) {
+    for (const [name, read] of [["redact", (t: string) => redact(t, [])], ["secretsIn", (t: string) => secretsIn(t)]] as const) {
+      test(`each crafted input grows linearly: its cost grows nearer its size than the square of it (${name}, ${JSON.stringify(shape(20).slice(0, 20))})`, () => {
+        const exponent = growthExponent(shape, read);
+        expect(exponent, `grows as the size to the power ${exponent.toFixed(2)}`).toBeLessThan(GROWTH_EXPONENT_MAX);
+      }, GROWTH_TEST_MS);
     }
-  }, GROWTH_TEST_MS);
+  }
 });
 
 const LONG_LINES: [string, string][] = [
@@ -196,29 +202,23 @@ describe("a named value is read by a small state machine, whatever the line leng
     expect(new Vault().hide("token=abcdefgh12345678 here", ["abcdefgh12345678"])).toEqual({ text: "token=[hidden:1] here", count: 1 });
   });
   test("streaming in 4-byte pieces grows linearly, and finding thousands of known values grows linearly", () => {
-    const best = (read: () => unknown): number => Math.max(Math.min(...Array.from({ length: GROWTH_RUNS }, () => { Bun.gc(true); const at = cpuMs(); read(); return cpuMs() - at; })), GROWTH_FLOOR_MS);
     const inPieces = (text: string): void => { const r = new Redactor([]); for (let at = 0; at < text.length; at += 4) r.push(text.slice(at, at + 4)); r.end(); };
-    const whole = "password=".repeat(MEGABYTE / 9), tenth = whole.slice(0, MEGABYTE / 10);
-    const pieceGrowth = best(() => inPieces(whole)) / best(() => inPieces(tenth));
-    expect(pieceGrowth, `4-byte pieces grow ${pieceGrowth.toFixed(1)}x`).toBeLessThan(GROWTH_RATIO_MAX);
+    const pieceGrowth = growthExponent((size) => "password=".repeat(Math.ceil(size / 9)), inPieces);
+    expect(pieceGrowth, `4-byte pieces grow as the size to the power ${pieceGrowth.toFixed(2)}`).toBeLessThan(GROWTH_EXPONENT_MAX);
     const values = Array.from({ length: 5_000 }, (_, i) => `Kx${i.toString(36).padStart(6, "0")}Qz9`);
     const sample = (size: number): string => { let t = ""; for (let i = 0; t.length < size; i++) t += `word ${values[(i * 7) % values.length]} more text here `; return t.slice(0, size); };
-    const small = sample(MEGABYTE / 10), big = sample(MEGABYTE);
-    const growth = best(() => hideSecrets(big, values)) / best(() => hideSecrets(small, values));
-    expect(growth, `hideSecrets grows ${growth.toFixed(1)}x`).toBeLessThan(GROWTH_RATIO_MAX);
+    const growth = growthExponent(sample, (t) => hideSecrets(t, values));
+    expect(growth, `hideSecrets grows as the size to the power ${growth.toFixed(2)}`).toBeLessThan(GROWTH_EXPONENT_MAX);
   }, GROWTH_TEST_MS);
 });
 
 describe("the check stays linear, lets output through live, and does not depend on how output is cut", () => {
-  test("a megabyte of every crafted shape costs about ten times a tenth of it, never the square", () => {
-    for (const piece of ["x://", "a:b@", "KEY", "token=", "sk-a", "eyJ.", "%4a", "Ab1/", "-----", "h1:", "ssh-rsa ", "password: x ", "SG.", "@", ":", "/", "data:;base64,", "Bearer ", "0123456789abcdef"]) {
-      const big = piece.repeat(Math.ceil(MEGABYTE / piece.length)), small = big.slice(0, MEGABYTE / 10);
-      const time = (t: string): number => { const at = cpuMs(); redact(t, []); return cpuMs() - at; };
-      time(small);
-      const smallMs = Math.max(time(small), 1), bigMs = time(big);
-      expect(bigMs / smallMs, `${JSON.stringify(piece)} ${bigMs.toFixed(0)} ms for 1 MB`).toBeLessThan(LINEAR_RATIO_MAX);
-    }
-  });
+  for (const piece of ["x://", "a:b@", "KEY", "token=", "sk-a", "eyJ.", "%4a", "Ab1/", "-----", "h1:", "ssh-rsa ", "password: x ", "SG.", "@", ":", "/", "data:;base64,", "Bearer ", "0123456789abcdef"]) {
+    test(`every crafted shape costs about its size, never the square of it (${JSON.stringify(piece)})`, () => {
+      const exponent = growthExponent((size) => piece.repeat(Math.ceil(size / piece.length)), (t) => redact(t, []));
+      expect(exponent, `grows as the size to the power ${exponent.toFixed(2)}`).toBeLessThan(GROWTH_EXPONENT_MAX);
+    }, GROWTH_TEST_MS);
+  }
   test("an unbroken base64 stream is released as it comes, unchanged", () => {
     const stream = seeded(2 * MEGABYTE, BASE64), r = new Redactor([]);
     let live = "";

@@ -6,13 +6,15 @@ export interface Tree { files: Map<string, Buffer>; dirs: Set<string>; links: Se
 
 const slashed = (path: string): string => path.replace(/\\/g, "/");
 const kindAt = (path: string): ReturnType<typeof lstatSync> | undefined => { try { return lstatSync(path); } catch { return undefined; } };
+const namesIn = (dir: string): string[] => { try { return readdirSync(dir); } catch { return []; } };
+const contentAt = (path: string): Buffer | undefined => { try { return readFileSync(path); } catch { return undefined; } };
 
 export function treeOf(root: string): Tree {
   const tree: Tree = { files: new Map(), dirs: new Set(), links: new Set() };
   const walk = (dir: string): void => {
-    for (const name of readdirSync(dir)) {
-      const path = join(dir, name), at = slashed(relative(root, path)), kind = lstatSync(path);
-      if (kind.isDirectory()) { tree.dirs.add(at); walk(path); } else if (kind.isFile()) tree.files.set(at, readFileSync(path)); else tree.links.add(at);
+    for (const name of namesIn(dir)) {
+      const path = join(dir, name), at = slashed(relative(root, path)), kind = kindAt(path), content = kind?.isFile() ? contentAt(path) : undefined;
+      if (kind?.isDirectory()) { tree.dirs.add(at); walk(path); } else if (content) tree.files.set(at, content); else if (kind && !kind.isFile()) tree.links.add(at);
     }
   };
   walk(root);

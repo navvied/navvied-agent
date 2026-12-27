@@ -2,7 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { askPeer, defaultTools, PeerError, readTask, stateOf, agentCard, type PeerBook, type PeerTarget, type Tool } from "../src/index.ts";
 import { askAgentTool } from "../src/tools/ask-agent.ts";
 import { toolsFor } from "../src/permissions.ts";
-import { cleanupAll, HOOK_MS, prompt, rig } from "./helpers.ts";
+import { cleanupAll, HOOK_MS, prompt, rig, until } from "./helpers.ts";
 
 afterAll(cleanupAll, HOOK_MS);
 
@@ -82,8 +82,7 @@ describe("asking a peer", () => {
     const e = await askPeer(target(p.url, { timeoutMs: 150 }), "go", undefined, { fetch, signal: live() }).catch((x: unknown) => x);
     expect(e).toBeInstanceOf(PeerError);
     expect(String((e as Error).message)).toBe("docs did not answer within 0.15 seconds");
-    await new Promise((r) => setTimeout(r, 100));
-    expect(p.seen.some((s) => s.method === "tasks/cancel")).toBe(true);
+    await until(() => p.seen.some((s) => s.method === "tasks/cancel"));
     p.stop();
   });
 

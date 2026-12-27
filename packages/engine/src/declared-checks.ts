@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, statSync } from "node:fs";
-import { isAbsolute, join, relative, resolve } from "node:path";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { type Flat, programName, shellView } from "./shell-scan.ts";
 
 export const CHECK_FILES: readonly string[] = [
@@ -21,7 +21,7 @@ const NOT_PLAIN_PROGRAMS: ReadonlySet<string> = new Set(["exec", "hash", "env", 
 const NOT_PLAIN_WORDS = /\b(BASH_ENV|ENV|PATH|LD_PRELOAD|LD_LIBRARY_PATH|MAKEFLAGS|MAKEFILES|GNUMAKEFLAGS|[A-Z_]*_OPTIONS)\b/;
 const FILE_CHANGERS: ReadonlySet<string> = new Set(["cp", "mv", "ln", "chmod", "chown", "install", "rsync", "tee", "touch", "truncate"]);
 const RUNNERS: readonly string[] = ["sh", "bash", "node", "npx", "bunx", "deno", "python", "python3"];
-const NOT_LITERAL = /[$`~*?]/;
+const NOT_LITERAL = /[$`*?]|(?:^|[\s=:])~/;
 const DEFINES_A_NAME = /\(\s*\)|\bfunction\s/;
 const LAST_STEP = /^(.*?\S)\s*(?:&&|;)\s*([^;&|]+)$/;
 
@@ -38,7 +38,9 @@ const textOf = (file: string): string => { try { return readFileSync(file, "utf8
 const slashed = (p: string): string => p.split("\\").join("/");
 const insideOf = (root: string, path: string): string | undefined => { const rel = relative(root, path); return rel && !rel.startsWith("..") && !isAbsolute(rel) ? slashed(rel) : undefined; };
 
-const checkFilesIn = (root: string): string[] => [...new Set(CHECK_FILES.flatMap((pattern) => [...new Bun.Glob(pattern).scanSync({ cwd: root, dot: true, onlyFiles: true })].map(slashed)))].sort();
+const namesIn = (dir: string): readonly string[] => { try { return readdirSync(dir); } catch { return []; } };
+const namedSo = (root: string, file: string): boolean => namesIn(dirname(join(root, file))).includes(basename(file));
+const checkFilesIn = (root: string): string[] => [...new Set(CHECK_FILES.flatMap((pattern) => [...new Bun.Glob(pattern).scanSync({ cwd: root, dot: true, onlyFiles: true })].map(slashed)))].filter((f) => namedSo(root, f)).sort();
 
 interface Declared { command: string; definition: string }
 
@@ -94,7 +96,7 @@ function plainRun(command: string, root: string): boolean {
   return shellView(command).cmds.every((c) => {
     const program = programName(c.words[0] ?? "");
     if (NOT_PLAIN_PROGRAMS.has(program)) return false;
-    return program !== "cd" || (c.words[1] !== undefined && !/[$`~]/.test(c.words[1]) && (resolve(root, c.words[1]) === root || insideOf(root, resolve(root, c.words[1])) !== undefined));
+    return program !== "cd" || (c.words[1] !== undefined && !NOT_LITERAL.test(c.words[1]) && (resolve(root, c.words[1]) === root || insideOf(root, resolve(root, c.words[1])) !== undefined));
   });
 }
 
@@ -106,7 +108,7 @@ export function checkFilesUnchanged(start: CheckStart, madeHere: (file: string) 
 export interface CheckRun { check: string; before: string; alone: boolean }
 
 const isCd = (c: Flat): boolean => programName(c.words[0] ?? "") === "cd";
-const atTheRoot = (before: string, root: string): boolean => shellView(before).cmds.every((c) => !isCd(c) || (c.words.length === 2 && !/[$`~]/.test(c.words[1]!) && resolve(root, c.words[1]!) === root));
+const atTheRoot = (before: string, root: string): boolean => shellView(before).cmds.every((c) => !isCd(c) || (c.words.length === 2 && !NOT_LITERAL.test(c.words[1]!) && resolve(root, c.words[1]!) === root));
 const onlyMoves = (before: string): boolean => shellView(before).cmds.every(isCd);
 
 export function checkRun(command: string, start: CheckStart): CheckRun | undefined {

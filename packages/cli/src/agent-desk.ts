@@ -197,7 +197,7 @@ function carryLocked(c: Carry, marker: string): void {
     } catch (error) { c.logged(`The agent kept in the folder ${id} could not be read.`, error); c.failed(carryLost(id)); }
     finished = false;
     return [];
-  });
+  }).sort((x, y) => x.a.name.localeCompare(y.a.name) || x.a.id.localeCompare(y.a.id));
   const known = olds.length ? conversationIds(c, olds.map(({ a }) => a.id)) : new Set<string>();
   const names = known && teamPlan(c, olds.flatMap(({ raw }) => oldTeamOf(raw) ?? []));
   if (!known || !names) return;

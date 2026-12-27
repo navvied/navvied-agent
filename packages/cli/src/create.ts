@@ -58,7 +58,7 @@ export function visionFor(file: ConfigFile | null, model: ResolvedModel, env: Re
   return model.vision === true && model.provider ? serviceOf(model.name, model, file, env, path) : undefined;
 }
 
-export interface Created { engine: AgentEngine; dispose(): void; entry: string; modelName: string; where: string; cwd: string; tools?: string[]; notes: string[]; heldSkills?: () => string | undefined; heldProject?: () => boolean; program?: true; compare?: CompareChange; compareEstimates?: true }
+export interface Created { engine: AgentEngine; dispose(): void; shutdown(): Promise<void>; entry: string; modelName: string; where: string; cwd: string; tools?: string[]; notes: string[]; heldSkills?: () => string | undefined; heldProject?: () => boolean; program?: true; compare?: CompareChange; compareEstimates?: true }
 
 const credentialsOf = (m: { signIn?: { provider: string; file?: string }; adc?: { file: string; tokenUri: string; scope: string } }, env: Record<string, string | undefined>): Credentials | undefined =>
   m.signIn ? credentialsFor(m.signIn, env) : m.adc ? adcCredentials(m.adc) : undefined;
@@ -373,12 +373,15 @@ function builtEngine(options: Options, io: IO, say: (e: EngineEvent) => void, ex
   const engine: AgentEngine = cli ? programBrain() : ownBrain();
   const notes = instructionFiles(cwd, folder, names, [], theirInstructions, home, projectTrust.trustedAt);
   let disposed = false;
-  const dispose = (): void => {
+  const end = (stop: () => Promise<void> | void): Promise<void> | void => {
     if (disposed) return;
     disposed = true;
     ready?.close();
-    engine.close();
+    const ended = stop();
     if (!extras.conversations) book.close();
+    return ended;
   };
-  return { ok: true, value: { engine, dispose, entry: model.value.name, modelName: shown || provider?.model || cli?.model || model.value.name, where: describeModel(cli, provider?.baseUrl), cwd, ...(kind === "chat" || cli ? {} : { heldSkills: () => heldSkillsNote(skillsNow(), projectTrust) }), ...(kind === "chat" || extras.inbound ? {} : { heldProject: () => !trusted() && projectTrust.itemsOf(cwd).length > 0 }), ...(cli ? { program: true as const } : { tools: defaultTools().map((t) => t.name) }), ...(comparer ? { compare: comparer, ...("command" in comparing && !comparing.custom ? { compareEstimates: true as const } : {}) } : {}), notes } };
+  const dispose = (): void => { void end(() => engine.close()); };
+  const shutdown = async (): Promise<void> => { await end(() => engine.shutdown()); };
+  return { ok: true, value: { engine, dispose, shutdown, entry: model.value.name, modelName: shown || provider?.model || cli?.model || model.value.name, where: describeModel(cli, provider?.baseUrl), cwd, ...(kind === "chat" || cli ? {} : { heldSkills: () => heldSkillsNote(skillsNow(), projectTrust) }), ...(kind === "chat" || extras.inbound ? {} : { heldProject: () => !trusted() && projectTrust.itemsOf(cwd).length > 0 }), ...(cli ? { program: true as const } : { tools: defaultTools().map((t) => t.name) }), ...(comparer ? { compare: comparer, ...("command" in comparing && !comparing.custom ? { compareEstimates: true as const } : {}) } : {}), notes } };
 }

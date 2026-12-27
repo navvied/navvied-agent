@@ -1,5 +1,5 @@
-import { describe, expect, test } from "bun:test";
-import { linkSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { afterAll, describe, expect, test } from "bun:test";
+import { existsSync, linkSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { PermMode } from "@navvied/protocol";
@@ -12,7 +12,8 @@ const call = (mode: PermMode, tool: string, args: Record<string, unknown>, more:
 const kinds = (tool: string, args: Record<string, unknown>) => (["ask", "edits", "plan", "auto", "bypass"] as const).map((m) => call(m, tool, args).kind).join(" ");
 
 describe("navvied's own folders", () => {
-  const home = "/home/ana", state = `${home}/.local/state/navvied`, config = `${home}/.config/navvied`, custom = `${home}/work/my-config`;
+  const home = realpathSync(mkdtempSync(join(tmpdir(), "navvied-judge-home-"))).split("\\").join("/"), state = `${home}/.local/state/navvied`, config = `${home}/.config/navvied`, custom = `${home}/work/my-config`;
+  afterAll(() => rmSync(home, { recursive: true, force: true }));
   const own = { folders: [state, config], paths: [`${custom}/config.json`, `${custom}/skills`], seeds: [], shown: [], masked: [state], open: [`${state}/attachments`, `${state}/jobs`, `${state}/chat/files`, `${state}/copies`, `${state}/tools`] }, paths = { ...nativePaths, home };
   const of = (mode: PermMode, tool: string, args: Record<string, unknown>) => call(mode, tool, args, { own, paths, rules: new Rules({ allow: ["Bash(*)", "Write(*)"], ask: [], deny: [] }, cwd), allowed: new Set(["risk:navvied-settings"]) });
   const held = (j: ReturnType<typeof of>): boolean => j.kind === "stop" || (j.kind === "ask" && j.settings === true);
@@ -78,7 +79,7 @@ describe("navvied's own folders", () => {
     expect(at("auto", "Write", { file_path: "plain.json", content: "x" }).kind).toBe("go");
     const loud = join(root, "STATE", "x.json");
     expect(touchesSettings("Write", { file_path: loud }, work, guarded, root, "darwin")).toBe(true);
-    expect(touchesSettings("Write", { file_path: loud }, work, guarded, root, "linux")).toBe(false);
+    expect(touchesSettings("Write", { file_path: loud }, work, guarded, root, "linux")).toBe(existsSync(join(root, "STATE")));
     rmSync(root, { recursive: true, force: true });
   });
 });

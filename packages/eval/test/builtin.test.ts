@@ -143,7 +143,7 @@ describe("a check that runs in the sandbox", () => {
   }, 60_000);
   test.skipIf(!confining || !existsSync(join(homedir(), ".ssh")))("still cannot see the person's keys: their real ~/.ssh is hidden", async () => {
     const seen = await confinedShell(temp(), `ls -A "${join(homedir(), ".ssh")}" | wc -l`);
-    expect(seen.output.trim().split("\n").at(-1)).toBe("0");
+    expect(seen.output.trim().split("\n").at(-1)?.trim()).toBe("0");
   }, 60_000);
   test.skipIf(!confining)("cannot read navvied's own key files either, the same list every confined command has hidden", async () => {
     const own = join(temp(), "config.json"), was = process.env.NAVVIED_CONFIG;
@@ -159,12 +159,12 @@ describe("a check that runs in the sandbox", () => {
     expect(tried).toMatchObject({ ok: false, output: "the check could not run in the sandbox here" });
   });
   const outward = Object.values(networkInterfaces()).flat().find((i) => i && i.family === "IPv4" && !i.internal)?.address;
-  test.skipIf(!confining || !outward)("cannot reach an address outside this computer's own loopback; on Linux not even a service on this computer, while on macOS that one stays open", async () => {
+  test.skipIf(!confining || !outward)("cannot reach anything on the network; on Linux not even a service on this computer, by its loopback or its outward address, while macOS leaves this computer's own services open", async () => {
     const server = Bun.serve({ hostname: "0.0.0.0", port: 0, fetch: () => new Response("reached") });
     const reach = (host: string): string => `exec 3<>/dev/tcp/${host}/${server.port}`;
     try {
       expect((await shell(temp(), reach(outward!))).ok, "the same line outside the sandbox does reach it").toBe(true);
-      expect((await confinedShell(temp(), reach(outward!))).ok, "the computer's outward address is outside").toBe(false);
+      expect((await confinedShell(temp(), reach(outward!))).ok, "the computer's own outward address: closed on Linux; macOS takes it for this computer, as it does the loopback").toBe(process.platform === "darwin");
       expect((await confinedShell(temp(), reach("127.0.0.1"))).ok, "a service on this computer: closed on Linux, open on macOS").toBe(process.platform === "darwin");
     } finally { server.stop(true); }
   }, 60_000);

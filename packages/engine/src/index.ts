@@ -101,5 +101,5 @@ export { importParts, partsFresh, readPart, type ImportPart, type ImportResult }
 export { OUT_OF_ITS_FOLDER, TOO_LARGE, importedId, listSessions, readSession, type ForeignSession, type SessionFormat, type SessionPart, type SessionRef } from "./session-import.ts";
 export { parseRecords, recordText, type MemoryRecord } from "./memory-records.ts";
 export { HISTORY_FILE, HISTORY_MOST, lostVersions, recordHash, type Lost } from "./memory-history.ts";
-export { landing, ownedBy, sharesAnOwnFile, type OwnFolders, type OwnSeed } from "./own-folders.ts";
+export { CASE_BLIND, landing, ownedBy, sharesAnOwnFile, type OwnFolders, type OwnSeed } from "./own-folders.ts";
 export { MOST_NOTES_WATCHED, NotesWatch, holdNotes, notesTouched, onNotesTouched, touches, watchNotes } from "./notes-watch.ts";

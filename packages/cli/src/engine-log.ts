@@ -2,7 +2,6 @@ import { appendFileSync, createReadStream, mkdirSync, readFileSync, statSync, wr
 import { dirname } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { format } from "node:util";
-import type { Readable } from "node:stream";
 import { ChildEnv, onSecretsRegistered, registerSecrets, secretsNow, spawn, type EngineLogEntry } from "@navvied/engine";
 import { engineLogPath, stateSecretFiles, type Env } from "./config.ts";
 
@@ -27,7 +26,9 @@ export const redacting = (out: { write(text: string): void }, env: Env): { write
 
 const HELD_MOST = 64 * 1024;
 export const LOG_KEPT = "NAVVIED_LOG_KEPT";
-const KEEPER_CHANNEL = 3;
+const KEEPER_WATCH = 3;
+const ERROR_OUTPUT = 2;
+const SECRET_MARK = "\u0000navvied-secret\u0000";
 export const KEEPER_GONE_EXIT = 75;
 export const STOP_WAIT_MS = 10_000;
 const STOP_SIGNALS = ["SIGTERM", "SIGINT", "SIGHUP"] as const;
@@ -46,27 +47,37 @@ export class LineRedactor {
 
 const startedSecret = (text: string, known: readonly string[]): number => Math.max(0, ...known.map((secret) => { for (let n = Math.min(secret.length - 1, text.length); n > 0; n--) if (text.endsWith(secret.slice(0, n))) return n; return 0; }));
 
-const sealed = (values: readonly string[]): string => values.map((v) => `${JSON.stringify(v)}\n`).join("");
+export const secretFrame = (values: readonly string[]): string => values.map((v) => `${SECRET_MARK}${JSON.stringify(v)}\n`).join("");
 const unsealed = (line: string): string | undefined => { try { const v: unknown = JSON.parse(line); return typeof v === "string" ? v : undefined; } catch { return undefined; } };
+const markStartAtEnd = (text: string): number => { for (let n = Math.min(SECRET_MARK.length - 1, text.length); n > 0; n--) if (SECRET_MARK.startsWith(text.slice(-n))) return n; return 0; };
 
-function learnSecrets(channel: Readable): void {
-  let partial = "";
-  channel.setEncoding("utf8");
-  channel.on("data", (text: string) => {
-    partial += text;
-    const cut = partial.lastIndexOf("\n") + 1;
-    registerSecrets(partial.slice(0, cut).split("\n").map(unsealed));
-    partial = partial.slice(cut);
-  });
+export class SecretFrames {
+  #held = "";
+  constructor(private readonly text: (part: string) => void) {}
+  push(chunk: string): void {
+    let rest = this.#held + chunk;
+    this.#held = "";
+    for (;;) {
+      const at = rest.indexOf(SECRET_MARK);
+      if (at < 0) { const kept = markStartAtEnd(rest); this.#pass(rest.slice(0, rest.length - kept)); this.#held = rest.slice(rest.length - kept); return; }
+      this.#pass(rest.slice(0, at));
+      const end = rest.indexOf("\n", at + SECRET_MARK.length);
+      if (end < 0) { this.#held = rest.slice(at); if (this.#held.length > HELD_MOST) this.end(); return; }
+      const secret = unsealed(rest.slice(at + SECRET_MARK.length, end));
+      if (secret !== undefined) registerSecrets([secret]);
+      rest = rest.slice(end + 1);
+    }
+  }
+  end(): void { this.#pass(this.#held); this.#held = ""; }
+  #pass(part: string): void { if (part) this.text(part); }
 }
 
 export function keepEngineLog(command: readonly string[], env: Env, out: (text: string) => void = (text) => { process.stderr.write(text); }, stopWaitMs = STOP_WAIT_MS): Promise<number> {
   const [program, ...args] = command;
   const child = spawn(program!, args, { stdio: ["inherit", "inherit", "pipe", "pipe"], env: ChildEnv.forNavvied(env as NodeJS.ProcessEnv).with({ [LOG_KEPT]: "1" }), detached: process.platform !== "win32", windowsHide: true });
-  const lines = new LineRedactor(out, env);
-  learnSecrets(child.stdio[KEEPER_CHANNEL] as Readable);
+  const lines = new LineRedactor(out, env), frames = new SecretFrames((text) => { lines.write(text); });
   child.stderr!.setEncoding("utf8");
-  child.stderr!.on("data", (text: string) => { lines.write(text); });
+  child.stderr!.on("data", (text: string) => { frames.push(text); });
   let killing: ReturnType<typeof setTimeout> | undefined;
   const forward = (signal: NodeJS.Signals): void => {
     child.kill(signal);
@@ -76,6 +87,7 @@ export function keepEngineLog(command: readonly string[], env: Env, out: (text: 
   return new Promise((done) => {
     const finish = (code: number, signal: NodeJS.Signals | null): void => {
       clearTimeout(killing);
+      frames.end();
       lines.end();
       for (const s of STOP_SIGNALS) process.off(s, forward);
       if (signal && signal !== "SIGKILL" && process.platform !== "win32") { process.kill(process.pid, signal); return; }
@@ -128,10 +140,10 @@ export function tellTheKeeper(env: Env): void {
   delete env[LOG_KEPT];
   delete process.env[LOG_KEPT];
   const gone = (): never => { lastWord(env); return process.exit(KEEPER_GONE_EXIT); };
-  const tell = (values: readonly string[]): void => { try { writeSync(KEEPER_CHANNEL, sealed(values)); } catch { gone(); } };
+  const tell = (values: readonly string[]): void => { try { writeSync(ERROR_OUTPUT, secretFrame(values)); } catch { gone(); } };
   tell(secretsNow(env));
   onSecretsRegistered(tell);
-  const watch = createReadStream("", { fd: KEEPER_CHANNEL, autoClose: false });
+  const watch = createReadStream("", { fd: KEEPER_WATCH, autoClose: false });
   watch.once("end", gone).once("close", gone).once("error", gone);
   watch.resume();
 }

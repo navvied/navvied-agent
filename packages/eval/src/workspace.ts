@@ -28,7 +28,8 @@ const write = (dir: string, files: Record<string, string>): void => {
 };
 
 const git = (cwd: string, ...args: string[]): void => {
-  if (!gitAway(args, { cwd }).ok) throw new Error(`git ${args.join(" ")} failed`);
+  const r = gitAway(args, { cwd });
+  if (!r.ok) throw new Error(`git ${args.join(" ")} failed in ${cwd}: ${r.said}`);
 };
 
 export function prepare(task: Task): string {

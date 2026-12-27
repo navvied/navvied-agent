@@ -1,15 +1,26 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, writeFileSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { restoreTree, treeOf } from "../src/tree.ts";
 import { HOOK_MS, hook, removeTrees } from "../../protocol/test/support/cleanup.ts";
+import { KEEPS_MODE_BITS } from "../../protocol/test/support/platform.ts";
 
 const dirs: string[] = [];
 const temp = (): string => { const d = mkdtempSync(join(tmpdir(), "navvied-tree-")); dirs.push(d); return d; };
 afterAll(hook("tree removes what it made", async () => removeTrees(dirs)), HOOK_MS);
 
 describe("a project put back as it was", () => {
+  test.skipIf(!KEEPS_MODE_BITS)("an entry that cannot be read while the tree is taken, as a lock file git removes, is passed over and the rest is taken", () => {
+    const root = temp();
+    writeFileSync(join(root, "kept.txt"), "kept");
+    writeFileSync(join(root, "locked"), "x");
+    chmodSync(join(root, "locked"), 0o000);
+    try {
+      const tree = treeOf(root);
+      expect([...tree.files.keys()]).toEqual(["kept.txt"]);
+    } finally { chmodSync(join(root, "locked"), 0o600); }
+  });
   test("new files go, changed ones come back, and only what is kept stays", () => {
     const root = temp();
     mkdirSync(join(root, "docs"));

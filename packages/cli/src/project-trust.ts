@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { readdirSync, realpathSync } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
-import { NotSaved, agentDirs, heldInstructionFiles, homeFrom, isText, listOf, lockedChange, optional, packDirs, projectDirs, projectNotesFiles, projectRootOf, readState, setAsideDamaged, shaped, writeAtomically, type SkillInfo, type TrustedAt } from "@navvied/engine";
+import { CASE_BLIND, NotSaved, agentDirs, heldInstructionFiles, homeFrom, isText, listOf, lockedChange, optional, packDirs, projectDirs, projectNotesFiles, projectRootOf, readState, setAsideDamaged, shaped, writeAtomically, type SkillInfo, type TrustedAt } from "@navvied/engine";
 import { personalFolder, projectTrustPath, type Env } from "./config.ts";
 import { memoryPathsFor } from "./memory-ui.ts";
 import { INSTRUCTION_FILE_NAMES, SKILL_FOLDERS } from "./presets.ts";
@@ -11,7 +11,6 @@ const holdsAnswers = shaped({ allowed: texts, denied: texts });
 const ANSWERS_KEPT = 500;
 const FOLDER_KEY = "folder:";
 const FOLDER_ID_LENGTH = 16;
-const CASE_BLIND: ReadonlySet<NodeJS.Platform> = new Set(["darwin", "win32"]);
 const NOTHING: Answers = { allowed: [], denied: [] };
 export const FOLDER_ITEM = "trust:folder:";
 export const TOOL_SHELL = "NAVVIED_TOOL_SHELL";

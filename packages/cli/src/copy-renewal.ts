@@ -26,7 +26,7 @@ class NotRenewed extends Error {}
 
 export const isWorktreeCopy = (root: string): boolean => { try { return lstatSync(join(root, GIT_FOLDER)).isFile(); } catch { return false; } };
 const insideOf = (parent: string, path: string): boolean => { const r = relative(parent, path); return r !== "" && !r.startsWith("..") && !isAbsolute(r); };
-const pointed = (dir: string): string | undefined => { try { const named = POINTER.exec(readFileSync(join(dir, GIT_FOLDER), "utf8"))?.[1]?.trim(); return named ? real(isAbsolute(named) ? named : join(dir, named)) : undefined; } catch { return undefined; } };
+const pointed = (dir: string): string | undefined => { try { const named = POINTER.exec(readFileSync(join(dir, GIT_FOLDER), "utf8"))?.[1]?.trim(); return named ? real(isAbsolute(named) ? named : join(real(dir), named)) : undefined; } catch { return undefined; } };
 const exists = (path: string): boolean => { try { lstatSync(path); return true; } catch { return false; } };
 const lockName = (top: Repository): string => `navvied-copy-renewal:${real(commonOf(top))}`;
 const takeLock = (top: Repository): FolderLock | undefined => systemLocks(real(commonOf(top)), lockName(top), 0);
@@ -92,13 +92,14 @@ async function modulesMoved(root: string, fresh: string, admin: string, made: Re
   const rewritten = new Set<string>();
   if (!existsSync(join(admin, MODULES))) return rewritten;
   cpSync(join(admin, MODULES), join(made.gitDir, MODULES), { recursive: true, verbatimSymlinks: true });
+  const oldAdmin = real(admin), freshRoot = real(fresh);
   for (const path of kept.whole.flatMap((dir) => [...entriesOf(fresh, dir)])) {
     if (basename(path) !== GIT_FOLDER || !lstatSync(join(fresh, path)).isFile()) continue;
     const at = dirname(path), module = pointed(join(root, at));
-    if (!module || !insideOf(join(admin, MODULES), module)) continue;
-    const moved = join(made.gitDir, relative(admin, module));
-    writeAtomically(join(fresh, path), `gitdir: ${relative(join(fresh, at), moved)}\n`);
-    await must(made, ["config", "--file", join(moved, "config"), "core.worktree", relative(moved, join(fresh, at))]);
+    if (!module || !insideOf(join(oldAdmin, MODULES), module)) continue;
+    const moved = join(made.gitDir, relative(oldAdmin, module));
+    writeAtomically(join(fresh, path), `gitdir: ${relative(join(freshRoot, at), moved)}\n`);
+    await must(made, ["config", "--file", join(moved, "config"), "core.worktree", relative(moved, join(freshRoot, at))]);
     rewritten.add(path);
   }
   return rewritten;

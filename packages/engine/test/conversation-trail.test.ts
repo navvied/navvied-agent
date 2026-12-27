@@ -7,6 +7,7 @@ import { FileSessionStore } from "../src/store.ts";
 import { nativePaths } from "../src/rules.ts";
 import type { Message } from "../src/types.ts";
 import { HOOK_MS, hook, removeTrees } from "../../protocol/test/support/cleanup.ts";
+import { asTyped } from "./helpers.ts";
 
 const dirs: string[] = [];
 afterAll(hook("the trail removes what it made", async () => { await removeTrees(dirs); }), HOOK_MS);
@@ -29,7 +30,9 @@ test("outside text is seen once a command names a path outside the project or re
 
 test("a dollar sign or, on systems whose paths use slashes, a backslash in quoted text is not an expansion or a path, and a value a command only prints or compares is not a path: awk and sed programs, loop variables printed or tested, as models write their checks", () => {
   const cwd = project();
-  for (const command of ["awk '{print $1}' dist/app.txt", "sed -n 's/x$//p' verify.sh", "for t in classic web2 legacy; do printf 'built for %s\\n' \"$t\" | cksum; done", "for t in a b; do echo \"$t\"; [ \"$t\" = b ] && test -n \"$t\"; done", `cd ${cwd} && cat build.sh verify.sh Makefile`, "grep -o '[0-9]*$' verify.sh", "printf 'app 1.4.0 built for web2\\n' | tr -d '\\n' | cksum", "echo 'a\\b' | tr '\\\\' _"]) expect([command, seenAfter(cwd, called("Bash", { command }))]).toEqual([command, false]);
+  for (const command of ["awk '{print $1}' dist/app.txt", "sed -n 's/x$//p' verify.sh", "for t in classic web2 legacy; do printf 'built for %s\\n' \"$t\" | cksum; done", "for t in a b; do echo \"$t\"; [ \"$t\" = b ] && test -n \"$t\"; done", `cd ${asTyped(cwd)} && cat build.sh verify.sh Makefile`, "grep -o '[0-9]*$' verify.sh"]) expect([command, seenAfter(cwd, called("Bash", { command }))]).toEqual([command, false]);
+  const backslashIsAPath = nativePaths.sep === "\\", quotedBackslashes = ["printf 'app 1.4.0 built for web2\\n' | tr -d '\\n' | cksum", "echo 'a\\b' | tr '\\\\' _"];
+  for (const command of quotedBackslashes) expect([command, seenAfter(cwd, called("Bash", { command }))]).toEqual([command, backslashIsAPath]);
   for (const command of ["cat \"$HOME/.ssh/id\"", "for f in /etc/*; do cat \"$f\"; done", "awk '{print $1}' /etc/passwd", "printf '%s' \"$(cat /etc/hostname)\"", "cat '$x' /etc/hostname", "echo hi > /etc/x; cat $X"]) expect([command, seenAfter(cwd, called("Bash", { command }))]).toEqual([command, true]);
 });
 

@@ -122,6 +122,13 @@ export class CodexEngine implements AgentEngine {
     await new Promise<void>((resolve) => this.#waiters.push(resolve));
   }
 
+  async shutdown(): Promise<void> {
+    const child = this.#child;
+    const ended = child && child.exitCode === null && child.signalCode === null ? new Promise<void>((done) => child.once("exit", () => done())) : undefined;
+    this.close();
+    await ended;
+  }
+
   close(): void {
     this.#closed = true;
     this.#watch.release();

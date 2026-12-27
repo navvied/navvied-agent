@@ -10,6 +10,7 @@ import { MEMORY_PAGE, heldChange, heldPage, memoryAsk, noteKey, type EngineEvent
 import { addNote, changeNote, laneChange, memoryPage, retireNote, undoNote, type MemoryAt } from "../src/page-memory.ts";
 import { memoryPathsFor } from "../src/memory-ui.ts";
 import { remove, tempDir } from "./helpers.ts";
+import { KEEPS_MODE_BITS } from "../../protocol/test/support/platform.ts";
 
 const dirs: string[] = [];
 afterAll(() => { dirs.forEach(remove); });
@@ -207,7 +208,7 @@ describe("the file tools keep what the person's files were", () => {
     writeFileSync(file, "echo one\n");
     chmodSync(file, 0o4755);
     writeAtomic(file, new TextEncoder().encode("echo two\n"));
-    expect(statSync(file).mode & 0o7777).toBe(0o4755);
+    if (KEEPS_MODE_BITS) expect(statSync(file).mode & 0o7777).toBe(0o4755);
     mkdirSync(dirname(outside), { recursive: true });
     writeFileSync(outside, "before\n");
     symlinkSync(outside, link);

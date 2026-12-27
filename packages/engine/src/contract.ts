@@ -7,6 +7,7 @@ export interface AgentEngine {
   handle(cmd: Command, grant?: string): void;
   idle(): Promise<void>;
   close(): void;
+  shutdown(): Promise<void>;
   holdCommands?(): Promise<() => void>;
 }
 

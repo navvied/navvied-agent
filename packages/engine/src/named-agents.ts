@@ -86,7 +86,7 @@ export class AgentProfiles {
 
   ids(): string[] {
     if (!existsSync(this.dir)) return [];
-    return readdirSync(this.dir).filter((id) => ID.test(id) && existsSync(join(this.dir, id, AGENT_FILE)));
+    return readdirSync(this.dir).filter((id) => ID.test(id) && existsSync(join(this.dir, id, AGENT_FILE))).sort();
   }
 
   #writes = 0;

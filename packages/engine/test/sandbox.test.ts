@@ -14,11 +14,12 @@ import { SECRET_DIRS, isSecretPath } from "../src/secret-stores.ts";
 import type { ToolContext } from "../src/types.ts";
 import { HOOK_MS, hook, removeTree, stragglers } from "../../protocol/test/support/cleanup.ts";
 import { run } from "../src/tools/util.ts";
-import { cleanupAll, prompt, rig, until, wait } from "./helpers.ts";
+import { asTyped, cleanupAll, prompt, rig, until, wait } from "./helpers.ts";
 import { outsideFolder } from "./outside.ts";
 import { withFilterFd } from "./filter-fd.ts";
 
 const base = realpathSync(mkdtempSync(join(tmpdir(), "navvied-sandbox-test-")));
+const inProfile = (path: string): string => path.replace(/\\/g, "\\\\");
 const home = join(base, "home");
 const project = join(base, "home", "project");
 const away = outsideFolder();
@@ -71,17 +72,17 @@ describe("navvied's own folders, with the project in the home folder", () => {
     expect(plan.reopened).toEqual([attachments]);
     expect(plan.anchored).toEqual([join(h, ".local"), join(h, ".local", "state")]);
     const lines = seatbeltProfile(plan, { network: true }).split("\n");
-    const denied = lines.findIndex((l) => l.startsWith("(deny file-write* (subpath") && l.includes(`(subpath "${state}")`)), reopened = lines.findIndex((l) => l.startsWith("(allow file-write* (subpath") && l.includes(`(subpath "${attachments}")`) && !l.includes("/dev/null"));
+    const denied = lines.findIndex((l) => l.startsWith("(deny file-write* (subpath") && l.includes(`(subpath "${inProfile(state)}")`)), reopened = lines.findIndex((l) => l.startsWith("(allow file-write* (subpath") && l.includes(`(subpath "${inProfile(attachments)}")`) && !l.includes("/dev/null"));
     expect(denied).toBeGreaterThan(lines.findIndex((l) => l.startsWith("(allow file-write*")));
     expect(reopened).toBeGreaterThan(denied);
-    expect(lines.find((l) => l.startsWith("(deny file-write* (literal"))).toContain(`(literal "${join(h, ".local", "state")}")`);
+    expect(lines.find((l) => l.startsWith("(deny file-write* (literal"))).toContain(`(literal "${inProfile(join(h, ".local", "state"))}")`);
     const args = bubblewrapArgs(plan, { network: true }, { cwd: h, filter: false, dieWithParent: false }).join(" ");
     expect(args.indexOf(`--ro-bind ${state} ${state}`)).toBeGreaterThan(args.indexOf(`--bind ${h} ${h}`));
     expect(args.indexOf(`--bind ${join(h, ".local", "state")} ${join(h, ".local", "state")}`)).toBeGreaterThan(args.indexOf(`--bind ${h} ${h}`));
     expect(args.indexOf(`--bind ${attachments} ${attachments}`)).toBeGreaterThan(args.indexOf(`--tmpfs ${state}`));
     expect(args.indexOf(`--remount-ro ${state}`)).toBeGreaterThan(args.indexOf(`--bind ${attachments} ${attachments}`));
-    expect(lines.findIndex((l) => l.startsWith("(deny file-read* (subpath") && l.includes(`(subpath "${state}")`))).toBeGreaterThan(denied);
-    expect(lines.findIndex((l) => l.startsWith("(allow file-read* (subpath") && l.includes(`(subpath "${attachments}")`))).toBeGreaterThan(denied);
+    expect(lines.findIndex((l) => l.startsWith("(deny file-read* (subpath") && l.includes(`(subpath "${inProfile(state)}")`))).toBeGreaterThan(denied);
+    expect(lines.findIndex((l) => l.startsWith("(allow file-read* (subpath") && l.includes(`(subpath "${inProfile(attachments)}")`))).toBeGreaterThan(denied);
   });
 
   test.if(works)("a command cannot create, overwrite, edit or move navvied's settings when the project is the home folder; the folders navvied writes stay writable", () => {
@@ -423,7 +424,7 @@ describe("what a command may write and cannot see", () => {
     expect(plan.hiddenFiles.map(realpath).sort()).toEqual(files.map(realpath).sort());
     const lines = seatbeltProfile(plan, { network: true }).split("\n");
     const denies = (kind: string): string => lines.find((l) => l.startsWith(`(deny file-${kind}* (`)) ?? "";
-    for (const f of plan.hiddenFiles) for (const kind of ["read", "write"]) expect(denies(kind)).toContain(`(literal "${f}")`);
+    for (const f of plan.hiddenFiles) for (const kind of ["read", "write"]) expect(denies(kind)).toContain(`(literal "${inProfile(f)}")`);
     expect(lines.findIndex((l) => l.startsWith("(deny file-write* ("))).toBeGreaterThan(lines.findIndex((l) => l.startsWith("(allow file-write*")));
   });
 
@@ -903,7 +904,7 @@ describe.skipIf(!works)("the engine asks to run one command outside the sandbox,
 
   test("a denial line the command printed itself never runs it outside the sandbox unasked, in any mode", async () => {
     const marker = join(away, "forged.txt");
-    const forged = `[ ! -e /tmp/navvied-forged-ran ] && echo "bash: ${away}/x: Read-only file system" >&2; touch ${marker}; exit 1`;
+    const forged = `[ ! -e /tmp/navvied-forged-ran ] && echo "bash: ${away}/x: Read-only file system" >&2; touch ${asTyped(marker)}; exit 1`;
     for (const mode of ["auto", "bypass"] as const) {
       const r = rig(call(forged));
       r.send(prompt("go", { mode }));
@@ -967,7 +968,7 @@ describe("navvied's own git on this computer works only on the repository pinned
     const repo = pinRepository(root)!;
     mkdirSync(nested, { recursive: true });
     gitIn(nested, "init", "-q"); writeFileSync(join(nested, "c"), "c"); gitIn(nested, "add", "c"); gitIn(nested, "commit", "-q", "-m", "c");
-    writeFileSync(join(nested, ".git", "config"), `[core]\n\tfsmonitor = touch ${marker}\n\thooksPath = /nowhere\n[filter "x"]\n\tclean = touch ${marker}\n`);
+    writeFileSync(join(nested, ".git", "config"), `[core]\n\tfsmonitor = touch ${asTyped(marker)}\n\thooksPath = /nowhere\n[filter "x"]\n\tclean = touch ${asTyped(marker)}\n`);
     writeFileSync(join(nested, ".gitattributes"), "* filter=x\n");
     writeFileSync(join(nested, "b"), "b");
     const checkpoints = new Checkpoints({ dir: join(root, "..", `cp-${basename(root)}`), session: "s", repositoryOf: (p) => (holdsPath(repo, p) ? repo : undefined) });

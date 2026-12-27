@@ -96,7 +96,12 @@ class Reading {
   readonly #heldNames: string[] = [];
   readonly #files = new Set<string>();
 
-  constructor(readonly cwd: string, readonly root: string, readonly home: string, readonly trustedAt: TrustedAt) { this.project = { roots: [root], why: OUT_OF_PROJECT, other: OTHER_PROJECT_FILE }; }
+  readonly #real: { cwd: string; root: string; home: string };
+
+  constructor(readonly cwd: string, readonly root: string, readonly home: string, readonly trustedAt: TrustedAt) {
+    this.project = { roots: [root], why: OUT_OF_PROJECT, other: OTHER_PROJECT_FILE };
+    this.#real = { cwd: realOf(cwd) ?? resolve(cwd), root: realOf(root) ?? resolve(root), home: realOf(home) ?? resolve(home) };
+  }
 
   get held(): string[] { return [...this.#heldNames]; }
 
@@ -112,7 +117,12 @@ class Reading {
     if (!this.refused.some((r) => r.file === file && r.why === NOT_TRUSTED)) this.refused.push({ file, why: NOT_TRUSTED });
   }
 
-  #named(path: string): string { return inside(this.root, path) ? shown(this.cwd, path) : fromHome(path, this.home); }
+  #named(path: string): string {
+    if (inside(this.root, path)) return shown(this.cwd, path);
+    const real = realOf(path);
+    if (real !== undefined && inside(this.#real.root, real)) return shown(this.#real.cwd, real);
+    return inside(this.home, path) || real === undefined || !inside(this.#real.home, real) ? fromHome(path, this.home) : fromHome(real, this.#real.home);
+  }
 
   #allowed(path: string, layer: Layer, unnamed = false): string | undefined {
     const real = realFile(path);

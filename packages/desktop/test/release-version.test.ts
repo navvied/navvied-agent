@@ -10,9 +10,18 @@ const release = (): string => JSON.parse(readFileSync(join(ROOT, "package.json")
 
 const packageCount = (dir: string): number => versionFiles(dir).filter((f) => f.startsWith("packages/") && f.endsWith("/package.json")).length;
 
+const BUN_LOCK = "bun.lock";
+const lockOf = (dir: string): string => {
+  const workspaces = versionFiles(dir).filter((f) => f.startsWith("packages/") && f.endsWith("/package.json")).map((f) => {
+    const pkg = JSON.parse(readFileSync(join(dir, f), "utf8")) as { name: string; version: string };
+    return `    "${dirname(f)}": {\n      "name": "${pkg.name}",\n      "version": "${pkg.version}",\n    },\n`;
+  });
+  return `{\n  "lockfileVersion": 1,\n  "workspaces": {\n${workspaces.join("")}  },\n}\n`;
+};
 const copyOfVersionFiles = (): string => {
   const dir = mkdtempSync(join(tmpdir(), "release-version-"));
-  for (const f of versionFiles(ROOT)) { mkdirSync(dirname(join(dir, f)), { recursive: true }); cpSync(join(ROOT, f), join(dir, f)); }
+  for (const f of versionFiles(ROOT).filter((f) => f !== BUN_LOCK)) { mkdirSync(dirname(join(dir, f)), { recursive: true }); cpSync(join(ROOT, f), join(dir, f)); }
+  writeFileSync(join(dir, BUN_LOCK), lockOf(dir));
   return dir;
 };
 

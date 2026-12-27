@@ -136,7 +136,7 @@ describe("what is listed", () => {
     const notRead: { file: string; why: string }[] = [];
     const part: SessionPart = { format: "tree-content", root };
     const refs = listSessions(part, notRead);
-    expect(notRead.map((r) => [r.file.slice(root.length), r.why])).toEqual([["/projects/a/leak.jsonl", OUT_OF_ITS_FOLDER], ["/projects/linked/leak.jsonl", OUT_OF_ITS_FOLDER]]);
+    expect(notRead.map((r) => [r.file.slice(root.length), r.why])).toEqual([[join("/", "projects", "a", "leak.jsonl"), OUT_OF_ITS_FOLDER], [join("/", "projects", "linked", "leak.jsonl"), OUT_OF_ITS_FOLDER]]);
     expect(refs.map((r) => r.key).sort()).toEqual(["projects/a/alias.jsonl", "projects/a/empty.jsonl", "projects/a/kept.jsonl"]);
     expect(refs.map((r) => readSession(part, r)?.items.map((i) => i.text) ?? null).sort()).toEqual([["hello"], ["hello"], null]);
     expect(JSON.stringify(refs.map((r) => readSession(part, r)))).not.toContain("SECRET-FILE");

@@ -69,9 +69,11 @@ export function commandPaths(command: string, cwd: string, home: string, env: No
 
 const ownTargets = (own: OwnFolders): string[] => [...own.folders, ...own.paths];
 
+const slashed = (path: string): string => path.split("\\").join("/");
+
 function globReaches(pattern: string, own: OwnFolders): boolean {
-  const glob = new Bun.Glob(pattern), base = pattern.slice(0, pattern.search(GLOB)).replace(/[^/\\]*$/, "");
-  return ownTargets(own).some((target) => { for (let at = target; at.length >= base.length && at !== dirname(at); at = dirname(at)) if (glob.match(at)) return true; return false; });
+  const glob = new Bun.Glob(slashed(pattern)), base = pattern.slice(0, pattern.search(GLOB)).replace(/[^/\\]*$/, "");
+  return ownTargets(own).some((target) => { for (let at = target; at.length >= base.length && at !== dirname(at); at = dirname(at)) if (glob.match(slashed(at))) return true; return false; });
 }
 
 const namesAnOwnPart = (rest: string, own: OwnFolders): boolean => { const parts = new Set(rest.split(/[/\\\s]+/).filter(Boolean)); return ownTargets(own).some((t) => parts.has(basename(t))); };

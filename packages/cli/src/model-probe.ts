@@ -48,7 +48,7 @@ export async function probeProgram(options: Options, io: IO, ms = PROBE_MS): Pro
     return errors.length ? { ok: false, said: plainModelError(errors[0]!.msg, errors[0]!.status) } : { ok: true };
   } finally {
     clearTimeout(timer);
-    made.value.dispose();
+    await made.value.shutdown();
     rmSync(work, { recursive: true, force: true });
   }
 }

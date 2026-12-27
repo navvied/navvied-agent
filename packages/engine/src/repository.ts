@@ -11,7 +11,7 @@ export interface GitResult { ok: boolean; out: string; said: string; code: numbe
 const GIT_WAIT_MS = 60_000;
 const GIT_OUTPUT_MOST = 64 * 1024 * 1024;
 const NOWHERE = process.platform === "win32" ? "NUL" : "/dev/null";
-const RUNS_NOTHING = ["core.fsmonitor=", `core.hooksPath=${NOWHERE}`, `core.attributesFile=${NOWHERE}`, "core.autocrlf=false", "core.safecrlf=false"];
+const RUNS_NOTHING = ["core.fsmonitor=", `core.hooksPath=${NOWHERE}`, `core.attributesFile=${NOWHERE}`, "core.autocrlf=false", "core.safecrlf=false", "maintenance.auto=false", "gc.auto=0"];
 const FILTER_KEY = /^filter\.(.+)\.(clean|smudge|process|required)$/i;
 const DRIVER_KEY = /^merge\.(.+)\.driver$/i;
 const CORE_WORKTREE = /^\s*\[core\][^[]*?^\s*worktree\s*=\s*(.+?)\s*$/ims;
@@ -22,7 +22,7 @@ const isGitDir = (dir: string): boolean => ["HEAD", "objects", "refs"].every((na
 
 function pointedDir(root: string, marker: string): string | undefined {
   const pointed = /^gitdir:\s*(.+)$/m.exec(marker)?.[1]?.trim();
-  try { return pointed ? real(resolve(root, pointed)) : undefined; } catch { return undefined; }
+  try { return pointed ? real(resolve(real(root), pointed)) : undefined; } catch { return undefined; }
 }
 
 function linkedCheckout(root: string, gitdir: string): Repository | undefined {
@@ -65,7 +65,7 @@ export function pinRepository(cwd: string): Repository | undefined {
 
 export function directlyIn(repo: Repository, dir: string): boolean {
   if (!holdsPath(repo, dir)) return false;
-  for (let at = resolve(dir); at !== repo.workTree && at !== dirname(at); at = dirname(at)) if (existsSync(join(at, ".git"))) return false;
+  for (let at = settled(dir); folded(at) !== folded(repo.workTree) && at !== dirname(at); at = dirname(at)) if (existsSync(join(at, ".git"))) return false;
   return true;
 }
 

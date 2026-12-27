@@ -1,7 +1,7 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { TeamBook, memoryText, noteItems } from "@navvied/engine";
 import { accountMemoryRows, memoryPathsFor, ownedPlaces } from "../src/memory-ui.ts";
 import { HOOK_MS, hook, removeTrees } from "../../protocol/test/support/cleanup.ts";
@@ -12,7 +12,7 @@ afterAll(hook("memory-ui removes what it made", async () => { await removeTrees(
 
 describe("the memory screen", () => {
   test("notes for every project and for this computer sit next to the configuration, notes for a project in its own .navvied folder, its notes for this computer only in .navvied/local", () => {
-    expect(memoryPathsFor("/work/shop", "/home/ana/.config/navvied")).toEqual({ user: join("/home/ana/.config/navvied", "memory.md"), computer: join("/home/ana/.config/navvied", "computer-memory.md"), project: join("/work/shop", ".navvied", "memory.md"), local: join("/work/shop", ".navvied", "local", "memory.md") });
+    expect(memoryPathsFor("/work/shop", "/home/ana/.config/navvied")).toEqual({ user: join("/home/ana/.config/navvied", "memory.md"), computer: join("/home/ana/.config/navvied", "computer-memory.md"), project: join(resolve("/work/shop"), ".navvied", "memory.md"), local: join(resolve("/work/shop"), ".navvied", "local", "memory.md") });
   });
   test("a conversation has its own place beside its profile; the team's place is the team's memory.md, only for a member of a team; an id that is not a plain name gets no place", () => {
     const conf = temp(), cwd = temp();

@@ -7,7 +7,7 @@ export interface OwnFolders { folders: readonly string[]; paths: readonly string
 
 const LINKS_FOLLOWED = 40;
 const FILES_LOOKED_AT = 20_000;
-const CASE_BLIND: ReadonlySet<NodeJS.Platform> = new Set(["darwin", "win32"]);
+export const CASE_BLIND: ReadonlySet<NodeJS.Platform> = new Set(["darwin", "win32"]);
 
 export function landing(path: string): string {
   let at = path;

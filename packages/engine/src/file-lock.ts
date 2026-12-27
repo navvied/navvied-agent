@@ -2,9 +2,9 @@ import { realpathSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { systemLocks, type FolderLock } from "./folder-lock.ts";
 import { STATE_WORDS } from "./state-words.ts";
+import { CASE_BLIND } from "./own-folders.ts";
 
 const WAIT_FOR_A_LIVING_HOLDER_MS = 5_000;
-const NAMES_IGNORE_CASE: ReadonlySet<NodeJS.Platform> = new Set(["darwin", "win32"]);
 
 export class NotSaved extends Error {
   constructor(readonly path: string, readonly reason: string) {
@@ -29,7 +29,7 @@ function realOf(path: string): string {
   }
 }
 
-const asNamed = (path: string): string => (NAMES_IGNORE_CASE.has(process.platform) ? path.toLowerCase() : path);
+const asNamed = (path: string): string => (CASE_BLIND.has(process.platform) ? path.toLowerCase() : path);
 
 function guardOf(path: string): { real: string; folder: string; file: string } {
   let real: string;

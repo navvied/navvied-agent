@@ -127,4 +127,5 @@ export function rig(script: (req: ModelRequest, n: number, dir: string) => Step,
 
 export const prompt = (text: string, extra: Partial<Extract<Command, { cmd: "prompt" }>> = {}): Command => ({ cmd: "prompt", text, ...extra });
 export const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+export const asTyped = (path: string): string => path.split("\\").join("/");
 export const until = (pred: () => boolean, ms = 5000): Promise<void> => waitUntil(pred, ms);

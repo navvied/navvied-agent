@@ -4,7 +4,9 @@ import { debuglog } from "node:util";
 import { onStateWritten } from "./state-file.ts";
 
 const FILES_OF_A_PLACE = 5;
-const PLACES_WATCHED = 64;
+const OPEN_FILES_MACOS_DEFAULT = 256;
+const OPEN_FILES_FOR_WATCHING = OPEN_FILES_MACOS_DEFAULT / 2;
+const PLACES_WATCHED = Math.floor(OPEN_FILES_FOR_WATCHING / FILES_OF_A_PLACE);
 export const MOST_NOTES_WATCHED = FILES_OF_A_PLACE * PLACES_WATCHED;
 const NOT_THERE: ReadonlySet<string> = new Set(["ENOENT", "ENOTDIR"]);
 const WATCH_WORDS = {

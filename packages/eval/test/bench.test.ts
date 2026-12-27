@@ -21,6 +21,7 @@ const home = mkdtempSync(join(tmpdir(), "navvied-bench-home-"));
 process.env.BUILD_SECONDS = "2";
 const tasks = loadTasks(TASKS);
 const MOST_NOTE = 3_600;
+const ORACLE_TASK_MS = 60_000;
 const canRunItsStandInPrograms = (task: Task): boolean => process.platform !== "win32" || !task.media?.some((kind) => kind !== "vision");
 let behaviour: Behaviour = "oracle";
 let mock: Mock, meter: Meter;
@@ -40,23 +41,17 @@ const meters: Meter[] = [];
 const startedMeter = (url: string): Meter => { const made = startMeter(url); meters.push(made); return made; };
 
 describe("every task can be solved by an agent run, not only by the validator", () => {
-  test("the scripted model that does what the reference solution does solves all of them, through the real program", async () => {
-    const engine = Bun.spawn(["bun", CLI, "engine", "reach"], { env: { ...process.env, ...world }, stdout: "ignore", stderr: "pipe" });
-    expect(await engine.exited, await new Response(engine.stderr).text()).toBe(0);
-    const missed: string[] = [];
-    for (const task of tasks.filter(canRunItsStandInPrograms)) {
+  const cli = (...args: string[]) => Bun.spawn(["bun", CLI, ...args], { env: { ...process.env, ...world }, stdout: "ignore", stderr: "pipe" });
+  beforeAll(async () => { const engine = cli("engine", "reach"); expect(await engine.exited, await new Response(engine.stderr).text()).toBe(0); }, ORACLE_TASK_MS);
+  afterAll(hook("the shared engine of the oracle runs is stopped", async () => { await cli("engine", "stop").exited; }), HOOK_MS);
+  for (const task of tasks.filter(canRunItsStandInPrograms)) {
+    test(`the scripted model that does what the reference solution does solves ${task.id}, through the real program`, async () => {
       const r = await run(task, "oracle");
-      if (!r.passed || r.reason !== "solved") {
-        missed.push(task.id);
-        console.log(`::warning title=benchmark missed ${task.id}::${noteText([r.reason, r.error, ...(r.why?.printed ?? []), r.why?.check].filter(Boolean).join("\n").slice(0, MOST_NOTE))}`);
-        continue;
-      }
-      expect(r.prompt!.systemChars + r.prompt!.contextChars + r.prompt!.toolChars, task.id).toBeLessThanOrEqual(NOT_SMALL_CHARS + PATH_ROOM);
-      expect(r.prompt!.tools, task.id).toBeLessThanOrEqual(NOT_SMALL_TOOLS);
-    }
-    await Bun.spawn(["bun", CLI, "engine", "stop"], { env: { ...process.env, ...world }, stdout: "ignore", stderr: "ignore" }).exited;
-    if (missed.length) throw new Error(`${missed.length} tasks missed, each said in a note of its own\n${missed.join(", ")}`);
-  }, 240_000);
+      if (!r.passed || r.reason !== "solved") throw new Error(noteText([r.reason, r.error, ...(r.why?.printed ?? []), r.why?.check].filter(Boolean).join("\n").slice(0, MOST_NOTE)));
+      expect(r.prompt!.systemChars + r.prompt!.contextChars + r.prompt!.toolChars).toBeLessThanOrEqual(NOT_SMALL_CHARS + PATH_ROOM);
+      expect(r.prompt!.tools).toBeLessThanOrEqual(NOT_SMALL_TOOLS);
+    }, ORACLE_TASK_MS);
+  }
 });
 
 describe("what is measured per run", () => {

@@ -2,7 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { NOTES_LIMITS_MS, hubTimes, limitsTable, notesTimes, openHub, sampleTree, seedNotes, treeOf, withinLimits } from "../src/light.ts";
+import { NOTES_LIMITS_MS, TREE_SAMPLED, hubTimes, limitsTable, notesTimes, openHub, sampleTree, seedNotes, treeOf, withinLimits } from "../src/light.ts";
 import { API_P95_TARGET_MS, slopePerHour, timed, timesTable } from "../src/light-time.ts";
 import { startMock } from "../src/mock.ts";
 import { CLI } from "../src/world.ts";
@@ -40,7 +40,7 @@ describe("numbers of the light measure", () => {
     expect(limitsTable([row("save", 120, 100)])).toContain("| save | 1 | 1.0 ms | 120.0 ms | 120.0 ms | 100 ms | NO |");
   });
 
-  test("a sample counts every process of the tree, its memory and its open files", async () => {
+  test.skipIf(!TREE_SAMPLED)("a sample counts every process of the tree, its memory and its open files", async () => {
     const child = Bun.spawn(["sh", "-c", "sleep 60 & echo started; wait"], { stdout: "pipe", stderr: "ignore" });
     try {
       await child.stdout.getReader().read();

@@ -12,6 +12,8 @@ import { CopyBook, projectOf } from "../src/copies.ts";
 import { projectWays } from "../src/copy-git.ts";
 import { renew, renewalDone, type Moves } from "../src/copy-renewal.ts";
 import { remove, tempDir } from "./helpers.ts";
+import { KEEPS_MODE_BITS } from "../../protocol/test/support/platform.ts";
+import { asTyped } from "../../engine/test/helpers.ts";
 
 const dirs: string[] = [];
 afterAll(() => dirs.forEach(remove));
@@ -82,7 +84,7 @@ describe("merging a copy runs git outside the sandbox, so nothing the copy could
     const copy = await book.make("conversation-f", folder);
     if ("error" in copy) throw new Error(copy.error);
     writeFileSync(join(copy.path, "b.txt"), "from the copy\n");
-    git(copy.path, "config", "core.fsmonitor", `touch ${marker}`);
+    git(copy.path, "config", "core.fsmonitor", `touch ${asTyped(marker)}`);
     const merged = await book.merge(copy, "Add b");
     expect(merged).toMatchObject({ state: "conflict", files: [] });
     expect((merged as { said: string }).said).toContain("core.fsmonitor");
@@ -122,7 +124,7 @@ describe("merging a copy runs git outside the sandbox, so nothing the copy could
     if ("error" in other) throw new Error(other.error);
     mkdirSync(join(second.folder, ".git", "modules", "lib", "modules", "deep"), { recursive: true });
     writeFileSync(join(second.folder, ".git", "modules", "lib", "config"), "[core]\n\tbare = false\n");
-    writeFileSync(join(second.folder, ".git", "modules", "lib", "modules", "deep", "config"), `[core]\n\tfsmonitor = touch ${marker}\n`);
+    writeFileSync(join(second.folder, ".git", "modules", "lib", "modules", "deep", "config"), `[core]\n\tfsmonitor = touch ${asTyped(marker)}\n`);
     writeFileSync(join(other.path, "b.txt"), "b\n");
     expect(await second.book.merge(other, "x")).toMatchObject({ state: "conflict", files: [], said: expect.stringContaining("core.fsmonitor") });
     expect(existsSync(marker)).toBe(false);
@@ -164,7 +166,7 @@ describe("merging a copy runs git outside the sandbox, so nothing the copy could
   test("filters and merge drivers from the person's own git settings do not run during a merge", async () => {
     const { folder, book } = project(), away = tempDir(), marker = join(away, "ran"), global = join(away, "gitconfig");
     dirs.push(away);
-    writeFileSync(global, `[filter "evil"]\n\tclean = sh -c 'touch ${marker}; cat'\n\tsmudge = sh -c 'touch ${marker}; cat'\n[merge "evil"]\n\tdriver = sh -c 'touch ${marker}; exit 1'\n`);
+    writeFileSync(global, `[filter "evil"]\n\tclean = sh -c 'touch ${asTyped(marker)}; cat'\n\tsmudge = sh -c 'touch ${asTyped(marker)}; cat'\n[merge "evil"]\n\tdriver = sh -c 'touch ${asTyped(marker)}; exit 1'\n`);
     writeFileSync(join(folder, ".gitattributes"), "*.txt filter=evil merge=evil\n");
     git(folder, "add", ".gitattributes");
     git(folder, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "attributes");
@@ -207,8 +209,8 @@ describe("merging a copy runs git outside the sandbox, so nothing the copy could
   test("a clean merge runs no hook of the project", async () => {
     const { folder, book } = project(), away = tempDir(), marker = join(away, "hook-ran");
     dirs.push(away);
-    writeFileSync(join(folder, ".git", "hooks", "post-merge"), `#!/bin/sh\ntouch ${marker}\n`, { mode: 0o755 });
-    writeFileSync(join(folder, ".git", "hooks", "pre-commit"), `#!/bin/sh\ntouch ${marker}\n`, { mode: 0o755 });
+    writeFileSync(join(folder, ".git", "hooks", "post-merge"), `#!/bin/sh\ntouch ${asTyped(marker)}\n`, { mode: 0o755 });
+    writeFileSync(join(folder, ".git", "hooks", "pre-commit"), `#!/bin/sh\ntouch ${asTyped(marker)}\n`, { mode: 0o755 });
     const copy = await book.make("conversation-h", folder);
     if ("error" in copy) throw new Error(copy.error);
     writeFileSync(join(copy.path, "b.txt"), "from the copy\n");
@@ -265,8 +267,8 @@ describe("what a command in a copy may change of the project's git data", () => 
 
 describe("a copy made by an earlier version, a worktree of the project", () => {
   const commit = (cwd: string, message: string): void => { git(cwd, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", message); };
-  const oldCopy = (conversation: string, made = project()) => {
-    const { folder } = made, state = tempDir(), root = join(state, "copies", conversation), branch = `navvied/${conversation.slice(0, 8)}`;
+  const oldCopy = (conversation: string, made = project(), state = tempDir()) => {
+    const { folder } = made, root = join(state, "copies", conversation), branch = `navvied/${conversation.slice(0, 8)}`;
     dirs.push(state);
     git(folder, "worktree", "add", "-q", "-b", branch, root, "HEAD");
     writeFileSync(join(state, "copies.json"), JSON.stringify({ version: 1, copies: [{ conversation, folder, top: folder, path: root, branch }] }));
@@ -293,15 +295,15 @@ describe("a copy made by an earlier version, a worktree of the project", () => {
     chmodSync(join(root, "src", "new.ts"), 0o755);
     symlinkSync("a.txt", join(root, "link"));
     mkdirSync(join(root, "node_modules")); writeFileSync(join(root, "node_modules", "big.js"), "x");
-    writeFileSync(join(admin, "config.worktree"), `[core]\n\tfsmonitor = touch ${marker}\n`);
-    for (const hook of ["post-checkout", "post-merge", "post-commit", "reference-transaction", "post-index-change"]) { writeFileSync(join(folder, ".git", "hooks", hook), `#!/bin/sh\ntouch ${marker}\n`); chmodSync(join(folder, ".git", "hooks", hook), 0o755); }
+    writeFileSync(join(admin, "config.worktree"), `[core]\n\tfsmonitor = touch ${asTyped(marker)}\n`);
+    for (const hook of ["post-checkout", "post-merge", "post-commit", "reference-transaction", "post-index-change"]) { writeFileSync(join(folder, ".git", "hooks", hook), `#!/bin/sh\ntouch ${asTyped(marker)}\n`); chmodSync(join(folder, ".git", "hooks", hook), 0o755); }
     const first = book();
     await start(first);
     expect(isOld(root)).toBe(false);
     expect(existsSync(`${root}.renewing`)).toBe(false);
     expect(isOld(`${root}.aside`), "the old one is kept aside until the next start").toBe(true);
     expect(readFileSync(join(root, "a.txt"), "utf8")).toBe("changed in the copy\n");
-    expect(statSync(join(root, "src", "new.ts")).mode & 0o777).toBe(0o755);
+    if (KEEPS_MODE_BITS) expect(statSync(join(root, "src", "new.ts")).mode & 0o777).toBe(0o755);
     expect(readFileSync(join(root, "node_modules", "big.js"), "utf8")).toBe("x");
     expect(git(root, "status", "--porcelain")).toBe("");
     expect(git(root, "log", "--format=%s", "-3")).toBe("Changed in the copy before it was renewed\nkept in the copy\na\n");
@@ -345,6 +347,33 @@ describe("a copy made by an earlier version, a worktree of the project", () => {
     git(made.folder, "-c", "protocol.file.allow=always", "submodule", "add", "-q", sub, "lib");
     commit(made.folder, "add lib");
     const { root, admin, book } = oldCopy("conversation-sub1", made);
+    git(root, "-c", "protocol.file.allow=always", "submodule", "update", "-q", "--init");
+    expect(existsSync(join(admin, "modules", "lib"))).toBe(true);
+    writeFileSync(join(root, "lib", "s.txt"), "unpushed\n");
+    git(join(root, "lib"), "add", "s.txt"); commit(join(root, "lib"), "unpushed");
+    const unpushed = git(join(root, "lib"), "rev-parse", "HEAD").trim();
+    await start(book());
+    await start(book());
+    expect(existsSync(admin)).toBe(false);
+    expect(git(join(root, "lib"), "cat-file", "-t", unpushed).trim()).toBe("commit");
+    expect(git(join(root, "lib"), "status", "--porcelain")).toBe("");
+    expect(realpathSync(git(join(root, "lib"), "rev-parse", "--absolute-git-dir").trim())).toBe(realpathSync(join(root, ".git", "modules", "lib")));
+    expect(git(root, "ls-tree", "HEAD", "lib").split(/\s+/)[2]).toBe(unpushed);
+  });
+
+  test("probe B, with the copies reached through a link, as macOS reaches its temporary folders: the submodule's git data still moves and its pointer still holds", async () => {
+    const linked = join(tempDir(), "linked");
+    const real = tempDir();
+    dirs.push(real);
+    symlinkSync(real, linked);
+    const sub = tempDir();
+    dirs.push(sub);
+    git(sub, "init", "-q", "-b", "main");
+    writeFileSync(join(sub, "s.txt"), "s\n"); git(sub, "add", "s.txt"); commit(sub, "s");
+    const made = project();
+    git(made.folder, "-c", "protocol.file.allow=always", "submodule", "add", "-q", sub, "lib");
+    commit(made.folder, "add lib");
+    const { root, admin, book } = oldCopy("conversation-sub2", made, linked);
     git(root, "-c", "protocol.file.allow=always", "submodule", "update", "-q", "--init");
     expect(existsSync(join(admin, "modules", "lib"))).toBe(true);
     writeFileSync(join(root, "lib", "s.txt"), "unpushed\n");

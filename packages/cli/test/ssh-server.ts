@@ -24,7 +24,7 @@ export async function startSshServer(serverEnv: Record<string, string>) {
     "StrictModes no", "UsePAM no", "PasswordAuthentication no", "KbdInteractiveAuthentication no", "AllowTcpForwarding yes",
     `SetEnv ${Object.entries(vars).map(([k, v]) => `${k}=${v}`).join(" ")}`,
   ].join("\n"));
-  const { port, stop } = await servingEachConnection(join(dir, "sshd_config"));
+  const { port, stop } = await (SERVES_EACH_CONNECTION ? servingEachConnection : servingAsDaemon)(join(dir, "sshd_config"));
   const config = join(dir, "ssh_config");
   writeFileSync(config, ["Host server", "  HostName 127.0.0.1", `  Port ${port}`, `  IdentityFile ${join(dir, "client")}`, `  UserKnownHostsFile ${join(dir, "known_hosts")}`, "  StrictHostKeyChecking ask", "  IdentitiesOnly yes", ""].join("\n"));
   return {
@@ -43,6 +43,32 @@ function killGroup(leader: number): void {
 }
 
 const exited = (sshd: ChildProcess): Promise<void> => new Promise((done) => { if (sshd.exitCode !== null || sshd.signalCode !== null) done(); else sshd.once("exit", () => done()); });
+
+const SERVES_EACH_CONNECTION = process.platform !== "darwin";
+const DAEMON_START_TRIES = 5;
+
+const freePort = (): number => {
+  const probe = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
+  const port = probe.port;
+  probe.stop(true);
+  return port;
+};
+
+async function servingAsDaemon(sshdConfig: string): Promise<{ port: number; stop(): Promise<void> }> {
+  const common = readFileSync(sshdConfig, "utf8");
+  for (let attempt = 1; ; attempt++) {
+    const port = freePort();
+    writeFileSync(sshdConfig, `Port ${port}\nListenAddress 127.0.0.1\n${common}`);
+    const sshd = spawn(SSHD, ["-D", "-e", "-f", sshdConfig], { stdio: ["ignore", "ignore", "pipe"], detached: true });
+    let said = "";
+    const listening = await new Promise<boolean>((done) => {
+      sshd.stderr!.on("data", (d: Buffer) => { said += d.toString(); if (said.includes("Server listening")) done(true); });
+      sshd.once("exit", () => done(false));
+    });
+    if (listening) return { port, stop: async () => { killGroup(sshd.pid!); await exited(sshd); } };
+    if (attempt >= DAEMON_START_TRIES) throw new Error(`sshd did not start: ${said.trim()}`);
+  }
+}
 
 async function servingEachConnection(sshdConfig: string): Promise<{ port: number; stop(): Promise<void> }> {
   const sessions: ChildProcess[] = [];

@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import type { EngineEvent } from "@navvied/protocol";
 import { agentMessage } from "@navvied/engine";
 import { configPath } from "../src/config.ts";
@@ -287,8 +287,8 @@ describe("named agents in the hub", () => {
     const ranBash = (r: { body: { messages: { role: string; tool_calls?: { function: { name: string } }[] }[] } }): boolean => r.body.messages.at(-1)?.role === "tool" && r.body.messages.at(-2)?.tool_calls?.[0]?.function.name === "Bash";
     await until(() => mock.requests.slice(before).some(ranBash));
     const ran = String((mock.requests.slice(before).find(ranBash)!.body.messages.at(-1) as { content: unknown }).content);
-    expect(ran).toContain(project);
-    expect(ran).not.toContain(h.work);
+    expect(ran).toContain(basename(project));
+    expect(ran).not.toContain(basename(h.work));
     window.detach();
     await endHub(h.hub);
   }, 60_000);

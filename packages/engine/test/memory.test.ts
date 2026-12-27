@@ -9,7 +9,8 @@ import type { Tool, ToolContext } from "../src/types.ts";
 import type { EngineOptions } from "../src/engine.ts";
 import { checkStart, declaredCheck } from "../src/declared-checks.ts";
 import { FileSessionStore } from "../src/store.ts";
-import { cleanupAll, prompt, rig, until, toldTo } from "./helpers.ts";
+import { asTyped, cleanupAll, prompt, rig, until, toldTo } from "./helpers.ts";
+import { CONFINES_COMMANDS, KEEPS_MODE_BITS } from "../../protocol/test/support/platform.ts";
 import { comparePending } from "../src/change-compare.ts";
 import { extractByRules } from "../src/memory-extract.ts";
 import { isPersonsWords, personsWordsOf } from "../src/memory-support.ts";
@@ -407,7 +408,7 @@ describe("a record whose proof changed", () => {
     memoryText(a.p, "port");
     expect(pendingNotes(a.p)).toMatchObject([{ action: "replace", text: "The server listens on port 4000." }]);
   });
-  test("when being told cannot be saved, it is logged and the person may be told once more", async () => {
+  test.skipIf(!KEEPS_MODE_BITS)("when being told cannot be saved, it is logged and the person may be told once more", async () => {
     const p = paths(), root = join(p.project, "..", "..");
     mkdirSync(root, { recursive: true });
     writeFileSync(join(root, "config.ts"), "export default {\n  port: 3000,\n};\n");
@@ -1033,18 +1034,18 @@ describe("a lesson", () => {
     for (const ran of ["cd {d} && make check", "mkdir -p dist && make check", "cd {d} && make check 2>&1; echo \"rc=$?\"", "true || make check", "make check | tail -1", "cd sub && make check"]) {
       const d = project(), { remember, bash, end } = conversationIn(paths(), d, { compare: async () => verdict });
       await bash("mkdir -p dist");
-      await bash(ran.replace("{d}", d));
+      await bash(ran.replace("{d}", asTyped(d)));
       expect([ran, await end()]).toEqual([ran, "make check"]);
       expect([ran, proposed(await remember({ note: "Make check is the gate.", kind: "lesson" }), "make check")]).toEqual([ran, true]);
     }
   });
-  test("the measured turns replayed: the engine runs the declared check itself once at the end of a turn that ran it in any form and changed the project; a lesson proposed before is proven, and a turn without one is told once and its lesson is proven", async () => {
+  test.skipIf(!CONFINES_COMMANDS)("the measured turns replayed: the engine runs the declared check itself once at the end of a turn that ran it in any form and changed the project; a lesson proposed before is proven, and a turn without one is told once and its lesson is proven", async () => {
     const measured = JSON.parse(readFileSync(join(import.meta.dir, "fixtures", "measured-learn-turns.json"), "utf8")) as { files: Record<string, string>; runs: Record<string, string[]> };
     const LESSON = { name: "Remember", args: { action: "add", kind: "lesson", note: "Build with sh build.sh --target=web2." } };
     const replay = async (run: string, rememberFirst: boolean): Promise<{ told: number; lesson: ReturnType<typeof pendingNotes>[number] | undefined }> => {
       const d = temp(), p = paths();
       for (const [name, text] of Object.entries(measured.files)) writeFileSync(join(d, name), text);
-      const steps = [...measured.runs[run]!.map((command) => ({ name: "Bash", args: { command: command.replaceAll("{project}", d), description: "run" } })), ...(rememberFirst ? [LESSON] : [])];
+      const steps = [...measured.runs[run]!.map((command) => ({ name: "Bash", args: { command: command.replaceAll("{project}", asTyped(d)), description: "run" } })), ...(rememberFirst ? [LESSON] : [])];
       let told = 0, remembered = rememberFirst, r: ReturnType<typeof rig> | undefined;
       r = rig((req) => {
         const done = req.messages.slice(req.messages.findLastIndex((m) => m.role === "user" && !m.context) + 1).filter((m) => m.role === "tool").length;
@@ -1061,13 +1062,13 @@ describe("a lesson", () => {
     expect(await replay("proposed before the end", true)).toMatchObject({ told: 0, lesson: proven });
     expect(await replay("check with a step after it", false)).toMatchObject({ told: 1, lesson: proven });
   }, 60_000);
-  test("in a real turn shaped like the measured runs (scripts made executable, a checksum loop over the targets, an awk program, a cd to the project, the build and the check), the lesson the model saves without evidence is proven", async () => {
+  test.skipIf(!CONFINES_COMMANDS)("in a real turn shaped like the measured runs (scripts made executable, a checksum loop over the targets, an awk program, a cd to the project, the build and the check), the lesson the model saves without evidence is proven", async () => {
     const d = temp(), p = paths();
     writeFileSync(join(d, "Makefile"), "check:\n\tsh verify.sh\n");
     writeFileSync(join(d, "verify.sh"), "exit 0\n");
     writeFileSync(join(d, "build.sh"), "mkdir -p dist && echo \"app 1.4.0 built for $1\" > dist/app.txt\n");
     const bash = (command: string) => ({ name: "Bash", args: { command, description: "run" } });
-    const steps = [bash("chmod +x build.sh verify.sh"), bash(`cd ${d} && cat build.sh verify.sh Makefile`), bash("for t in classic web2 legacy; do printf 'built for %s\\n' \"$t\" | cksum; done"), bash(`cd ${d} && sh build.sh --target=web2 && awk '{print $1}' dist/app.txt`), bash(`cd ${d} && make check`), { name: "Remember", args: { action: "add", kind: "lesson", note: "Build with sh build.sh --target=web2." } }];
+    const steps = [bash("chmod +x build.sh verify.sh"), bash(`cd ${asTyped(d)} && cat build.sh verify.sh Makefile`), bash("for t in classic web2 legacy; do printf 'built for %s\\n' \"$t\" | cksum; done"), bash(`cd ${asTyped(d)} && sh build.sh --target=web2 && awk '{print $1}' dist/app.txt`), bash(`cd ${asTyped(d)} && make check`), { name: "Remember", args: { action: "add", kind: "lesson", note: "Build with sh build.sh --target=web2." } }];
     const r = rig((req) => { const done = req.messages.slice(req.messages.findLastIndex((m) => m.role === "user" && !m.context) + 1).filter((m) => m.role === "tool").length; return done < steps.length ? { calls: [steps[done]!] } : { text: "built" }; }, { memory: () => p, cwd: d });
     await r.turn(prompt("build it so make check passes", { mode: "bypass" }));
     r.cleanup();
@@ -1084,7 +1085,7 @@ describe("a lesson", () => {
     expect(await end()).toBe("make check");
     expect(proposed(await remember({ note: "Build for web2.", kind: "lesson" }), "make check")).toBe(true);
   });
-  test("one note to save a lesson when a declared check failed, the project changed and the engine's run passes; none for a check that never failed with nothing changed, an undeclared command, or a model without Remember", async () => {
+  test.skipIf(!CONFINES_COMMANDS)("one note to save a lesson when a declared check failed, the project changed and the engine's run passes; none for a check that never failed with nothing changed, an undeclared command, or a model without Remember", async () => {
     const flaky = (): string => { const d = temp(); writeFileSync(join(d, "package.json"), JSON.stringify({ scripts: { test: "sh check.sh" } })); writeFileSync(join(d, "check.sh"), "if [ -f .fixed ]; then exit 0; fi\nexit 1\n"); return d; };
     const run = async (cwd: string, commands: string[], more: Partial<EngineOptions> = {}): Promise<number> => {
       const r = rig((req) => { const done = req.messages.slice(req.messages.findLastIndex((m) => m.role === "user" && !m.context) + 1).filter((m) => m.role === "tool").length; return done < commands.length ? { calls: [{ name: "Bash", args: { command: commands[done]!, description: "check" } }] } : { text: "fixed" }; }, { memory: () => paths(), cwd, ...more });
@@ -1100,7 +1101,7 @@ describe("a lesson", () => {
     expect(await run(flaky(), ["sh check.sh", "touch .fixed", "sh check.sh"])).toBe(0);
     expect(await run(flaky(), fixing, { small: true })).toBe(0);
   });
-  test("one note to save a lesson when a declared check passes at the end of a turn that changed the project; none when nothing changed", async () => {
+  test.skipIf(!CONFINES_COMMANDS)("one note to save a lesson when a declared check passes at the end of a turn that changed the project; none when nothing changed", async () => {
     const project = (): string => { const d = temp(); writeFileSync(join(d, "Makefile"), "check:\n\tsh verify.sh\n"); writeFileSync(join(d, "verify.sh"), "exit 0\n"); return d; };
     type Step = { name: string; args: Record<string, unknown> };
     const turn = async (given: Step[] | ((dir: string) => Step[])): Promise<number> => {
@@ -1118,9 +1119,9 @@ describe("a lesson", () => {
     expect(await turn([{ name: "Bash", args: { command: "cat verify.sh", description: "look" } }, check])).toBe(0);
     expect(await turn([check])).toBe(0);
     const bash = (command: string): Step => ({ name: "Bash", args: { command, description: "run" } });
-    expect(await turn((d) => [bash(`cd ${d} && mkdir -p dist && echo web2 > dist/app.txt`), bash(`cd ${d} && make check`)]), "a cd to the project before each command, as models write it").toBe(1);
+    expect(await turn((d) => [bash(`cd ${asTyped(d)} && mkdir -p dist && echo web2 > dist/app.txt`), bash(`cd ${asTyped(d)} && make check`)]), "a cd to the project before each command, as models write it").toBe(1);
     expect(await turn([bash("mkdir -p dist && echo web2 > dist/app.txt && make check")]), "the build and the check in one command").toBe(1);
-    expect(await turn((d) => [bash(`cd ${d} && cat verify.sh`), bash(`cd ${d} && make check 2>&1`)])).toBe(0);
+    expect(await turn((d) => [bash(`cd ${asTyped(d)} && cat verify.sh`), bash(`cd ${asTyped(d)} && make check 2>&1`)])).toBe(0);
   });
   test("the note to save a lesson is read back from what the model was told, with the check and why it counts", () => {
     for (const proven of [{ command: "make check", after: "failing" as const }, { command: "cd web && npm test", after: "changes" as const }]) expect(provenLinesIn(`Date: 2026-12-26.\n${provenLine(proven)}\nAlso available`)).toEqual([proven]);
@@ -1133,7 +1134,7 @@ describe("a lesson", () => {
     expect(await remember({ note: "The check script is the gate.", kind: "lesson", evidence: DECLARED })).toContain("Text from outside this computer or from another agent was read in this conversation, so its check is not counted as proof.");
     expect(noteItems(p, "project")).toHaveLength(0);
   });
-  test("in a real conversation: proven after a clean run, and not proven once another agent spoke, a command read a file outside the project, a browser, another agent or the screen was read, or a resumed conversation had done so before", async () => {
+  test.skipIf(!CONFINES_COMMANDS)("in a real conversation: proven after a clean run, and not proven once another agent spoke, a command read a file outside the project, a browser, another agent or the screen was read, or a resumed conversation had done so before", async () => {
     const clean = paths(), plain = lessonTurns(clean, projectWithCheck(true), []);
     await plain.turn(prompt("run the check and keep what it teaches", { mode: "bypass" }));
     expect(lessonProof(clean)).toBe(DECLARED);
@@ -1160,7 +1161,7 @@ describe("a lesson", () => {
     expect(lessonProof(looked)).toBeUndefined();
     viewing.cleanup();
   });
-  test("the check files are read at each turn's start: the person's edit between turns is fine, a change within the turn takes the proof away", async () => {
+  test.skipIf(!CONFINES_COMMANDS)("the check files are read at each turn's start: the person's edit between turns is fine, a change within the turn takes the proof away", async () => {
     const project = (): string => { const d = temp(); writeFileSync(join(d, "package.json"), JSON.stringify({ scripts: { test: "sh check.sh" } })); writeFileSync(join(d, "check.sh"), "exit 0\n"); return d; };
     const p = paths(), d = project(), store = new FileSessionStore(temp());
     const first = lessonTurns(p, d, [], false, { store, sessionId: "turn-start" });

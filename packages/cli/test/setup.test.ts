@@ -9,6 +9,7 @@ import { assetName, detectMachine, isInstalledProgram, progressLine, releaseBase
 import { loadConfig } from "../src/config.ts";
 import { main } from "../src/main.ts";
 import { fakeIO, remove, tempDir } from "./helpers.ts";
+import { RUNS_SHEBANG_SCRIPTS } from "../../protocol/test/support/platform.ts";
 
 const dirs: string[] = [];
 const tmp = (): string => { const d = tempDir(); dirs.push(d); return d; };
@@ -251,10 +252,10 @@ describe("navvied doctor", () => {
     const { config, env } = withConfig({ s: { command: "bun", args: [join(import.meta.dir, "../../stream-engine/test/fake-agent.ts")] } });
     const f = fakeIO({ env });
     expect(await main(["doctor", "--config", config], f.io)).toBe(0);
-    expect(f.err()).toMatch(/✓ model\s+s: runs .*bun and answered/);
+    expect(f.err()).toMatch(/✓ model\s+s: runs .*bun(\.exe)? and answered/);
     expect(f.err()).toContain("All good.");
   });
-  test("an agent program whose sign-in has run out is a problem, with what it said", async () => {
+  test.skipIf(!RUNS_SHEBANG_SCRIPTS)("an agent program whose sign-in has run out is a problem, with what it said", async () => {
     const dir = tmp(), program = join(dir, "signed-out-program");
     writeFileSync(program, "#!/bin/sh\necho 'Failed to authenticate: OAuth session expired and could not be refreshed' >&2\nexit 1\n");
     chmodSync(program, 0o755);

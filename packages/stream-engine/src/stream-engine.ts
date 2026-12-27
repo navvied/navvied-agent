@@ -190,6 +190,12 @@ export class StreamEngine implements AgentEngine {
     await new Promise<void>((resolve) => this.#waiters.push(resolve));
   }
 
+  async shutdown(): Promise<void> {
+    const child = this.#child;
+    this.close();
+    await child?.exited;
+  }
+
   close(): void {
     this.#closed = true;
     this.#watch.release();

@@ -314,7 +314,7 @@ for i in range(2000): print("line", i)
 });
 
 test("the turn that stops takes the running script with it", async () => {
-  const r = rig((_q, n) => (n === 0 ? script(`import time\nprint("up", flush=True)\ntime.sleep(60)`) : { text: "done" }), { ...base(executeCode) });
+  const r = rig((_q, n) => (n === 0 ? script(`import time\nprint("up", flush=True)\nprint("running", flush=True)\ntime.sleep(60)`) : { text: "done" }), { ...base(executeCode) });
   r.send(prompt("go"));
   await until(() => r.of("tool").some((e) => e.name === "ExecuteCode" && e.live?.includes("up")));
   r.send({ cmd: "cancel" });

@@ -20,9 +20,16 @@ jobs:
           bun-version: 1.4.4
       - run: bun install --frozen-lockfile
       - run: bun run typecheck
+      - name: Give the tests a temporary folder named in full (the Windows runner's own is a short 8.3 name)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          echo "TEMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
+          echo "TMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
       - name: Run the tests
         shell: bash
         run: |
+          if [ "$RUNNER_OS" = macOS ]; then ulimit -n 10240; fi
           env -u GITHUB_ACTIONS bun test packages --timeout 30000 --reporter=junit --reporter-outfile="$RUNNER_TEMP/junit.xml"
       - name: Name every failed test
         if: ${{ !cancelled() }}

@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { askPeer, gitEnv, loadSkills, skillHash } from "@navvied/engine";
+import { CASE_BLIND, askPeer, gitEnv, loadSkills, skillHash } from "@navvied/engine";
 import type { EngineEvent } from "@navvied/protocol";
 import { parseArgs } from "../src/args.ts";
 import { startA2a } from "../src/commands/a2a.ts";
@@ -9,7 +9,7 @@ import { runCommand } from "../src/commands/run.ts";
 import { trustCommand } from "../src/commands/trust.ts";
 import { ownFoldersOf, personalFolder, pluginStatePath, projectTrustPath, stateSecretFiles } from "../src/config.ts";
 import { createEngine, programKeyFiles } from "../src/create.ts";
-import { engineLog, keepEngineLog, KEEPER_GONE_EXIT, LineRedactor, redacting, registerStateSecrets } from "../src/engine-log.ts";
+import { engineLog, keepEngineLog, KEEPER_GONE_EXIT, LineRedactor, redacting, registerStateSecrets, secretFrame, SecretFrames } from "../src/engine-log.ts";
 import { runTask } from "../src/task-run.ts";
 import { memoryPathsFor } from "../src/memory-ui.ts";
 import { activeSkills, PluginState, trustedSkillDirs } from "../src/plugins.ts";
@@ -17,6 +17,7 @@ import { ProjectTrust, projectTrustFor } from "../src/project-trust.ts";
 import { answerSkill, skillReview, type Review } from "../src/review.ts";
 import { answerWithNobodyThere } from "../src/unattended.ts";
 import { fakeIO, remove, startMockModel, stopEngines, tempDir, until } from "./helpers.ts";
+import { CHILDREN_END_WITH_PARENT, HAS_SIGNALS } from "../../protocol/test/support/platform.ts";
 
 let mock: ReturnType<typeof startMockModel>;
 const dirs: string[] = [];
@@ -64,7 +65,8 @@ describe("where a folder's trust is kept", () => {
     c.trust().trustFolder(link, true);
     expect(c.trust().folderTrusted(c.work)).toBe(true);
     expect(c.trust().folderTrusted(join(c.work, "src"))).toBe(true);
-    expect(readFileSync(projectTrustPath(c.env), "utf8")).toContain(`folder:${c.trust().rootOf(c.work)}`);
+    const root = c.trust().rootOf(c.work), spelled = CASE_BLIND.has(process.platform) ? root.toLowerCase() : root;
+    expect((JSON.parse(readFileSync(projectTrustPath(c.env), "utf8")) as { allowed: string[] }).allowed).toContain(`folder:${spelled}`);
   });
 
   test("a repository inside a trusted one needs its own answer", () => {
@@ -232,6 +234,7 @@ describe("navvied's own secret files", () => {
     expect(out).toBe("log [hidden]\n");
   });
 
+  const running = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch { return false; } };
   const stand = (c: ReturnType<typeof computer>) => {
     const dir = scratch(), engine = join(dir, "engine.ts"), keeper = join(dir, "keeper.ts");
     const src = (file: string): string => JSON.stringify(join(import.meta.dir, "..", "src", file));
@@ -251,6 +254,18 @@ describe("navvied's own secret files", () => {
     expect(said).not.toContain("sk-held-key");
   });
 
+  test("a secret told on the error output is learned before the line after it, however the output is cut, and the frame itself is never written", () => {
+    const env = computer().env;
+    for (const size of [1, 3, 7, 64]) {
+      const out: string[] = [], lines = new LineRedactor((t) => { out.push(t); }, env), frames = new SecretFrames((t) => { lines.write(t); });
+      const secret = `sk-framed-${size}-0123456789abcdef`, text = `before\n${secretFrame([secret])}using ${secret}\n`;
+      for (let at = 0; at < text.length; at += size) frames.push(text.slice(at, at + size));
+      frames.end();
+      lines.end();
+      expect([size, out.join("")]).toEqual([size, "before\nusing [hidden]\n"]);
+    }
+  });
+
   test("a secret the engine learns while it runs is told to the keeper first, so its log line is hidden", async () => {
     const { start } = stand(computer()), { proc } = start("end");
     const said = await new Response(proc.stderr).text();
@@ -259,22 +274,24 @@ describe("navvied's own secret files", () => {
     expect(said).not.toContain("sk-runtime-key");
   });
 
-  test("when the keeper dies the engine ends too, so a supervisor starts both again, and says why in its log", async () => {
+  test("when the keeper dies the engine ends too, so a supervisor starts both again; where the system does not end it with the keeper, it says why in its log", async () => {
     const c = computer(), { start } = stand(c), { proc, mark } = start("wait");
     await until(() => existsSync(`${mark}.pid`));
+    const engine = Number(readFileSync(`${mark}.pid`, "utf8"));
     proc.kill("SIGKILL");
-    await until(() => existsSync(`${mark}.exit`));
+    await until(() => !running(engine));
+    if (CHILDREN_END_WITH_PARENT) return;
     expect(readFileSync(`${mark}.exit`, "utf8")).toBe(String(KEEPER_GONE_EXIT));
     expect(readFileSync(join(c.env.XDG_STATE_HOME!, "navvied", "engine.log"), "utf8")).toContain(`engine stopped (exit ${KEEPER_GONE_EXIT}): its log writer ended`);
   });
 
-  test("an engine ended by a signal ends its keeper with the same signal", async () => {
+  test.skipIf(!HAS_SIGNALS)("an engine ended by a signal ends its keeper with the same signal", async () => {
     const { start } = stand(computer()), { proc } = start("self");
     await proc.exited;
     expect(proc.signalCode).toBe("SIGTERM");
   });
 
-  test("a stop the engine does not answer is followed, after the named wait, by a kill", async () => {
+  test.skipIf(!HAS_SIGNALS)("a stop the engine does not answer is followed, after the named wait, by a kill", async () => {
     const { start } = stand(computer()), { proc, mark } = start("stubborn", 300);
     await until(() => existsSync(`${mark}.pid`));
     proc.kill("SIGTERM");
@@ -311,6 +328,15 @@ describe("navvied's own secret files", () => {
 });
 
 describe("one trust check for every conversation", () => {
+  test("a project opened through a link, as macOS opens its temporary folders, names its held NAVVIED.md the same way", async () => {
+    const c = computer(), link = join(c.home, "through-link");
+    symlinkSync(c.work, link);
+    const created = opened(c, link), first = await turn(created.engine, "list the files");
+    expect(first).not.toContain(PLANTED);
+    expect(first).toContain(NOT_LOADED);
+    created.dispose();
+  });
+
   test("a planted NAVVIED.md in an untrusted folder never reaches the model; trusting it loads it from the next turn without a restart", async () => {
     const c = computer(), created = opened(c);
     const first = await turn(created.engine, "list the files");

@@ -3,6 +3,9 @@ import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { hook, removeTree, stragglers } from "./support/cleanup.ts";
+import { waitUntil } from "./support/test-end.ts";
+
+const STARTED_MS = 5_000;
 
 describe("what a test removes after itself", () => {
   test("a folder with files in it is gone, and one that is not there is not an error", async () => {
@@ -18,6 +21,7 @@ describe("what a test removes after itself", () => {
     const dir = mkdtempSync(join(tmpdir(), "navvied-stragglers-"));
     const child = Bun.spawn(["sleep", "30"], { cwd: dir, stdout: "ignore", stderr: "ignore" });
     try {
+      await waitUntil(() => stragglers(dir).some((s) => s.endsWith("sleep 30")), STARTED_MS);
       expect(stragglers(dir)).toEqual([`${child.pid} sleep 30`]);
       expect(stragglers(join(dir, "sub"))).toEqual([]);
       child.kill();
