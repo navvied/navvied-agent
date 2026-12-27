@@ -3,6 +3,9 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, type AddressInfo, type Socket } from "node:net";
 import { join } from "node:path";
 import { tempDir } from "./helpers.ts";
+import { sharedConnections } from "../src/ssh-link.ts";
+
+const MASTER_EXIT_MS = 5_000;
 
 const SSHD = "/usr/sbin/sshd";
 export const sshServerHere = existsSync(SSHD);
@@ -30,6 +33,8 @@ export async function startSshServer(serverEnv: Record<string, string>) {
   return {
     dir, home, work, config, command: `ssh -F ${config}`,
     stop: async (): Promise<void> => {
+      const shared = sharedConnections(process.getuid!());
+      if (shared) Bun.spawnSync(["ssh", "-F", config, "-o", `ControlPath=${join(shared, "%C")}`, "-O", "exit", "server"], { stdout: "ignore", stderr: "ignore", timeout: MASTER_EXIT_MS });
       await stop();
       Bun.spawnSync([process.execPath, MAIN, "engine", "stop"], { env: { ...process.env, ...vars }, stdout: "ignore", stderr: "ignore" });
     },

@@ -5,6 +5,8 @@ import { join } from "node:path";
 import { MOST_NOTES_WATCHED, NotesWatch, holdNotes, onNotesTouched, watchNotes } from "../src/notes-watch.ts";
 import { until } from "./helpers.ts";
 
+const SYSTEM_FILE_EVENTS_MS = 30_000;
+const WAITING_TEST_MS = 2 * SYSTEM_FILE_EVENTS_MS;
 const dirs: string[] = [];
 afterAll(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }); });
 const fileIn = (name: string): string => { const dir = mkdtempSync(join(tmpdir(), "navvied-watch-")); dirs.push(dir); mkdirSync(dir, { recursive: true }); const file = join(dir, name); writeFileSync(file, "# What navvied remembers\n"); return file; };
@@ -18,10 +20,10 @@ describe("one watcher per open notes file", () => {
     writeFileSync(`${file}.tmp`, "## A\n");
     rmSync(file);
     writeFileSync(file, "## A\n");
-    await until(() => told.length > 0);
+    await until(() => told.length > 0, SYSTEM_FILE_EVENTS_MS);
     expect(new Set(told)).toEqual(new Set([file]));
     w.close();
-  });
+  }, WAITING_TEST_MS);
 
   test("at most the given number of files are watched: holding one more lets the oldest go", async () => {
     const told: string[] = [], first = fileIn("memory.md"), second = fileIn("memory.md");
@@ -31,11 +33,11 @@ describe("one watcher per open notes file", () => {
     expect(w.watched()).toEqual([second]);
     writeFileSync(first, "## Changed\n");
     writeFileSync(second, "## Changed\n");
-    await until(() => told.includes(second));
+    await until(() => told.includes(second), SYSTEM_FILE_EVENTS_MS);
     expect(told.includes(first)).toBe(false);
     w.close();
     expect(w.watched()).toEqual([]);
-  });
+  }, WAITING_TEST_MS);
 
   test("holding a file again does not open a second watcher", () => {
     const file = fileIn("memory.md"), w = new NotesWatch(4, () => undefined);
@@ -52,10 +54,10 @@ describe("one watcher per open notes file", () => {
     const release = holdNotes([mine]), stop = onNotesTouched((files) => { heard.push(...files); });
     watchNotes(Array.from({ length: MOST_NOTES_WATCHED + 20 }, () => fileIn("memory.md")));
     writeFileSync(mine, "## Edited by hand\n");
-    await until(() => heard.includes(mine));
+    await until(() => heard.includes(mine), SYSTEM_FILE_EVENTS_MS);
     stop();
     release();
     process.off("warning", hear);
     expect(warnings.filter((w) => w.includes("more notes files"))).toEqual([]);
-  });
+  }, WAITING_TEST_MS);
 });
