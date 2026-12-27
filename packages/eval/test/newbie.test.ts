@@ -3,12 +3,14 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { configPath, skillTrustPath } from "../../cli/src/config.ts";
-import { SkillTrust, projectSkillDirs } from "../../cli/src/plugins.ts";
+import { configPath } from "../../cli/src/config.ts";
+import { trustedSkillDirs } from "../../cli/src/plugins.ts";
+import { projectTrustFor } from "../../cli/src/project-trust.ts";
 import { TOOL_ROWS } from "../../cli/src/tool-table.ts";
 import { loadSkills } from "../../engine/src/skills.ts";
+import { extractByRules } from "../../engine/src/memory-extract.ts";
 import { installedMedia } from "../src/media-cache.ts";
-import { agentConfig, check, mediaEnv, missingPrograms, prepare, protectedChanged, shell, trustSkills } from "../src/workspace.ts";
+import { agentConfig, check, mediaEnv, missingPrograms, prepare, protectedChanged, shell, trustProject } from "../src/workspace.ts";
 import { main } from "../src/main.ts";
 import { LANE_ROWS, caseFix, derive, judge, laneBases, laneJobs, laneTasks, mockTasks, tagged, wantedFiles, type LaneResult, type Tag } from "../src/newbie.ts";
 import { CALLS, estimateLane, estimateTable, laneTable } from "../src/newbie-report.ts";
@@ -163,15 +165,20 @@ describe("the checker", () => {
 });
 
 describe("the fixtures of the real engines", () => {
-  test("a project skill is accepted in the state of the agent, by name and text", () => {
+  test("the project is trusted and its skill accepted in the state of the agent, by name and text", () => {
     const dir = mkdtempSync(join(tmpdir(), "navvied-newbie-trust-"));
     mkdirSync(join(dir, ".agents", "skills", "demo"), { recursive: true });
     writeFileSync(join(dir, ".agents", "skills", "demo", "SKILL.md"), "---\nname: demo\ndescription: Does a demo. Use it when asked for one.\n---\nSteps.\n");
-    const env = { HOME: dir, XDG_STATE_HOME: join(dir, "state") };
-    const skills = () => loadSkills({ project: projectSkillDirs(dir), trusted: new SkillTrust(skillTrustPath(env)).said });
-    expect(skills().find((s) => s.name === "demo")?.trusted).toBe(false);
-    trustSkills(dir, env);
+    const env = { HOME: join(dir, "home"), XDG_STATE_HOME: join(dir, "state"), XDG_CONFIG_HOME: join(dir, "config") };
+    const skills = () => { const trust = projectTrustFor(env); return loadSkills({ project: trustedSkillDirs(dir, trust), trusted: trust.said }); };
+    expect(skills().find((s) => s.name === "demo")).toBeUndefined();
+    trustProject(dir, env, true);
     expect(skills().find((s) => s.name === "demo")?.trusted).toBe(true);
+    const loose = mkdtempSync(join(tmpdir(), "navvied-newbie-loose-"));
+    trustProject(loose, { HOME: join(loose, "home") }, false);
+    trustProject("relative/dir", env, false);
+    expect(existsSync(join(loose, "home"))).toBe(false);
+    expect(projectTrustFor(env).folderTrusted(join(process.cwd(), "relative", "dir"))).toBe(false);
     rmSync(dir, { recursive: true, force: true });
   });
 
@@ -447,7 +454,6 @@ describe("the estimate", () => {
   });
 });
 
-// The scripted model ignores the words: what these runs prove is that the plumbing and the checkers work for every kind of task of the lane.
 describe("the lane with the scripted model", () => {
   const out = join(mkdtempSync(join(tmpdir(), "navvied-newbie-test-")), "r.jsonl");
 
@@ -616,4 +622,10 @@ describe("computer use is judged with a screen, and 'no screen here' apart from 
       expect(await show(9)).toContain("deleted");
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
+});
+
+test("the memory prompt that says the fact first and asks to keep it after is saved by the rules, in the person's words", () => {
+  const say = NEWBIE.find((p) => p.id === "memory-1")!.say;
+  const fact = say.split(". ")[0]!;
+  expect(extractByRules([{ n: 1, text: say }]).map((f) => f.text)).toEqual([fact.charAt(0).toUpperCase() + fact.slice(1)]);
 });

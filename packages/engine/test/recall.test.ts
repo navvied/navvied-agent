@@ -1,12 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import { Jobs, defaultTools } from "../src/index.ts";
 import { toolsFor } from "../src/permissions.ts";
-import { prompt, rig } from "./helpers.ts";
+import { prompt, rig, toldTo } from "./helpers.ts";
 import type { Recall, ToolContext } from "../src/types.ts";
 
 const recallTool = defaultTools().find((t) => t.name === "Recall")!;
 const past: Recall = {
-  search: (q) => (q.includes("grpc") ? [{ id: "abc123", title: "Port the API to gRPC", snippet: "we chose [grpc] because", updated: Date.UTC(2026, 10, 12), n: 3 }] : q.includes("tresor") ? [{ id: "de1", title: "Gespraech", snippet: "[Tresor] Der Ersatzschluessel liegt im Tresor, Code sk-abcdefghijklmnopqrstuvwxyz0123", updated: Date.UTC(2026, 10, 13), n: 2 }] : []),
+  search: (q) => (q.includes("grpc") ? [{ id: "abc123", title: "Port the API to gRPC", snippet: "we chose [grpc] because", updated: Date.UTC(2026, 10, 12), n: 3 }] : q.includes("tresor") ? [{ id: "de1", title: "Gespraech", snippet: "[Tresor] Der Ersatzschluessel liegt im Tresor, Code sk-abcdefghijklmnopqrstuvwxyz0123456789", updated: Date.UTC(2026, 10, 13), n: 2 }] : []),
   read: (id) => (id === "abc123" ? [{ k: "user", text: "Should we use grpc?" }, { k: "tool", text: "Read" }, { k: "assistant", text: "Yes, for the streaming." }] : id === "long" ? Array.from({ length: 40 }, (_, i) => ({ k: i % 2 ? "assistant" : "user", text: `message ${i + 1} ${"w".repeat(300)}` })) : undefined),
   recent: (n) => [{ id: "abc123", title: "Port the API to gRPC", updated: Date.UTC(2026, 10, 12) }, { id: "old", title: "Older", updated: 1 }].slice(0, n),
 };
@@ -21,14 +21,14 @@ describe("looking through earlier conversations", () => {
     expect(names(true, true)).not.toContain("Recall");
     const r = rig((req) => (req.messages.at(-1)?.role === "tool" ? { text: String(req.messages.at(-1)!.content).slice(0, 60) } : { calls: [{ name: "Recall", args: { query: "tresor" } }] }), { recall: past, window: 8_000, small: true });
     await r.turn(prompt("was haben wir gestern ueber den Tresor beschlossen?"));
-    expect(r.provider.requests[0]!.system).toContain("Recall");
+    expect(toldTo(r.provider.requests[0]!)).toContain("Recall");
     expect(r.provider.requests[0]!.tools.map((t) => t.name)).not.toContain("Recall");
     expect(r.text()).toContain("Gespraech (id de1");
     expect(r.text()).not.toContain("sk-abcdefgh");
     r.cleanup();
     const none = rig(() => ({ text: "x" }), { window: 8_000, small: true });
     await none.turn(prompt("was haben wir gestern beschlossen?"));
-    expect(none.provider.requests[0]!.system).not.toContain("Recall");
+    expect(toldTo(none.provider.requests[0]!)).not.toContain("Recall");
     none.cleanup();
   });
   test("a search lists the conversations with an id, a date, the message and a snippet; an id reads one with numbered messages", async () => {
@@ -39,7 +39,7 @@ describe("looking through earlier conversations", () => {
   test("words in another language work the same, and a secret in a result is never shown", async () => {
     const found = await recallTool.run({ query: "tresor" }, ctx(past));
     expect(found).toContain("[Tresor] Der Ersatzschluessel liegt im Tresor");
-    expect(found).not.toContain("sk-abcdefghijklmnopqrstuvwxyz0123");
+    expect(found).not.toContain("sk-abcdefghijklmnopqrstuvwxyz0123456789");
   });
 
   test("a long conversation is read in windows, around a message, with the way to the next window; with no words it lists the latest", async () => {

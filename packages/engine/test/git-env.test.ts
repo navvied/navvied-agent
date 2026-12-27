@@ -4,6 +4,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnGit } from "../src/checkpoints.ts";
+import { repositoryAt } from "../src/repository.ts";
 import { GIT_LOCAL_ENV, gitEnv } from "../src/git-env.ts";
 import { isolate } from "../src/worktree.ts";
 
@@ -31,12 +32,14 @@ describe("git is not pointed at another repository by what the program inherited
     process.env.GIT_WORK_TREE = decoy;
     try {
       const work = temp();
-      for (const args of [["init", "-q"], ["config", "user.email", "t@t.invalid"], ["config", "user.name", "t"], ["config", "core.bare", "false"]]) expect(spawnGit(work, args).ok).toBe(true);
+      execFileSync("git", ["init", "-q"], { cwd: work, env: gitEnv() });
+      const repo = repositoryAt(work)!;
+      for (const args of [["config", "user.email", "t@t.invalid"], ["config", "user.name", "t"], ["config", "core.bare", "false"]]) expect(spawnGit(repo, args).ok).toBe(true);
       writeFileSync(join(work, "a.txt"), "one\n");
-      expect(spawnGit(work, ["add", "-A"]).ok).toBe(true);
-      expect(spawnGit(work, ["commit", "-qm", "first"]).ok).toBe(true);
+      expect(spawnGit(repo, ["add", "-A"]).ok).toBe(true);
+      expect(spawnGit(repo, ["commit", "-qm", "first"]).ok).toBe(true);
       expect(existsSync(join(work, ".git"))).toBe(true);
-      const copy = await isolate(work);
+      const copy = await isolate(repo, work);
       if ("error" in copy) throw new Error(copy.error);
       expect(existsSync(join(copy.dir, "a.txt"))).toBe(true);
       await copy.finish();

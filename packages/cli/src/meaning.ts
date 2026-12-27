@@ -150,12 +150,12 @@ export async function withMeaning(db: SearchIndex, meaning: Meaning, question: s
 }
 
 /** What the standing notes need from meaning search: asked once for each thing the person writes (not at every step), given up after 3 seconds. */
-export function notesByMeaning(meaning: Meaning, texts: () => string[]): { prepare(request: { userText: string }): Promise<void>; like(): ReadonlyMap<string, number> | undefined; notice(): string | undefined } {
+export function notesByMeaning(meaning: Meaning, texts: (conversation?: string) => string[]): { prepare(request: { userText: string; conversation?: string }): Promise<void>; like(): ReadonlyMap<string, number> | undefined; notice(): string | undefined } {
   let like: ReadonlyMap<string, number> | undefined;
   let asked = "";
   return {
-    async prepare({ userText }) {
-      const all = texts(), what = [userText, ...all].join("\u0000");
+    async prepare({ userText, conversation }) {
+      const all = texts(conversation), what = [userText, ...all].join("\u0000");
       if (what === asked) return;
       asked = what;
       like = await meaning.notes(userText, all, AbortSignal.timeout(3_000));

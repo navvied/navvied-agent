@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { VERSION } from "../../cli/src/help.ts";
+import { desktopVersion } from "../../desktop/scripts/release-version.ts";
 
 const ROOT = resolve(import.meta.dir, "../../..");
 const manifest = (path: string) => JSON.parse(readFileSync(path, "utf8")) as { name: string; version: string; dependencies?: Record<string, string> };
@@ -9,7 +10,7 @@ const manifest = (path: string) => JSON.parse(readFileSync(path, "utf8")) as { n
 test("the root and every package share one version, and it is the one the program reports", () => {
   const root = manifest(join(ROOT, "package.json"));
   const packages = readdirSync(join(ROOT, "packages")).map((d) => manifest(join(ROOT, "packages", d, "package.json")));
-  expect(root.version).toMatch(/^\d+\.\d+\.\d+$/);
+  expect(() => desktopVersion(root.version)).not.toThrow();
   for (const p of packages) expect(p.version).toBe(root.version);
   expect(VERSION).toBe(root.version);
 });

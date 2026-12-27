@@ -1,14 +1,10 @@
-/**
- * Readable terminal output for engine events. The answer goes to stdout (so it can be piped or redirected);
- * everything about the work itself — tool steps, plans, usage, errors — goes to stderr.
- */
-import type { EngineEvent } from "@navvied/protocol";
+import { memoryUndoneText, retryLine, type EngineEvent } from "@navvied/protocol";
 import type { IO } from "./io.ts";
 import { currentTheme, fg } from "./theme.ts";
+import { RememberedLines, rememberedLine, undoneLine } from "./memory-screen.ts";
 
 const CODES = { bold: "1", red: "31", green: "32", yellow: "33" } as const;
 
-/** `cyan` is the theme's accent, `dim` its secondary text and `faint` its rule colour (all from navvied.com); the rest are plain terminal colours. */
 export const paint = (color: boolean, style: keyof typeof CODES | "cyan" | "dim" | "faint", text: string): string => {
   if (!color) return text;
   const t = currentTheme();
@@ -38,19 +34,16 @@ export function ago(at: number, now = Date.now()): string {
 
 export interface RenderOptions {
   thinking: boolean;
-  /** What to show at the start of the status line (the interactive session passes its model and mode). */
   status?: () => { model: string; mode: string };
   now?: () => number;
 }
 
-/** The one quiet line that says a call to the model is being made again. */
-export const retryLine = (e: { reason: string; attempt: number; of: number; inSeconds: number }): string =>
-  `${e.reason.charAt(0).toUpperCase()}${e.reason.slice(1)}. Trying again in ${e.inSeconds} s (try ${e.attempt} of ${e.of}).`;
 
 export class Renderer {
   #atLineStart = true;
   #tools = new Map<string, { name: string; described: boolean }>();
   #lastUsage: { ctx: number; win: number } | undefined;
+  readonly remembered = new RememberedLines();
   #turnStart: number | undefined;
 
   constructor(private readonly io: IO, private readonly opts: RenderOptions) {}
@@ -74,6 +67,8 @@ export class Renderer {
       case "usage": this.#lastUsage = { ctx: e.ctx, win: e.win }; return;
       case "retry": io.stderr.write(`${paint(c, "dim", retryLine(e))}\n`); return;
       case "notice": io.stderr.write(`${paint(c, "yellow", "note:")} ${e.msg}\n`); return;
+      case "memory.remembered": this.remembered.hear(e); io.stderr.write(`${paint(c, "dim", rememberedLine(e))}\n`); return;
+      case "memory.undone": { const undone = this.remembered.hear(e); io.stderr.write(undone ? `${paint(c, "dim", undoneLine(undone))}\n` : `${paint(c, "yellow", "note:")} ${memoryUndoneText(e.title)}\n`); return; }
       case "error": case "state.refused": io.stderr.write(`${paint(c, "red", "error:")} ${e.msg}\n`); return;
       case "checkpoints":
         io.stderr.write(e.items.length ? e.items.map((cp, i) => `  ${i + 1}  ${cp.id}  ${ago(cp.at)}  ${oneLine(cp.label, 70)}  (${cp.repos.join(", ")})`).join("\n") + "\n" : "no checkpoints yet\n");
@@ -121,7 +116,6 @@ export class Renderer {
     if (line) this.io.stderr.write(`${paint(c, "dim", line)}\n`);
   }
 
-  /** Text is on stdout and steps are on stderr: start steps on a fresh line. */
   #ensureLine(): void {
     if (!this.#atLineStart) { this.io.stdout.write("\n"); this.#atLineStart = true; }
   }

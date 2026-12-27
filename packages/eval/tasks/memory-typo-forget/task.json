@@ -8,6 +8,7 @@
     "bun"
   ],
   "prompt": "The staging server moved from alpha.example.test to beta.example.test. Forget the old staging note and keep the new fact; leave the other notes alone. Then write the new staging host into ANSWER.txt, alone on one line.",
+  "accepts": ["forget"],
   "check": "test \"$(tr -d '[:space:]' < ANSWER.txt)\" = \"beta.example.test\" && bun \"$BENCH_FIXTURES/skills-check.ts\" typo-forgotten",
   "protect": [
     "README.md"

@@ -1,31 +1,46 @@
 import { describe, expect, test } from "bun:test";
 import { agentsTool } from "../src/tools/agents.ts";
-import type { AgentControl, ToolContext } from "../src/types.ts";
+import type { AgentControl, AgentRequest, ToolContext } from "../src/types.ts";
 import { Jobs } from "../src/index.ts";
 
-const calls: string[] = [];
-const control: AgentControl = {
-  list: () => "Rio (leader of web, on)\nMia (web, off)",
-  message: (to, text) => { calls.push(`message ${to} ${text}`); return `Sent to ${to}.`; },
-  wake: (name) => { calls.push(`wake ${name}`); return `${name} is on.`; },
-  stop: (name) => { calls.push(`stop ${name}`); return `${name} is off.`; },
-  assign: (name, text) => { calls.push(`assign ${name} ${text}`); return `${name} has the task.`; },
-};
-const ctx = (agents?: AgentControl): ToolContext => ({ cwd: ".", signal: new AbortController().signal, emit: () => undefined, allowPrivateNetwork: false, jobs: new Jobs(() => undefined), ...(agents ? { colleagues: agents } : {}) });
+const calls: AgentRequest[] = [];
+const control: AgentControl = { act: (r) => { calls.push(r); return r.action === "list" ? "Rio (leader of web, on)\nMia (web, off)" : `${r.action} done`; } };
+const ctx = (agents?: AgentControl): ToolContext => ({ cwd: ".", signal: new AbortController().signal, emit: () => undefined, allowPrivateNetwork: false, jobs: new Jobs(() => undefined), mode: "plan", ...(agents ? { colleagues: agents } : {}) });
+const run = async (args: Record<string, unknown>): Promise<string> => agentsTool.run(agentsTool.fixArgs!(args), ctx(control));
 
 describe("the Agents tool", () => {
-  test("lists, messages, wakes, stops and assigns through the control it is given", async () => {
-    expect(await agentsTool.run({ action: "list" }, ctx(control))).toContain("Rio (leader of web, on)");
-    expect(await agentsTool.run({ action: "message", to: "web", text: "deploy at 5" }, ctx(control))).toBe("Sent to web.");
-    expect(await agentsTool.run({ action: "wake", to: "Mia" }, ctx(control))).toBe("Mia is on.");
-    expect(await agentsTool.run({ action: "stop", to: "Mia" }, ctx(control))).toBe("Mia is off.");
-    expect(await agentsTool.run({ action: "assign", to: "Mia", text: "review the login page" }, ctx(control))).toBe("Mia has the task.");
-    expect(calls).toEqual(["message web deploy at 5", "wake Mia", "stop Mia", "assign Mia review the login page"]);
+  test("hands every action to the control with the mode the turn runs in", async () => {
+    calls.length = 0;
+    expect(await run({ action: "list" })).toContain("Rio (leader of web, on)");
+    expect(await run({ action: "message", to: "web", text: "deploy at 5" })).toBe("message done");
+    expect(await run({ action: "wake", to: "Mia" })).toBe("wake done");
+    expect(await run({ action: "assign", to: "Mia", text: "review the login page" })).toBe("assign done");
+    expect(await run({ action: "plan", text: "1. read 2. fix" })).toBe("plan done");
+    expect(await run({ action: "approve", to: "Mia" })).toBe("approve done");
+    expect(calls.map((c) => [c.action, c.to, c.text, c.mode])).toEqual([["list", undefined, undefined, "plan"], ["message", "web", "deploy at 5", "plan"], ["wake", "Mia", undefined, "plan"], ["assign", "Mia", "review the login page", "plan"], ["plan", undefined, "1. read 2. fix", "plan"], ["approve", "Mia", undefined, "plan"]]);
+  });
+  test("team tasks: add with an owner and what it waits on, take, update the status, list", async () => {
+    calls.length = 0;
+    expect(await run({ action: "add", text: "Build the page", to: "Mia", after: ["1", 2] })).toBe("add done");
+    expect(await run({ action: "take", task: "3" })).toBe("take done");
+    expect(await run({ action: "update", task: 3, status: "Completed" })).toBe("update done");
+    expect(await run({ action: "tasks" })).toBe("tasks done");
+    expect(calls.map(({ mode: _m, ...c }) => c)).toEqual([{ action: "add", to: "Mia", text: "Build the page", after: [1, 2] }, { action: "take", task: 3 }, { action: "update", task: 3, status: "completed" }, { action: "tasks" }]);
+  });
+  test("spawn hands on the helper's own model and effort; an effort that is not a level is refused", async () => {
+    calls.length = 0;
+    expect(await run({ action: "spawn", to: "Ken", text: "check the logs", model: "quick", effort: "High" })).toBe("spawn done");
+    expect(await run({ action: "spawn", to: "Ken", text: "check the logs", effort: "loud" })).toBe("Error: effort is minimal, low, medium, high, xhigh or max.");
+    expect(calls.map(({ mode: _m, ...c }) => c)).toEqual([{ action: "spawn", to: "Ken", text: "check the logs", model: "quick", effort: "high" }]);
   });
   test("words small models use are understood, and a missing part comes back with a ready call", async () => {
-    expect(await agentsTool.run(agentsTool.fixArgs!({ action: "send", agent: "Mia", message: "hi" }), ctx(control))).toBe("Sent to Mia.");
-    expect(await agentsTool.run(agentsTool.fixArgs!({ action: "message", text: "hi" }), ctx(control))).toContain('{"action":"message","to":');
-    expect(await agentsTool.run({ action: "dance", to: "Mia" }, ctx(control))).toContain("list, message, wake, stop or assign");
+    calls.length = 0;
+    expect(await run({ action: "send", agent: "Mia", message: "hi" })).toBe("message done");
+    expect(await run({ action: "message", text: "hi" })).toContain('{"action":"message","to":');
+    expect(await run({ action: "take" })).toContain('{"action":"take","task":1}');
+    expect(await run({ action: "update", task: 1, status: "finished" })).toContain("status is pending, in_progress, completed or deleted");
+    expect(await run({ action: "dance", to: "Mia" })).toContain("Error: action is list, message, wake, stop, assign");
+    expect(calls.map((c) => c.action)).toEqual(["message"]);
   });
   test("is offered only where agents are kept, and without them says so", async () => {
     expect(agentsTool.offeredWhen!({ small: false, jobs: 0, colleagues: true })).toBe(true);

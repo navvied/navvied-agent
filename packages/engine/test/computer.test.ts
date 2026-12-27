@@ -2,7 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { Rules, computer, defaultTools, judge, toolsFor } from "../src/index.ts";
 import type { ComputerCall, ComputerHelper, ComputerResult, Message } from "../src/types.ts";
 import { FakeComputer, type FakeWorld } from "./computer-fake.ts";
-import { HOOK_MS, cleanupAll, prompt, rig } from "./helpers.ts";
+import { HOOK_MS, cleanupAll, prompt, rig, toldTo } from "./helpers.ts";
 
 afterAll(cleanupAll, HOOK_MS);
 
@@ -50,7 +50,7 @@ describe("the tool", () => {
     const off = rig(script());
     await off.turn(prompt("hello"));
     expect(off.provider.requests[0]!.tools.map((t) => t.name)).not.toContain("computer");
-    expect(off.provider.requests[0]!.system).not.toContain("computer");
+    expect(toldTo(off.provider.requests[0]!)).not.toContain("computer");
     off.cleanup();
     const on = rig(script(), { computer: new FakeComputer(WORLD) });
     await on.turn(prompt("hello"));
@@ -101,7 +101,7 @@ describe("the tool", () => {
     await r.turn(prompt("hello"));
     const first = r.provider.requests[0]!;
     expect(first.tools.map((t) => t.name)).not.toContain("computer");
-    expect(first.system).toContain("computer");
+    expect(toldTo(first)).toContain("computer");
     expect(fake.calls).toEqual([{ action: "list" }]);
     r.cleanup();
   });
@@ -259,7 +259,7 @@ describe("element numbers", () => {
     await r.turn(prompt("save"));
     const told = r.provider.requests.at(-1)!.messages.filter((m) => m.role === "tool").map(asText);
     expect(told[0]).toBe("refused: stale_target\nNext: Capture the app again, then use the new numbers.");
-    expect(told[2]).toBe("delivered");
+    expect(told[2]).toStartWith("delivered\n");
     expect(told[3]).toBe("refused: stale_target\nNext: Capture the app again, then use the new numbers.");
     expect(told[5]).toStartWith("delivered\n");
     expect(fake.calls.map((c) => `${c.action} ${c.target ?? ""}`.trim())).toEqual(["capture", "click 3", "capture", "click 1"]);
@@ -372,13 +372,15 @@ describe("what is kept", () => {
     r.cleanup();
   });
 
-  test("a newer capture replaces the older one in what the model carries, so a stale tree is not paid for again", async () => {
+  test("an older capture stays while it is small, so nothing already sent is changed; compacting puts its note in its place before the summary", async () => {
     const r = rig(script(use("capture", { app: "Notes" }), use("click", { target: 3 }), use("capture", { app: "Notes" })), { computer: new FakeComputer(WORLD) });
     await r.turn(prompt("save"));
     const last = r.provider.requests.at(-1)!.messages.filter((m) => m.role === "tool").map(asText);
-    expect(last[0]).toBe("[a capture of Notes was shown to the model only: 3 lines]");
+    expect(last[0]).toContain("Body");
     expect(last[2]).toContain("Saved. Code");
-    expect(last.join("\n")).not.toContain("Body");
+    await r.turn({ cmd: "compact" });
+    expect(r.provider.summaries.at(-1)).toContain("[a capture of Notes was shown to the model only: 3 lines]");
+    expect(r.provider.summaries.at(-1)).not.toContain("Body");
     r.cleanup();
   });
 

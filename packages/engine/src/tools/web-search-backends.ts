@@ -1,5 +1,5 @@
 import { USER_AGENT } from "./user-agent.ts";
-import { whyUnreached, type Unreached } from "./web-errors.ts";
+import { whyUnreachedElseThrow, type Unreached } from "./web-errors.ts";
 import { parseJsonResults, type Backend, type Outcome, type SearchHit } from "./web-search-hits.ts";
 import { RING } from "./web-search-ring.ts";
 
@@ -62,7 +62,7 @@ async function fetched(url: string, signal: AbortSignal, accept?: string): Promi
   try {
     const res = await fetch(url, { signal, headers: { "user-agent": USER_AGENT, ...(accept ? { accept } : {}) } });
     return { status: res.status, body: await res.text() };
-  } catch (e) { return { failed: whyUnreached(e) }; }
+  } catch (e) { return { failed: whyUnreachedElseThrow(e) }; }
 }
 
 const duckduckgo = (id: string, label: string, url: (q: string) => string, parse: (html: string) => SearchHit[]): Backend => ({
@@ -93,7 +93,7 @@ function navvied(where: () => NavviedSearch | undefined): Backend {
         const body = (await res.json().catch(() => undefined)) as { results?: unknown; error?: { message?: unknown } } | undefined;
         if (res.status === 200) return Array.isArray(body?.results) ? { hits: parseJsonResults({ results: (body!.results as Record<string, unknown>[]).map((r) => ({ ...r, content: r.snippet })) }) } : { failed: "blocked" };
         return { failed: "status", status: res.status, ...(typeof body?.error?.message === "string" ? { said: body.error.message } : {}) };
-      } catch (e) { return { failed: whyUnreached(e) }; }
+      } catch (e) { return { failed: whyUnreachedElseThrow(e) }; }
     },
   };
 }

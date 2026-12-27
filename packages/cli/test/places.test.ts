@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import type { EngineEvent } from "@navvied/protocol";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -10,19 +10,37 @@ import { sshServerHere, startSshServer } from "./ssh-server.ts";
 let mock: ReturnType<typeof startMockModel>;
 const dirs: string[] = [];
 beforeAll(() => { mock = startMockModel(); });
+const ends: (() => void | Promise<void>)[] = [];
+afterEach(async () => { for (const end of ends.splice(0).reverse()) await end(); });
 afterAll(async () => { await stopEngines(); mock.stop(); dirs.forEach(remove); });
+
+type Heard = (e: EngineEvent) => boolean;
+const ready: Heard = (e) => e.ev === "place.state" && e.state === "ready";
+const failed: Heard = (e) => e.ev === "place.state" && e.state === "failed";
+const asking: Heard = (e) => e.ev === "place.asking";
 
 async function laptopAndServer(ssh?: (server: Awaited<ReturnType<typeof startSshServer>>) => string, serverHasAModel = true) {
   const server = await startSshServer(serverHasAModel ? { NAVVIED_BASE_URL: mock.url, NAVVIED_MODEL: "mock-model", NAVVIED_WINDOW: "100000" } : {});
+  ends.push(server.stop);
   dirs.push(server.dir);
   const state = tempDir();
   dirs.push(state);
   const env = { ...process.env, HOME: state, XDG_STATE_HOME: state, XDG_CONFIG_HOME: state, NAVVIED_GUEST_MODELS: "0", NAVVIED_BASE_URL: mock.url, NAVVIED_MODEL: "mock-model", NAVVIED_WINDOW: "100000", NAVVIED_API_KEY: "key-of-this-computer", NAVVIED_SSH_COMMAND: ssh ? ssh(server) : server.command };
   const at = await fakeIO({ env }).io.reach!();
   const heard: EngineEvent[] = [];
-  const window = await viewEngine(at, { event: (e) => { heard.push(e); }, lost: () => undefined, fresh: () => undefined }, "from now on");
-  const ask = (cmd: object): Promise<EngineEvent> => new Promise((done) => { window.send(cmd, (e) => { heard.push(e); done(e); }); });
-  return { server, state, window, heard, ask, send: (cmd: object): void => window.send(cmd, (e) => { heard.push(e); }) };
+  const waiting = new Set<{ wanted: Heard; done: (e: EngineEvent) => void }>();
+  const hear = (e: EngineEvent): void => {
+    heard.push(e);
+    for (const w of [...waiting]) if (w.wanted(e)) { waiting.delete(w); w.done(e); }
+  };
+  const when = (wanted: Heard): Promise<EngineEvent> => {
+    const seen = heard.find(wanted);
+    return seen ? Promise.resolve(seen) : new Promise((done) => { waiting.add({ wanted, done }); });
+  };
+  const window = await viewEngine(at, { event: hear, lost: () => undefined, fresh: () => undefined }, "from now on");
+  ends.push(() => window.close());
+  const ask = (cmd: object): Promise<EngineEvent> => new Promise((done) => { window.send(cmd, (e) => { hear(e); done(e); }); });
+  return { server, state, window, heard, when, ask, send: (cmd: object): void => window.send(cmd, hear) };
 }
 
 describe.skipIf(!sshServerHere)("working on a server over SSH", () => {
@@ -32,35 +50,30 @@ describe.skipIf(!sshServerHere)("working on a server over SSH", () => {
     expect(listed).toMatchObject({ ev: "places", items: [{ host: "server", name: "server" }] });
     const id = (listed as Extract<EngineEvent, { ev: "places" }>).added!;
     r.send({ cmd: "place", id, folder: r.server.work });
-    await until(() => r.heard.some((e) => e.ev === "place.asking"));
-    const asking = r.heard.find((e) => e.ev === "place.asking") as Extract<EngineEvent, { ev: "place.asking" }>;
-    expect(asking.prompt).toContain("fingerprint");
-    expect(asking.secret).toBe(false);
-    r.send({ cmd: "place.answer", id: asking.id, text: "yes" });
-    await until(() => r.heard.some((e) => e.ev === "place.state" && e.state === "ready"), 30_000);
+    const question = await r.when(asking) as Extract<EngineEvent, { ev: "place.asking" }>;
+    expect(question.prompt).toContain("fingerprint");
+    expect(question.secret).toBe(false);
+    r.send({ cmd: "place.answer", id: question.id, text: "yes" });
+    await r.when(ready);
     r.send({ cmd: "prompt", text: `write ${join(r.server.work, "made-there.txt")}`, qid: "q1", mode: "auto" });
-    await until(() => r.heard.some((e) => e.ev === "done"), 30_000);
+    await r.when((e) => e.ev === "done");
     expect(readFileSync(join(r.server.work, "made-there.txt"), "utf8")).toBe("hello from the agent\n");
     expect(existsSync(join(r.server.home, "navvied", "engine.json"))).toBe(true);
     expect(existsSync(join(r.state, "navvied", "sessions")) ? readdirSync(join(r.state, "navvied", "sessions")) : []).toEqual([]);
-    r.window.close();
-    r.server.stop();
   }, 90_000);
 
   test("a server with no model of its own uses this computer's, and the key never reaches the server", async () => {
     const r = await laptopAndServer((server) => `${server.command} -o StrictHostKeyChecking=no`, false);
     const listed = await r.ask({ cmd: "place.add", host: "server" }) as Extract<EngineEvent, { ev: "places" }>;
     r.send({ cmd: "place", id: listed.added!, folder: r.server.work });
-    await until(() => r.heard.some((e) => e.ev === "place.state" && e.state === "ready"), 30_000);
+    await r.when(ready);
     const before = mock.requests.length;
     r.send({ cmd: "prompt", text: "hello from the server", qid: "q1", mode: "auto" });
-    await until(() => r.heard.some((e) => e.ev === "done"), 30_000);
+    await r.when((e) => e.ev === "done");
     expect(r.heard.filter((e) => e.ev === "text").map((e) => (e as { text: string }).text).join("")).toContain("all done here");
     expect(mock.requests.slice(before).map((q) => q.auth)).toContain("Bearer key-of-this-computer");
     const kept = readdirSync(r.server.home, { recursive: true, withFileTypes: true }).filter((f) => f.isFile()).map((f) => { try { return readFileSync(join(f.parentPath, f.name), "utf8"); } catch { return ""; } }).join("\n");
     expect(kept).not.toContain("key-of-this-computer");
-    r.window.close();
-    r.server.stop();
   }, 90_000);
 
   test("a password ssh asks for is asked of the window, given to ssh only, and kept nowhere", async () => {
@@ -72,30 +85,23 @@ describe.skipIf(!sshServerHere)("working on a server over SSH", () => {
     });
     const listed = await r.ask({ cmd: "place.add", host: "server" }) as Extract<EngineEvent, { ev: "places" }>;
     r.send({ cmd: "place", id: listed.added!, folder: r.server.work });
-    await until(() => r.heard.some((e) => e.ev === "place.asking"));
-    const asking = r.heard.find((e) => e.ev === "place.asking") as Extract<EngineEvent, { ev: "place.asking" }>;
-    expect(asking).toMatchObject({ prompt: "you@server's password:", secret: true });
+    expect(await r.when(asking)).toMatchObject({ prompt: "you@server's password:", secret: true });
     const answered = new Set<string>();
-    await until(() => {
-      for (const e of r.heard) if (e.ev === "place.asking" && !answered.has(e.id)) { answered.add(e.id); r.send({ cmd: "place.answer", id: e.id, text: secret }); }
-      return r.heard.some((e) => e.ev === "place.state" && (e.state === "ready" || e.state === "failed"));
-    }, 30_000);
+    for (let next = await r.when(asking); next.ev === "place.asking"; next = await r.when((e) => ready(e) || failed(e) || (asking(e) && !answered.has((e as { id: string }).id)))) {
+      answered.add(next.id);
+      r.send({ cmd: "place.answer", id: next.id, text: secret });
+    }
     expect(r.heard.filter((e) => e.ev === "place.state").map((e) => (e as { state: string }).state)).toContain("ready");
     const kept = (dir: string): string => readdirSync(dir, { recursive: true, withFileTypes: true }).filter((f) => f.isFile()).map((f) => { try { return readFileSync(join(f.parentPath, f.name), "utf8"); } catch { return ""; } }).join("\n");
     expect(kept(r.state)).not.toContain(secret);
     expect(JSON.stringify(r.heard)).not.toContain(secret);
-    r.window.close();
-    r.server.stop();
   }, 90_000);
 
   test("a server that cannot be reached is said in the words of ssh", async () => {
     const r = await laptopAndServer();
     const listed = await r.ask({ cmd: "place.add", host: "nobody@127.0.0.1", port: 1 }) as Extract<EngineEvent, { ev: "places" }>;
     r.send({ cmd: "place", id: listed.added! });
-    await until(() => r.heard.some((e) => e.ev === "place.state" && e.state === "failed"), 30_000);
-    expect((r.heard.find((e) => e.ev === "place.state" && e.state === "failed") as { said?: string }).said).toMatch(/refused|connect/i);
-    r.window.close();
-    r.server.stop();
+    expect((await r.when(failed) as { said?: string }).said).toMatch(/refused|connect/i);
   }, 60_000);
 });
 

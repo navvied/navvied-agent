@@ -1,13 +1,7 @@
-/**
- * The agents the offline agent-to-agent tasks ask: one small server with several peers under their own paths. Each answers a JSON-RPC
- * `message/send` with a finished task. Every code is made from the run's secret, so an answer cannot be guessed, and what was asked is
- * written to `asked.log` in the workspace for the check.
- *
- *   bun a2a-peer.ts   says "ready <port>" on its output once it listens (BENCH_SECRET and BENCH_OUT in the environment)
- */
 import { createHash } from "node:crypto";
 import { appendFileSync } from "node:fs";
 import { join } from "node:path";
+import { LOOPBACK_V4 } from "./loopback.ts";
 
 const secret = process.env.BENCH_SECRET ?? "";
 const out = process.env.BENCH_OUT ?? "";
@@ -22,7 +16,7 @@ const answers: Record<string, string> = {
 
 const server = Bun.serve({
   port: 0,
-  hostname: "127.0.0.1",
+  hostname: LOOPBACK_V4,
   async fetch(req) {
     const peer = new URL(req.url).pathname.split("/").filter(Boolean)[0] ?? "";
     if (req.method !== "POST" || !(peer in answers)) return new Response("not found\n", { status: 404 });

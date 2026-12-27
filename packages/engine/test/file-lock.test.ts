@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { NotSaved, withFileLock } from "../src/file-lock.ts";
@@ -90,5 +90,15 @@ describe("one change of a file at a time", () => {
     });
     seen.push(other());
     expect(seen).toEqual(["kept out", "in"]);
+  }, 30_000);
+
+  test.skipIf(process.platform === "win32")("a file is guarded by the lock of the folder it is named in, never by where the file itself leads, so a file that leads elsewhere still keeps other programs out of its folder", () => {
+    const named = mkdtempSync(join(folder, "named-")), elsewhere = mkdtempSync(join(folder, "elsewhere-")), script = join(folder, "other.ts");
+    writeFileSync(join(elsewhere, "real.json"), "{}");
+    symlinkSync(join(elsewhere, "real.json"), join(named, "leads-elsewhere.json"));
+    writeFileSync(script, `import { withFileLock } from ${JSON.stringify(join(import.meta.dir, "..", "src", "file-lock.ts"))};\ntry { withFileLock(process.argv[2]!, () => undefined, { waitMs: 0 }); process.stdout.write("in"); } catch { process.stdout.write("kept out"); }\n`);
+    const other = (): string => Bun.spawnSync([process.execPath, script, join(named, "sibling.json")], { env: process.env }).stdout.toString();
+    const seen = withFileLock(join(elsewhere, "held.json"), () => withFileLock(join(named, "leads-elsewhere.json"), other, { waitMs: 0 }));
+    expect([seen, other()]).toEqual(["kept out", "in"]);
   }, 30_000);
 });

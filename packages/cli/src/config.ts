@@ -1,13 +1,13 @@
 import { NotSaved, lockedChange, writeAtomically } from "@navvied/engine";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { expandEndpointModel, modelNames, endpointModel, type EndpointRecord } from "./endpoints.ts";
 import { expandLocalModel } from "./local-entry.ts";
 import { parseMedia, type MediaConfig } from "./media-config.ts";
 import { parseEmbeddings, type EmbeddingSettings } from "./meaning-config.ts";
 import { PROVIDERS } from "./presets.ts";
 import { expandModel, type SavedProvider } from "./providers.ts";
-import { posix, win32 } from "node:path";
-import { HOOK_EVENTS, SMALL_WINDOW, hasRules, parseRules, type ChatCompletionsConfig, type HookConfig, type HookEvent, type RuleSet } from "@navvied/engine";
+import { join, posix, win32 } from "node:path";
+import { HOOK_EVENTS, SMALL_WINDOW, hasRules, parseRules, type OwnFolders, type ChatCompletionsConfig, type HookConfig, type HookEvent, type RuleSet } from "@navvied/engine";
 import { EFFORTS, isBaseAddress, type Effort, type Result } from "@navvied/protocol";
 import { DEFAULT_LIMITS, parseA2a, type A2aConfig } from "./a2a-config.ts";
 import { DEFAULT_SERVER, GUEST_PREFIX, HOSTED_PREFIX, guestEntries, hostedEntries, readAccount, readHostedModels } from "./account.ts";
@@ -53,7 +53,7 @@ function mcpAsks(value: Record<string, unknown>): Pick<McpEntry, "sampling" | "e
 export interface McpEntry { command?: string; args?: string[]; env?: Record<string, string>; cwd?: string; url?: string; headers?: Record<string, string>; oauth?: { clientId?: string; clientSecret?: string; scope?: string }; sampling?: "ask" | "allow" | "off"; elicitation?: "ask" | "off"; maxTokens?: number; maxPerTurn?: number }
 
 export interface TerminalConfig { docker?: { image?: string }; env?: string[] }
-export interface ConfigFile { default?: string; a2a?: A2aConfig; terminal?: TerminalConfig; sandbox?: "on" | "off" | { network?: boolean }; folders?: string[]; guestModels?: boolean; steps?: "list" | "fold" | "all"; applyPatch?: "auto" | "on" | "off"; fallback?: string[]; theme?: string; accent?: string; autoUpdate?: boolean; autostart?: boolean; webProxy?: { url: string; token: string }; media?: MediaConfig; models: Record<string, ModelEntry>; providers?: Record<string, SavedProvider>; endpoints?: Record<string, EndpointRecord>; mcp?: Record<string, McpEntry>; hooks?: HookConfig; syncConversations?: boolean; permissions?: RuleSet; skills?: { approval?: "ask" | "auto" }; memory?: { extract?: "off" | "rules" | "model"; embeddings?: EmbeddingSettings } }
+export interface ConfigFile { default?: string; a2a?: A2aConfig; terminal?: TerminalConfig; sandbox?: "on" | "off" | { network?: boolean }; folders?: string[]; guestModels?: boolean; steps?: "list" | "fold" | "all"; applyPatch?: "auto" | "on" | "off"; fallback?: string[]; theme?: string; accent?: string; autoUpdate?: boolean; autostart?: boolean; webProxy?: { url: string; token: string }; media?: MediaConfig; models: Record<string, ModelEntry>; providers?: Record<string, SavedProvider>; endpoints?: Record<string, EndpointRecord>; mcp?: Record<string, McpEntry>; hooks?: HookConfig; syncConversations?: boolean; permissions?: RuleSet; skills?: { approval?: "ask" | "auto"; compare?: CompareCommand }; memory?: { extract?: "off" | "rules" | "model"; embeddings?: EmbeddingSettings } }
 
 export interface ResolvedModel {
   name: string;
@@ -79,6 +79,8 @@ export const configPath = (env: Env, flag?: string, platform: Platform = process
   return flag ?? env.NAVVIED_CONFIG ?? join(base, "navvied", "config.json");
 };
 
+export const personalFolder = (env: Env, flag?: string, platform: Platform = process.platform): string => dirnameOf(configPath(env, flag, platform), platform);
+
 export const stateDir = (env: Env, platform: Platform = process.platform): string => {
   const join = joiner(platform);
   const base = env.XDG_STATE_HOME ?? (platform === "win32" ? env.LOCALAPPDATA ?? join(home(env, platform), "AppData", "Local") : join(home(env, platform), ".local", "state"));
@@ -92,6 +94,7 @@ export const updateStampPath = (env: Env, platform: Platform = process.platform)
 export const journalDir = (env: Env, platform: Platform = process.platform): string => joiner(platform)(stateDir(env, platform), "journal");
 export const searchIndexPath = (env: Env, platform: Platform = process.platform): string => joiner(platform)(stateDir(env, platform), "search.sqlite");
 export const terminalStatePath = (env: Env, platform: Platform = process.platform): string => joiner(platform)(stateDir(env, platform), "terminal.json");
+export const spentModelsPath = (env: Env, platform: Platform = process.platform): string => joiner(platform)(stateDir(env, platform), "spent-models.json");
 export const sandboxStatePath = (env: Env, platform: Platform = process.platform): string => joiner(platform)(stateDir(env, platform), "sandbox.json");
 export const jobsDir = (env: Env, platform: Platform = process.platform): string => joiner(platform)(stateDir(env, platform), "jobs");
 export const copiesPath = (env: Env, platform: Platform = process.platform): string => joiner(platform)(stateDir(env, platform), "copies.json");
@@ -112,7 +115,8 @@ export const chatSearchIndexPath = (env: Env, platform: Platform = process.platf
 export const accountPath = (env: Env, flag?: string, platform: Platform = process.platform): string => joiner(platform)(dirnameOf(configPath(env, flag, platform), platform), "account.json");
 export const mcpAuthPath = (env: Env, flag?: string, platform: Platform = process.platform): string => joiner(platform)(dirnameOf(configPath(env, flag, platform), platform), "mcp-auth.json");
 export const guestModelsPath = (env: Env, platform: Platform = process.platform): string => joiner(platform)(stateDir(env, platform), "guest-models.json");
-export const skillTrustPath = (env: Env, platform: Platform = process.platform): string => joiner(platform)(stateDir(env, platform), "skill-trust.json");
+export const projectTrustPath = (env: Env, platform: Platform = process.platform): string => joiner(platform)(stateDir(env, platform), "skill-trust.json");
+export const userSkillsDir = (folder: string): string => join(folder, "skills");
 export const skillLedgerPath = (env: Env, platform: Platform = process.platform): string => joiner(platform)(stateDir(env, platform), "skills-ledger.jsonl");
 export const pluginStatePath = (env: Env, platform: Platform = process.platform): string => joiner(platform)(stateDir(env, platform), "plugins.json");
 export const foldersPath = (env: Env, platform: Platform = process.platform): string => joiner(platform)(stateDir(env, platform), "folders.json");
@@ -123,6 +127,34 @@ export const a2aPeerTokenPath = (env: Env, name: string, platform: Platform = pr
 export const a2aAuditPath = (env: Env, platform: Platform = process.platform): string => joiner(platform)(stateDir(env, platform), "a2a-audit.jsonl");
 export const computerKeyPath = (env: Env, platform: Platform = process.platform): string => joiner(platform)(stateDir(env, platform), "computer-key.json");
 export const devicesPath = (env: Env, platform: Platform = process.platform): string => joiner(platform)(stateDir(env, platform), "devices.json");
+const peerTokens = (env: Env, platform: Platform): string[] => { const dir = joiner(platform)(stateDir(env, platform), "a2a-peers"); try { return readdirSync(dir).filter((name) => name.endsWith(".token")).map((name) => joiner(platform)(dir, name)); } catch { return []; } };
+const BESIDE_A_CONFIG: Readonly<Record<string, string | undefined>> = {
+  "NAVVIED.md": "", "memory.md": "", "computer-memory.md": "", skills: undefined, agents: undefined, plugins: undefined,
+  "plugins.lock.json": '{"version":1,"plugins":{}}\n', "account.json": "{}\n", "mcp-auth.json": "{}\n",
+};
+const below = (dir: string, path: string, platform: Platform): boolean => { const p = platform === "win32" ? win32 : posix, r = p.relative(dir, path); return r === "" || (!r.startsWith("..") && !p.isAbsolute(r)); };
+const firstUnder = (dir: string, path: string, platform: Platform): string | undefined => { const p = platform === "win32" ? win32 : posix, r = p.relative(dir, path); const first = r.split(/[/\\]/)[0]; return first && !r.startsWith("..") && !p.isAbsolute(r) ? p.join(dir, first) : undefined; };
+
+export const ownFoldersOf = (env: Env, flag: string | undefined, conversation: string, cwd: string, platform: Platform = process.platform): OwnFolders => {
+  const join = joiner(platform), personal = personalFolder({ ...env, NAVVIED_CONFIG: undefined }, undefined, platform), custom = flag ?? env.NAVVIED_CONFIG;
+  const customDir = custom !== undefined ? dirnameOf(custom, platform) : undefined, apart = customDir !== undefined && customDir !== personal;
+  const beside = apart ? Object.entries(BESIDE_A_CONFIG).map(([name, text]) => ({ path: join(customDir!, name), ...(text !== undefined ? { text } : {}) })) : [];
+  const copy = join(copiesDir(env, platform), conversation), chat = firstUnder(chatFilesDir(env, platform), cwd, platform);
+  return {
+    folders: [stateDir(env, platform), personal],
+    paths: apart ? [custom!, ...beside.map((b) => b.path)] : [],
+    seeds: beside,
+    masked: [stateDir(env, platform)],
+    open: [join(attachmentsDir(env, platform), conversation), join(toolFilesDir(env, platform), conversation), ...(below(copy, cwd, platform) ? [copy] : []), ...(chat ? [chat] : [])],
+    shown: chat ? [chatFilesDir(env, platform)] : [],
+  };
+};
+
+export const chatFolderOf = (env: Env, conversation: string, platform: Platform = process.platform): string => joiner(platform)(chatFilesDir(env, platform), conversation);
+const SCHEDULED_CHAT = "schedule-";
+export const scheduledChatFolder = (env: Env, schedule: string, platform: Platform = process.platform): string => chatFolderOf(env, `${SCHEDULED_CHAT}${schedule}`, platform);
+
+export const stateSecretFiles = (env: Env, platform: Platform = process.platform): string[] => [enginePath(env, platform), computerKeyPath(env, platform), a2aTokensPath(env, platform), devicesPath(env, platform), placesPath(env, platform), hostedModelsPath(env, platform), guestModelsPath(env, platform), ...peerTokens(env, platform)];
 export const checkpointsDir = (env: Env, platform: Platform = process.platform): string => joiner(platform)(stateDir(env, platform), "checkpoints");
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -251,9 +283,11 @@ function loadConfigFile(path: string): Result<ConfigFile | null> {
     if (raw.fallback.length) config.fallback = raw.fallback as string[];
   }
   if (raw.skills !== undefined) {
-    const k = raw.skills as { approval?: unknown; trust?: unknown } | null;
+    const k = raw.skills as { approval?: unknown; trust?: unknown; compare?: unknown } | null;
     if (!k || typeof k !== "object" || Array.isArray(k) || (k.approval !== undefined && k.approval !== "ask" && k.approval !== "auto") || (k.trust !== undefined && k.trust !== "confirm")) return { ok: false, error: `${path}: "skills" may have "approval" ("ask" or "auto") and "trust" ("confirm")` };
-    config.skills = { ...(k.approval ? { approval: k.approval as "ask" | "auto" } : {}) };
+    const compare = compareSettingOf(k.compare);
+    if (compare === null) return { ok: false, error: `${path}: "skills" "compare" must be a command as a list of words, {"command": [words], "free": true} for a command that costs nothing, or false` };
+    config.skills = { ...(k.approval ? { approval: k.approval as "ask" | "auto" } : {}), ...(compare !== undefined ? { compare } : {}) };
   }
   if (raw.memory !== undefined) {
     const k = raw.memory as { extract?: unknown; embeddings?: unknown } | null;
@@ -380,6 +414,15 @@ function loadConfigFile(path: string): Result<ConfigFile | null> {
 
 const DEFAULT_WINDOW = 128_000;
 export const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]", "::1", "0.0.0.0"]);
+export type CompareCommand = string[] | false | { command: string[]; free: boolean };
+const isCommand = (v: unknown): v is string[] => Array.isArray(v) && v.length > 0 && v.every((w) => typeof w === "string" && w);
+function compareSettingOf(v: unknown): CompareCommand | undefined | null {
+  if (v === undefined || v === false) return v;
+  if (isCommand(v)) return v;
+  const o = (v && typeof v === "object" ? v : {}) as { command?: unknown; free?: unknown };
+  return isCommand(o.command) && (o.free === undefined || typeof o.free === "boolean") && Object.keys(o).every((key) => key === "command" || key === "free") ? { command: o.command, free: o.free === true } : null;
+}
+
 export function isSmall(e: Pick<ModelEntry, "small">, baseUrl: string | undefined, window: number): boolean {
   if (e.small !== undefined) return e.small;
   try { return window <= SMALL_WINDOW && LOCAL_HOSTS.has(new URL(baseUrl ?? "").hostname); } catch { return false; }

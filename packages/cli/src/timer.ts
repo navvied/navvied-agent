@@ -11,3 +11,9 @@ export const REAL_TIMER: Timer = {
   },
   clear: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
 };
+
+export interface Clock extends Timer {
+  now(): number;
+}
+
+export const REAL_CLOCK: Clock = { ...REAL_TIMER, now: () => Date.now() };

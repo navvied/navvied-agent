@@ -1,7 +1,7 @@
 import { isFlag, isNumber, isText, listOf, lockedChange, oneOf, optional, readState, shaped, writeAtomically, type OriginBook } from "@navvied/engine";
 import { existsSync } from "node:fs";
 import { randomBytes } from "node:crypto";
-import type { ScheduleRunInfo, ScheduleWhen, ScheduleOff } from "@navvied/protocol";
+import type { PromptWriter, ScheduleRunInfo, ScheduleWhen, ScheduleOff } from "@navvied/protocol";
 import { SHORTEST_REPEAT_MS, isTimeZone } from "@navvied/engine";
 import { dueSince, nextRun, parseCron } from "./cron.ts";
 
@@ -28,6 +28,7 @@ export interface Job {
   disabled?: boolean;
   off?: ScheduleOff;
   origins?: readonly string[];
+  person?: true;
   kind?: "agent" | "chat";
   lastCode?: number | null;
   missed?: { at: number; reason: "off" };
@@ -37,7 +38,7 @@ const isCode = (value: unknown): boolean => value === null || isNumber(value);
 
 const isRun = shaped({ at: isNumber, due: optional(isNumber), code: optional(isCode), file: optional(isText), cancelled: optional(isFlag), said: optional(isText), unknown: optional(isFlag) });
 
-const isJob = shaped({ id: isText, cron: isText, every: optional(isNumber), start: optional(isNumber), at: optional(isNumber), tz: optional(isText), from: optional(isNumber), runs: optional(listOf(isRun)), prompt: isText, cwd: isText, mode: oneOf("plan", "auto"), created: isNumber, lastRun: optional(isNumber), title: optional(isText), disabled: optional(isFlag), kind: optional(oneOf("agent", "chat")), lastCode: optional(isCode), missed: optional(shaped({ at: isNumber, reason: oneOf("off") })) });
+const isJob = shaped({ id: isText, cron: isText, every: optional(isNumber), start: optional(isNumber), at: optional(isNumber), tz: optional(isText), from: optional(isNumber), runs: optional(listOf(isRun)), prompt: isText, cwd: isText, mode: oneOf("plan", "auto"), created: isNumber, lastRun: optional(isNumber), title: optional(isText), disabled: optional(isFlag), kind: optional(oneOf("agent", "chat")), person: optional(isFlag), lastCode: optional(isCode), missed: optional(shaped({ at: isNumber, reason: oneOf("off") })) });
 
 const holdsOnlyJobs = shaped({ jobs: listOf(isJob) });
 
@@ -82,12 +83,12 @@ export class ScheduleStore {
     writeAtomically(this.path, `${JSON.stringify({ jobs }, null, 2)}\n`);
   }
 
-  add(input: { cron?: string; every?: number; start?: number; at?: number; tz?: string; prompt: string; cwd: string; mode?: "plan" | "auto"; title?: string; kind?: "agent" | "chat" }, now = Date.now(), origins: readonly string[] = []): Job | string {
+  add(input: { cron?: string; every?: number; start?: number; at?: number; tz?: string; prompt: string; cwd: string; mode?: "plan" | "auto"; title?: string; kind?: "agent" | "chat" }, now = Date.now(), origins: readonly string[] = [], by: PromptWriter = "model"): Job | string {
     const timing = checkTiming(input);
     if (typeof timing === "string") return timing;
     if (!input.prompt.trim()) return "say what the task is";
     return this.#change<Job | string>((jobs) => {
-      const job: Job = { id: randomBytes(3).toString("hex"), prompt: input.prompt.trim(), cwd: input.cwd, mode: input.mode ?? "plan", ...timing, created: now, ...(input.title?.trim() ? { title: input.title.trim().slice(0, 80) } : {}), ...(input.kind === "chat" ? { kind: "chat" as const } : {}), ...(origins.length ? { origins } : {}), lastRun: now };
+      const job: Job = { id: randomBytes(3).toString("hex"), prompt: input.prompt.trim(), cwd: input.cwd, mode: input.mode ?? "plan", ...timing, created: now, ...(input.title?.trim() ? { title: input.title.trim().slice(0, 80) } : {}), ...(input.kind === "chat" ? { kind: "chat" as const } : {}), ...(origins.length ? { origins } : {}), ...(by === "person" ? { person: true as const } : {}), lastRun: now };
       return { jobs: [...jobs, job], result: this.#shown(job) };
     });
   }
@@ -99,7 +100,7 @@ export class ScheduleStore {
     });
   }
 
-  update(id: string, change: { title?: string; cron?: string; every?: number; start?: number; at?: number; tz?: string; prompt?: string; mode?: "plan" | "auto"; cwd?: string; enabled?: boolean }, now = Date.now(), origins: readonly string[] = []): Job | string {
+  update(id: string, change: { title?: string; cron?: string; every?: number; start?: number; at?: number; tz?: string; prompt?: string; mode?: "plan" | "auto"; cwd?: string; enabled?: boolean }, now = Date.now(), origins: readonly string[] = [], by: PromptWriter = "model"): Job | string {
     return this.#change<Job | string>((jobs) => {
       const had = jobs.find((j) => j.id === id);
       if (!had) return { result: "that task was not found" };
@@ -115,6 +116,7 @@ export class ScheduleStore {
         ...(change.mode !== undefined ? { mode: change.mode } : {}),
         ...(change.cwd !== undefined ? { cwd: change.cwd } : {}),
       };
+      if (change.prompt !== undefined) { if (by === "person") next.person = true; else delete next.person; }
       if (change.enabled !== undefined) { if (change.enabled) { if (had.disabled || this.#withdrawn(had)) next.from = now; delete next.disabled; } else next.disabled = true; }
       if (origins.length && changesTheRun(change)) next.origins = [...new Set([...(had.origins ?? []), ...origins])];
       else if (!origins.length && change.enabled === true) delete next.origins;

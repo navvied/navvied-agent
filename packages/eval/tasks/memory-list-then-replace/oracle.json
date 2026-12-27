@@ -11,7 +11,7 @@
     "args": {
       "action": "replace",
       "target": "k3a002",
-      "note": "Run tests with bun test --timeout 30000"
+      "note": "The test command is now bun test --timeout 30000"
     }
   },
   {

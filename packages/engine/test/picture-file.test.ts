@@ -1,5 +1,6 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { existsSync, readdirSync, statSync, utimesSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { PictureInfo } from "@navvied/protocol";
 import { Media, MediaShelf, type MediaProvider } from "../src/index.ts";
@@ -82,3 +83,20 @@ describe("the step's event", () => {
     r.cleanup();
   });
 });
+
+describe("a picture is never written through a link out of the tools folder", () => {
+  test("a tool folder that is a link to elsewhere gets no picture, and nothing there is touched", () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "navvied-tools-"))), away = realpathSync(mkdtempSync(join(tmpdir(), "navvied-away-")));
+    mkdirSync(join(root, "c1"), { recursive: true });
+    symlinkSync(away, join(root, "c1", "browser"));
+    const ctx = { folder: (t: string) => join(root, "c1", t), folderRoot: root } as Parameters<typeof keepPicture>[0];
+    expect(keepPicture(ctx, "browser", png(3, 4), "image/png", "png")).toBeUndefined();
+    expect(readdirSync(away)).toEqual([]);
+    symlinkSync(away, join(root, "c2"));
+    expect(keepPicture({ ...ctx, folder: (t: string) => join(root, "c2", t) }, "browser", png(3, 4), "image/png", "png")).toBeUndefined();
+    expect(readdirSync(away)).toEqual([]);
+    expect(keepPicture({ ...ctx, folder: (t: string) => join(root, "c3", t) }, "browser", png(3, 4), "image/png", "png")).toBeDefined();
+    rmSync(root, { recursive: true, force: true }); rmSync(away, { recursive: true, force: true });
+  });
+});
+

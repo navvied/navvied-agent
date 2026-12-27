@@ -1,7 +1,7 @@
 FROM oven/bun:1 AS build
 WORKDIR /src
 COPY . .
-RUN bun build --compile packages/cli/src/main.ts --outfile /navvied
+RUN bun run build:cli --outfile /navvied
 
 FROM debian:stable-slim
 RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates && rm -rf /var/lib/apt/lists/*

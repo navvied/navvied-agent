@@ -3,8 +3,11 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createHub } from "../src/commands/hub.ts";
 import { configPath, pluginStatePath } from "../src/config.ts";
-import { PluginState, SkillTrust, activeHooks, activeSkills, hookId, skillId } from "../src/plugins.ts";
+import { PluginState, activeHooks, activeSkills, hookId, skillId } from "../src/plugins.ts";
 import { fakeIO, remove, startMockModel, tempDir, until } from "./helpers.ts";
+import { ProjectTrust } from "../src/project-trust.ts";
+
+const NO_PLACE = { home: "/nowhere/home", personal: "/nowhere/navvied" };
 
 let mock: ReturnType<typeof startMockModel>;
 const dirs: string[] = [];
@@ -66,7 +69,7 @@ describe("what extends the agent here", () => {
   test("what is switched off is left out of what the agent uses", () => {
     const state = new PluginState(pluginStatePath({ XDG_STATE_HOME: tempDir() }));
     dirs.push(dirname(pluginStatePath({ XDG_STATE_HOME: "/x" })));
-    const skills = tempDir(), trust = new SkillTrust(join(skills, "trust.json")); dirs.push(skills);
+    const skills = tempDir(), trust = new ProjectTrust(join(skills, "trust.json"), NO_PLACE); dirs.push(skills);
     mkdirSync(join(skills, "a"), { recursive: true }); mkdirSync(join(skills, "b"), { recursive: true });
     writeFileSync(join(skills, "a", "SKILL.md"), "---\nname: a\ndescription: first\n---\nx");
     writeFileSync(join(skills, "b", "SKILL.md"), "---\nname: b\ndescription: second\n---\nx");

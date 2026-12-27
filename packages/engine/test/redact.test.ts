@@ -3,9 +3,10 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { readFileSync, rmSync } from "node:fs";
 import { dirname } from "node:path";
 import { Jobs, defaultTools } from "../src/index.ts";
-import { Redactor, redact, registerSecrets, secretsNow } from "../src/redact.ts";
+import { Redactor, Vault, hideSecrets, holdsSecret, redact, registerSecrets, secretsIn, secretsNow } from "../src/redact.ts";
 import type { ToolContext } from "../src/types.ts";
 import { HOOK_MS, cleanupAll, prompt, rig } from "./helpers.ts";
+import { FAKE_GITLAB_TOKEN, FAKE_SLACK_WEBHOOK, FAKE_STRIPE_KEY } from "./fake-secrets.ts";
 
 afterAll(cleanupAll, HOOK_MS);
 const bash = defaultTools().find((t) => t.name === "Bash")!;
@@ -32,7 +33,7 @@ describe("what counts as a secret", () => {
 
 describe("what a key looks like, whatever it is called", () => {
   test("the common shapes become [hidden], and ordinary text is left alone", () => {
-    const shapes = ["sk-abcdefghijklmnopqrstuvwx", "sk-ant-api03-abcdefghijklmnopqrstuvwxyz", "ghp_abcdefghijklmnopqrstuvwxyz0123456789", "github_pat_11ABCDEFG0abcdefghijklmnop", "AKIAABCDEFGHIJKLMNOP", "AIzaSyA-abcdefghijklmnopqrstuvwxyz012345", "xoxb-1234567890-abcdefghij", "Bearer abcdefghijklmnopqrstuvwxyz0123456789"];
+    const shapes = ["sk-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789aBcDeFgHiJkL", "sk-ant-api03-abcdefghijklmnopqrstuvwxyz", "ghp_abcdefghijklmnopqrstuvwxyz0123456789", "github_pat_11ABCDEFG0abcdefghijklmnop", "AKIAABCDEFGHIJKLMNOP", "AIzaSyA-abcdefghijklmnopqrstuvwxyz012345", "xoxb-1234567890-abcdefghij", "Bearer abcdefghijklmnopqrstuvwxyz0123456789"];
     for (const s of shapes) expect(redact(`value: ${s} end`, []), s).toBe("value: [hidden] end");
     for (const ordinary of ["risk-assessment-framework-2026-plan", "the task-runner is up", "disk-usage-report-for-the-month", "ask me anything", "sk-short", "list of AKIA things"]) expect(redact(ordinary, []), ordinary).toBe(ordinary);
   });
@@ -40,6 +41,200 @@ describe("what a key looks like, whatever it is called", () => {
     const pem = "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAA\nQgAAAAtzc2gtZWQyNTUx\n-----END OPENSSH PRIVATE KEY-----";
     expect(redact(`before\n${pem}\nafter`, [])).toBe("before\n[hidden]\nafter");
     expect(redact(`before\n-----BEGIN PRIVATE KEY-----\nMIIEvQ`, [])).toBe("before\n[hidden]");
+  });
+});
+
+const JWT = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U";
+const KEYS = [JWT, "ak-live-9f8e7d6c5b4a32109f8e", FAKE_STRIPE_KEY, FAKE_GITLAB_TOKEN, "xoxb-123456789012-abcdefABCDEF", "hf_aBcDeFgHiJkLmNoPqRsTuVwXyZ01234567", "npm_aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789", "AKIAIOSFODNN7EXAMPL3", "SG.abcdefghijklmnopqrstuv.ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcd", "ya29.a0AfH6SMBx1234567890abcdefghijk"];
+const seeded = (n: number, alphabet: string): string => { let x = 7, out = ""; for (let i = 0; i < n; i++) { x = (x * 1103515245 + 12345) % 2147483648; out += alphabet[(x >>> 16) % alphabet.length]; } return out; };
+const BASE64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+const PUBLIC = [
+  "commit 3f786850e387550fdab836ed7e6dc881de23001b", "integrity sha512-z4PhNX7vuL3xVChQ1m2AB9Yg5AULVxXcg/SpIdNs6c5H0NE8XYXysP+DGNKHfuwvY7kxvUdBeoGlODJ6+SfaPg==",
+  "the ThisIsAVeryLongCamelCaseIdentifierName class", "src/components/settings/AccountSettingsPanel2.tsx", "run-the-integration-tests-for-billing-2026",
+  "region ASIA_PACIFIC_SOUTHEAST_1", "env npm_package_name=app npm_package_version=1.2.3", "publishable pk_live_51H8abcdefGHIJKLmnop", 'etag W/"5e8c3a9f2b7d4c1e0a6f8b3d2c9e7a1f"',
+  '{"next_page_token":"CiAKGjBpNDd2Nmp2Zml2cXRwYjBpOXA5ZHBjZRIBZQ==","cursor":"eyJpZCI6MTIzNDU2fQ"}', "github.com/x/y v1.2.3 h1:4bMtGCyxQqOVuj3Go4gv9Oiq7RYbA6Kmg4hCAMSnkT8=",
+  "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl me@host", "pinned QmXoypizjW3WknFiJnKLwHCnL72vedxjQkDDP1mXWo6uco", "dist/assets/index-8f3a9c2bD4e1.js",
+  `<img src="data:image/png;base64,${seeded(600, BASE64)}">`, `request id Zx8Kq2Lm9Vt4Rp7Wn3Ys6Hb1Jc5Fd0Ga8 done`,
+  '  "next_page_token": "CiAKGjBpNDd2Nmp2Zml2cXRwYjBpOXA5ZHBjZRIBZQ=="', "token_count: 123456789", "  sync_token: c3luYzoxMjM0NTY3OA==",
+];
+
+describe("credentials of exact shapes, in the one check every part of the engine uses", () => {
+  test("a token or a key of a known shape is hidden in text, in what a person typed and in the vault", () => {
+    for (const k of KEYS) {
+      expect(redact(`use ${k} now`, []), k).toBe("use [hidden] now");
+      expect(secretsIn(`use ${k} now`), k).toContain(k);
+      expect(new Vault().hide(`use ${k} now`, []).text, k).not.toContain(k);
+    }
+  });
+  test("the password in an address is hidden, even with @ in it, and the rest of the address stays", () => {
+    expect(redact("db at postgres://app:Hunter2pass@db.internal:5432/app ok", [])).toBe("db at postgres://app:[hidden]@db.internal:5432/app ok");
+    expect(redact("db postgres://admin:p@ss@db/x ok", [])).toBe("db postgres://admin:[hidden]@db/x ok");
+    expect(redact("see https://example.com/a:b@c and http://user@host/x", [])).toBe("see https://example.com/a:b@c and http://user@host/x");
+  });
+  test("ids, hashes, cursors, public keys, data and long names that a coding agent needs stay visible", () => {
+    for (const open of PUBLIC) expect(redact(open, []), open.slice(0, 50)).toBe(open);
+  });
+  test("only a value stated for a secret word is taken from what a person typed, never a name in their code", () => {
+    expect(secretsIn("the db login is admin1. oops, Hunter2pass")).toContain("admin1");
+    expect(secretsIn("login admin / Hunter2pass")).toContain("Hunter2pass");
+    expect(secretsIn("kata sandi nya Hunter2pass")).toContain("Hunter2pass");
+    expect(secretsIn("token: AbC123xyz789")).toContain("AbC123xyz789");
+    for (const code of ["our service is UserService2 in src", "the token refresh lives in useFetchV2Hook", "the login form is AuthFormV2.tsx", "password hashing uses Argon2id", "the db is Hunter2pass. that's the password"]) expect(secretsIn(code), code).toEqual([]);
+    expect(holdsSecret("the db is Hunter2pass", "the password is Hunter2pass")).toBe(true);
+    expect(holdsSecret("the db is Hunter2pass")).toBe(false);
+  });
+  test("more shapes: a PGP private key, chat webhooks", () => {
+    expect(redact("a\n-----BEGIN PGP PRIVATE KEY BLOCK-----\nlQOYBF0\n-----END PGP PRIVATE KEY BLOCK-----\nb", [])).toBe("a\n[hidden]\nb");
+    expect(redact(FAKE_SLACK_WEBHOOK, [])).toBe("https://hooks.slack.com/services/[hidden]");
+    expect(redact("https://discord.com/api/webhooks/123456789012345678/abcdefGHIJKLmnopqrstuvwxyz0123456789", [])).toBe("https://discord.com/api/webhooks/[hidden]");
+  });
+  test("a line that names its value a password, a secret, a token or a key has the value hidden in any output, also in the middle of a line", () => {
+    expect(redact("DB_PASSWORD=s3cretValue99\nNAME=app", [])).toBe("DB_PASSWORD=[hidden]\nNAME=app");
+    expect(redact("data:\n  password: c3VwZXJzZWNyZXQ9\n  username: YWRtaW4=", [])).toBe("data:\n  password: [hidden]\n  username: YWRtaW4=");
+    expect(redact('{"api_key": "abcd1234efgh5678"}', [])).toBe('{"api_key": "[hidden]"}');
+    expect(redact("my token: abcdefgh12 is old", [])).toBe("my token: [hidden] is old");
+  });
+});
+
+const MEGABYTE = 1_000_000;
+const LINEAR_RATIO_MAX = 25;
+const chunked = (text: string, size: number): string => { const r = new Redactor([]); let out = ""; for (let at = 0; at < text.length; at += size) out += r.push(text.slice(at, at + size)); return out + r.end(); };
+
+const LINEAR_GROWTH = 10;
+const QUADRATIC_GROWTH = 100;
+const GROWTH_RATIO_MAX = Math.sqrt(LINEAR_GROWTH * QUADRATIC_GROWTH);
+const GROWTH_TEST_MS = 120_000;
+const cpuMs = (): number => { const used = process.cpuUsage(); return (used.user + used.system) / 1000; };
+const GROWTH_FLOOR_MS = 1;
+const GROWTH_RUNS = 5;
+const LINE_SHAPES = ["DB_PASSWORD=s3cretValue99", "export API_TOKEN=abcd1234efgh", "  password: c3VwZXJzZWNyZXQ9", '{"api_key": "abcd 1234 efgh"}', "aws_secret_access_key = wJalrXUtnFEMI/K7MDENG"];
+const VALUES = ["s3cretValue99", "abcd1234efgh", "c3VwZXJzZWNyZXQ9", "abcd 1234 efgh", "wJalrXUtnFEMI/K7MDENG"];
+const B48 = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789aBcDeFgHiJkL";
+
+describe("key lines, named values and key shapes, cut anywhere", () => {
+  test("a key line cut at any position, even before its =, never lets its value through", () => {
+    LINE_SHAPES.forEach((line, n) => {
+      const text = `before\n${line}\nafter\n`, whole = redact(text, []);
+      expect(whole, line).not.toContain(VALUES[n]!);
+      for (let i = 0; i <= text.length; i++) {
+        const r = new Redactor([]), out = r.push(text.slice(0, i)) + r.push(text.slice(i)) + r.end();
+        expect(out, `${line} cut at ${i}`).toBe(whole);
+      }
+    });
+  });
+  test("a value under a secret name is hidden anywhere in a line, whatever it holds; boolean and number values and public names stay", () => {
+    const hidden: [string, string][] = [
+      ['const apiKey = "sk test value 123";', 'const apiKey = "[hidden]";'], ["stripeSecretKey = 'whsec_abc123def'", "stripeSecretKey = '[hidden]'"], ["tokenValue: abc123def456", "tokenValue: [hidden]"],
+      ["curl --password=hunter22pw --verbose", "curl --password=[hidden] --verbose"], ["gh --token ghx123abc456 repo", "gh --token [hidden] repo"],
+      ['curl -H "x-api-key: abcdef123456" https://x.example.com', 'curl -H "x-api-key: [hidden]" https://x.example.com'], ["Authorization: Bearer abcdefghijkl", "Authorization: Bearer [hidden]"],
+      ["Authorization: token ghx123abc456", "Authorization: token [hidden]"], ["Authorization: Basic dXNlcjpwYXNz", "Authorization: Basic [hidden]"],
+      ['resp {"user":"a","api_key":"abcdef123456"} ok', 'resp {"user":"a","api_key":"[hidden]"} ok'], ["DB_PASS=abcdef12", "DB_PASS=[hidden]"], ["MYSQL_PWD=abcdef12", "MYSQL_PWD=[hidden]"],
+      ["pass: hunter22", "pass: [hidden]"], ["client_secret: abcdef123456", "client_secret: [hidden]"], ["cache redis://:s3cretpass@cache.internal:6379/0", "cache redis://:[hidden]@cache.internal:6379/0"],
+    ];
+    for (const [given, shown] of hidden) expect(redact(given, []), given).toBe(shown);
+    for (const open of ["PASSWORD_HASH_ALGO=argon2id-v19", "auth_mode: interactive-login", "secret_name: prod-db-credentials", "SECRET_ARN=arn:aws:secretsmanager:us-east-1:123456789012:secret:prod", "csrf_token_name: X-CSRF-TOKEN", "session_token_expiry: 3600s-rolling", "pagination_token: CiAKGjBpNDd2", "password_policy: strong-and-long", "enable_auth: true", "api_key_count: 1234567", "token: 123"]) expect(redact(open, []), open).toBe(open);
+    expect(redact("token: 123456789", [])).toBe("token: [hidden]");
+  });
+  test("sk- keys need their real body and a clean start; ssh key types, CSS names, words and paths stay", () => {
+    for (const k of ["sk-ant-api03-abcdefghijklmnopqrstuvwxyz", "sk-proj-abcdefghijklmnopqrstuvwx", `sk-${B48}`]) expect(redact(`key ${k} end`, []), k).toBe("key [hidden] end");
+    for (const open of ["sk-ecdsa-sha2-nistp256@openssh.com AAAAInNrLWVjZHNh me@host", "--sk-button-color: red;", "sk-button-primary", "see /sk-learn-introduction-to-machine-learning", `my-sk-${B48}`]) expect(redact(open, []), open).toBe(open);
+    for (const k of [`x.sk-${B48}`, `/sk-${B48}`, "sk-None-abcdefghijklmnopqrstuvwxyz"]) expect(redact(k, [])).not.toContain(k.replace(/^[x./]+/, ""));
+  });
+  test("more key prefixes are known", () => {
+    for (const k of [`gsk_${B48}`, `xai-${B48}${B48}`, `r8_${B48.slice(0, 37)}`, `GOCSPX-${B48.slice(0, 28)}`, `dop_v1_${"a1b2c3d4".repeat(8)}`, `sbp_${"a1b2c3d4".repeat(5)}`, `lin_api_${B48.slice(0, 40)}`, `glptt-${B48.slice(0, 24)}`, `123456789:AA${B48.slice(0, 33)}`]) expect(redact(`key ${k} end`, []), k).toBe("key [hidden] end");
+  });
+  test("each crafted input grows linearly: a megabyte costs nearer ten times a tenth of it than a hundred, in both checks", () => {
+    const repeated = (piece: string) => (size: number): string => piece.repeat(Math.ceil(size / piece.length));
+    const shapes: ((size: number) => string)[] = [
+      (size) => `${" ".repeat(size)}token=abcdef123`,
+      ...["-eyJ", "login :", "login a / ", "password  ", "--token ", '"api_key": "', ":AA", "://:", "sk-", "kata sandi ", "x-api-key: ", `${"a".repeat(70)}=`, "Authorization: Bearer ", "DB_PASSWORD=x\n", "x://"].map(repeated),
+    ];
+    const best = (read: () => unknown): number => Math.max(Math.min(...Array.from({ length: GROWTH_RUNS }, () => { Bun.gc(true); const at = cpuMs(); read(); return cpuMs() - at; })), GROWTH_FLOOR_MS);
+    for (const shape of shapes) {
+      const small = shape(MEGABYTE / 10), big = shape(MEGABYTE);
+      for (const [name, read] of [["redact", (t: string) => redact(t, [])], ["secretsIn", (t: string) => secretsIn(t)]] as const) {
+        read(small);
+        const growth = best(() => read(big)) / best(() => read(small));
+        expect(growth, `${name} ${JSON.stringify(big.slice(0, 20))} grows ${growth.toFixed(1)}x`).toBeLessThan(GROWTH_RATIO_MAX);
+      }
+    }
+  }, GROWTH_TEST_MS);
+});
+
+const LONG_LINES: [string, string][] = [
+  [`${"x".repeat(1_500)} DB_PASSWORD=s3cretValue99 tail\n`, "s3cretValue99"],
+  [`${"x".repeat(1_500)} {"password": "ab\\"cd\\"ef9"} tail\n`, 'ab\\"cd\\"ef9'],
+  [`${"x".repeat(1_500)} gh --token ghx123abc456 repo\n`, "ghx123abc456"],
+  [`${"x".repeat(1_500)} -H "x-api-key: abcdef123456" tail\n`, "abcdef123456"],
+  [`${"x".repeat(1_500)}\n  password: my pass phrase 77\n`, "my pass phrase 77"],
+];
+
+describe("a named value is read by a small state machine, whatever the line length", () => {
+  test("a value after a long line, cut at every position, gives the same output and never comes through", () => {
+    for (const [text, value] of LONG_LINES) {
+      const whole = redact(text, []);
+      expect(whole, value).not.toContain(value);
+      for (let i = 0; i <= text.length; i++) {
+        const r = new Redactor([]), out = r.push(text.slice(0, i)) + r.push(text.slice(i)) + r.end();
+        expect(out === whole, `${value} cut at ${i}`).toBe(true);
+      }
+    }
+  });
+  test("what a value under a secret name may show: references, calls, command substitutions, booleans, short numbers, prose; everything else is hidden whole", () => {
+    const shown = ["password=$DB_PASS x", "password=${DB_PASS} x", "password = process.env.DB_PASSWORD", "token=os.environ['TOKEN']", "secret_key = settings.SECRET_KEY", "password=$(cat /run/secret) x", "token=`gen` x", "password=true", "password: 123", "Password: please type it below", "Token: not set yet", "gh --token --verbose repo", "password=", "auth: ok", "const apiKey = getApiKey(env);", 'token = os.getenv("API_KEY")', "password = vault.read('db')", "password=get_password() x", "password=<from-vault-9> x"];
+    for (const open of shown) expect(redact(open, []), open).toBe(open);
+    const hidden: [string, string][] = [
+      ["password: 123456", "password: [hidden]"], ["password=ab$cdef12 x", "password=[hidden] x"], ["password=hunter2(2)22 x", "password=[hidden] x"], ["password=./secret.txt x", "password=[hidden] x"],
+      ["password=~/pw/file x", "password=[hidden] x"], ['{"password":"hunt1"}', '{"password":"[hidden]"}'],
+      ['password="ab\\"cd\\"ef" next', 'password="[hidden]" next'], ["password='it''s secret' next", "password='[hidden]' next"],
+      ["token=sk-ant-api03-abcdefghijklmnopqrstuvwxyz/extra123 x", "token=[hidden] x"], ["  password: my pass phrase", "  password: [hidden]"],
+    ];
+    for (const [given, want] of hidden) expect(redact(given, []), given).toBe(want);
+  });
+  test("a value never gets a second mark, in the stream and in the vault", () => {
+    expect(redact("token=abcdefgh12345678 here", ["abcdefgh12345678"])).toBe("token=[hidden] here");
+    expect(new Vault().hide("token=abcdefgh12345678 here", ["abcdefgh12345678"])).toEqual({ text: "token=[hidden:1] here", count: 1 });
+  });
+  test("streaming in 4-byte pieces grows linearly, and finding thousands of known values grows linearly", () => {
+    const best = (read: () => unknown): number => Math.max(Math.min(...Array.from({ length: GROWTH_RUNS }, () => { Bun.gc(true); const at = cpuMs(); read(); return cpuMs() - at; })), GROWTH_FLOOR_MS);
+    const inPieces = (text: string): void => { const r = new Redactor([]); for (let at = 0; at < text.length; at += 4) r.push(text.slice(at, at + 4)); r.end(); };
+    const whole = "password=".repeat(MEGABYTE / 9), tenth = whole.slice(0, MEGABYTE / 10);
+    const pieceGrowth = best(() => inPieces(whole)) / best(() => inPieces(tenth));
+    expect(pieceGrowth, `4-byte pieces grow ${pieceGrowth.toFixed(1)}x`).toBeLessThan(GROWTH_RATIO_MAX);
+    const values = Array.from({ length: 5_000 }, (_, i) => `Kx${i.toString(36).padStart(6, "0")}Qz9`);
+    const sample = (size: number): string => { let t = ""; for (let i = 0; t.length < size; i++) t += `word ${values[(i * 7) % values.length]} more text here `; return t.slice(0, size); };
+    const small = sample(MEGABYTE / 10), big = sample(MEGABYTE);
+    const growth = best(() => hideSecrets(big, values)) / best(() => hideSecrets(small, values));
+    expect(growth, `hideSecrets grows ${growth.toFixed(1)}x`).toBeLessThan(GROWTH_RATIO_MAX);
+  }, GROWTH_TEST_MS);
+});
+
+describe("the check stays linear, lets output through live, and does not depend on how output is cut", () => {
+  test("a megabyte of every crafted shape costs about ten times a tenth of it, never the square", () => {
+    for (const piece of ["x://", "a:b@", "KEY", "token=", "sk-a", "eyJ.", "%4a", "Ab1/", "-----", "h1:", "ssh-rsa ", "password: x ", "SG.", "@", ":", "/", "data:;base64,", "Bearer ", "0123456789abcdef"]) {
+      const big = piece.repeat(Math.ceil(MEGABYTE / piece.length)), small = big.slice(0, MEGABYTE / 10);
+      const time = (t: string): number => { const at = cpuMs(); redact(t, []); return cpuMs() - at; };
+      time(small);
+      const smallMs = Math.max(time(small), 1), bigMs = time(big);
+      expect(bigMs / smallMs, `${JSON.stringify(piece)} ${bigMs.toFixed(0)} ms for 1 MB`).toBeLessThan(LINEAR_RATIO_MAX);
+    }
+  });
+  test("an unbroken base64 stream is released as it comes, unchanged", () => {
+    const stream = seeded(2 * MEGABYTE, BASE64), r = new Redactor([]);
+    let live = "";
+    for (let at = 0; at < stream.length; at += 65_536) { live += r.push(stream.slice(at, at + 65_536)); expect(at + 65_536 - live.length).toBeLessThanOrEqual(4_096 + 65_536); }
+    expect(live + r.end()).toBe(stream);
+  });
+  test("the same output at 1 KB, 4 KB and 64 KB pieces as in one piece, secrets included", () => {
+    const text = [...PUBLIC, ...KEYS.map((k) => `key ${k} here`), "DB_PASSWORD=s3cretValue99", "postgres://admin:p@ss@db/x", seeded(9_000, BASE64), JWT, "-----BEGIN RSA PRIVATE KEY-----\nMIIEow\n-----END RSA PRIVATE KEY-----"].join("\n").repeat(6);
+    const whole = redact(text, []);
+    for (const size of [1_024, 4_096, 65_536]) expect(chunked(text, size) === whole, `${size} bytes`).toBe(true);
+  });
+  test("a key split at a chunk end is held, and an address split after its scheme still hides its password", () => {
+    const pieces = (...parts: string[]): string => { const r = new Redactor([]); return parts.map((p) => r.push(p)).join("") + r.end(); };
+    expect(pieces("key sk-ant-abcd", "efghijklmnopqrstuvwx done")).toBe("key [hidden] done");
+    expect(pieces("db postgres:", "//app:Hunter2pass@db.internal/x ok")).toBe("db postgres://app:[hidden]@db.internal/x ok");
+    expect(pieces("db postgres:/", "/app:Hunter2pass@db.internal/x ok")).toBe("db postgres://app:[hidden]@db.internal/x ok");
   });
 });
 
@@ -53,7 +248,7 @@ describe("a secret that arrives in pieces", () => {
   });
   test("a shape begun in one piece and finished in the next is hidden; a private key over several pieces leaks none of its body", () => {
     const r = new Redactor([]);
-    expect(r.push("token sk-abcdefghij") + r.push("klmnopqrstuvwxyz done")).toBe("token [hidden] done");
+    expect(r.push("token sk-AbCdEfGhIjKlMnOp") + r.push("QrStUvWxYz0123456789aBcDeFgHiJkL done") + r.end()).toBe("token [hidden] done");
     const k = new Redactor([]);
     const parts = ["pre ", "-----BEGIN RSA PRIV", "ATE KEY-----\nMIIEowIBAAKCAQEA", "7x9sECRETBODY\n-----END RSA PRIVATE KEY-----\n", "post"];
     const out = parts.map((p) => k.push(p)).join("") + k.end();
@@ -71,11 +266,11 @@ describe("a secret that arrives in pieces", () => {
 const streamed = (secrets: string[], pieces: string[]): string => { const r = new Redactor(secrets); return pieces.map((p) => r.push(p)).join("") + r.end(); };
 const LONG = "4-another-secret-value-that-starts-with-the-last-letter-of-KEY";
 const PEM = "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n-----END PRIVATE KEY-----";
-const SAMPLE = `before\nenv: ${KEY}\nshape: sk-abcdefghijklmnopqrstuvwx and ghp_abcdefghijklmnopqrstuvwxyz0123456789\n${PEM}\nBearer abcdefghijklmnopqrstuvwxyz0123\nafter ${KEY}`;
-const LEAKS = [KEY, "sk-abcdefghijklmnopqrstuvwx", "ghp_abcdefghijklmnopqrstuvwxyz0123456789", "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC", "abcdefghijklmnopqrstuvwxyz0123"];
+const SAMPLE = `before\nenv: ${KEY}\nshape: sk-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789aBcDeFgHiJkL and ghp_abcdefghijklmnopqrstuvwxyz0123456789\n${PEM}\nBearer abcdefghijklmnopqrstuvwxyz0123\nafter ${KEY}`;
+const LEAKS = [KEY, "sk-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789aBcDeFgHiJkL", "ghp_abcdefghijklmnopqrstuvwxyz0123456789", "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC", "abcdefghijklmnopqrstuvwxyz0123"];
 
 describe("a secret split between two pieces, wherever the cut falls", () => {
-  const colliding = [[KEY], [KEY, LONG], [LONG, KEY], [KEY, "9Zq-something-else", "k-x-secret-starting-like-the-end", "sk-abcdefghijklmnopqrstuvwxYZ-longer-than-the-shape"]];
+  const colliding = [[KEY], [KEY, LONG], [LONG, KEY], [KEY, "9Zq-something-else", "k-x-secret-starting-like-the-end", "sk-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789aBcDeFgHiJkL-longer-than-the-shape"]];
   test.each(colliding)("every single cut of the text hides every secret (secrets: %p)", (...secrets) => {
     for (let i = 0; i <= SAMPLE.length; i++) {
       const out = streamed(secrets, [SAMPLE.slice(0, i), SAMPLE.slice(i)]);
@@ -112,9 +307,9 @@ describe("through Bash", () => {
     // Another secret that starts like the key ends: it must not make the key look unfinished at the end of the output.
     process.env.NAVVIED_OTHER_TOKEN = LONG;
     try {
-      const out = await bash.run({ command: `env; echo "$NAVVIED_FAKE_API_KEY"; echo "mine: sk-abcdefghijklmnopqrstuvwx"; printf '%s' "$NAVVIED_FAKE_API_KEY" | rev | rev` }, ctx());
+      const out = await bash.run({ command: `env; echo "$NAVVIED_FAKE_API_KEY"; echo "mine: sk-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789aBcDeFgHiJkL"; printf '%s' "$NAVVIED_FAKE_API_KEY" | rev | rev` }, ctx());
       expect(out).not.toContain(KEY);
-      expect(out).not.toContain("sk-abcdefghijklmnopqrstuvwx");
+      expect(out).not.toContain("sk-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789aBcDeFgHiJkL");
       expect(out).toContain("NAVVIED_FAKE_API_KEY=[hidden]");
       expect(out).toContain("mine: [hidden]");
     } finally { delete process.env.NAVVIED_FAKE_API_KEY; delete process.env.NAVVIED_OTHER_TOKEN; }

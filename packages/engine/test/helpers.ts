@@ -5,8 +5,13 @@ import { join } from "node:path";
 import type { Command, EngineEvent } from "@navvied/protocol";
 import { Engine, stopAllJobs, type EngineOptions } from "../src/index.ts";
 import { HOOK_MS, hook, removeTrees } from "../../protocol/test/support/cleanup.ts";
+import { waitUntil } from "../../protocol/test/support/test-end.ts";
 import { estimateTokens } from "../src/context.ts";
 import type { ModelRequest, Provider, StreamHandlers, ToolCall } from "../src/types.ts";
+
+const textOfMessage = (m: { content?: string | { type: string; text?: string }[] }): string => (typeof m.content === "string" ? m.content : (m.content ?? []).map((p) => p.text ?? "").join(""));
+export const toldTo = (q: ModelRequest): string => [q.system, ...q.messages.filter((m) => m.context).map(textOfMessage)].join("\n\n");
+export const toldSince = (q: ModelRequest, from: number): string => [q.system, ...q.messages.slice(from).filter((m) => m.context).map(textOfMessage)].join("\n\n");
 
 export interface Step {
   text?: string;
@@ -19,6 +24,7 @@ export interface Step {
   fail?: string;
   /** Says this, then the connection drops the way Bun reports it (code ECONNRESET). */
   cutAfter?: string;
+  cache?: { read: number; write: number };
 }
 
 const sleep = (ms: number, signal: AbortSignal) => new Promise<void>((resolve, reject) => {
@@ -37,7 +43,7 @@ export class ScriptedProvider implements Provider {
   async stream(req: ModelRequest, signal: AbortSignal, on: StreamHandlers) {
     const n = this.requests.length;
     this.requests.push(structuredClone(req));
-    const step = this.script(req, n);
+    const step = this.script({ ...req, messages: req.messages.filter((m) => !m.context) }, n);
     if (step.delayMs) {
       if (step.text) { on.text(step.text.split(" ")[0] ?? ""); }
       await sleep(step.delayMs, signal);
@@ -48,7 +54,7 @@ export class ScriptedProvider implements Provider {
     if (step.text) for (const [i, w] of step.text.split(" ").entries()) on.text((i ? " " : "") + w);
     const calls: ToolCall[] = (step.calls ?? []).map((c, i) => ({ id: c.id ?? `call_${n}_${i}`, name: c.name, arguments: c.rawArgs ?? JSON.stringify(c.args ?? {}) }));
     for (const c of calls) on.toolStarted(c.id, c.name);
-    return { content: step.text ?? "", calls, finish: calls.length ? "tool_calls" : "stop", usage: { prompt: estimateTokens(req.messages), completion: 10 } };
+    return { content: step.text ?? "", calls, finish: calls.length ? "tool_calls" : "stop", usage: { prompt: estimateTokens(req.messages), completion: 10, ...(step.cache ? { cacheRead: step.cache.read, cacheWrite: step.cache.write } : {}) } };
   }
 
   async complete(_system: string, user: string, _signal?: AbortSignal): Promise<string> {
@@ -121,7 +127,4 @@ export function rig(script: (req: ModelRequest, n: number, dir: string) => Step,
 
 export const prompt = (text: string, extra: Partial<Extract<Command, { cmd: "prompt" }>> = {}): Command => ({ cmd: "prompt", text, ...extra });
 export const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
-export async function until(pred: () => boolean, ms = 5000): Promise<void> {
-  const end = Date.now() + ms;
-  while (!pred()) { if (Date.now() > end) throw new Error("condition not met in time"); await wait(10); }
-}
+export const until = (pred: () => boolean, ms = 5000): Promise<void> => waitUntil(pred, ms);

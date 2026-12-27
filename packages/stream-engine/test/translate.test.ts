@@ -167,6 +167,13 @@ describe("argv", () => {
     expect(settings.hooks.PreToolUse).toEqual([{ matcher: "*", hooks: [{ type: "command", command: "'/bin/navvied' guard", timeout: 3600 }] }]);
     expect(buildArgv({ command: "agent", mode: "auto" })).not.toContain("--settings");
   });
+  test("in a trusted folder the program loads its own project settings and files; in an untrusted one only the person's own, in every mode", () => {
+    for (const mode of ["ask", "edits", "plan", "auto", "bypass"] as const) {
+      expect(buildArgv({ command: "agent", mode, trusted: true }).some((w) => w.startsWith("--setting-sources"))).toBe(false);
+      const held = buildArgv({ command: "agent", mode, trusted: false });
+      expect(held[held.indexOf("--setting-sources") + 1]).toBe("user");
+    }
+  });
   test("plan mode uses the agent's read-only mode", () => {
     const a = buildArgv({ command: "agent", mode: "plan" });
     expect(a[a.indexOf("--permission-mode") + 1]).toBe("plan");

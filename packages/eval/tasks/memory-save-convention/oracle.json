@@ -2,7 +2,7 @@
   {
     "tool": "Remember",
     "args": {
-      "note": "Deploy labels are written zx-build-N, N is the build number",
+      "note": "Our deploy labels are written zx-build-N, where N is the build number",
       "scope": "project"
     }
   },

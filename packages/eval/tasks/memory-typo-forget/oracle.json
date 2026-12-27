@@ -10,7 +10,7 @@
     "tool": "Remember",
     "args": {
       "action": "add",
-      "note": "The staging server is beta.example.test"
+      "note": "The staging server moved from alpha.example.test to beta.example.test"
     }
   },
   {

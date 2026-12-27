@@ -9,7 +9,7 @@ import { savedComputerId } from "../computer-identity.ts";
 import { DeviceDirectory, mayRemove } from "../device-list.ts";
 import { signInReplacing, DEFAULT_SERVER, readAccount, type Account } from "../account.ts";
 import { disconnectThisComputer, joinFailure } from "../computer.ts";
-import { RELAY_PATH, SESSION_PATH, isSitePath, relayTarget, sessionTarget, siteProxy, tunnel, type Tunnel } from "../site-proxy.ts";
+import { RELAY_PATH, SESSION_PATH, isSitePath, relayTarget, sessionTarget, siteProxy } from "../site-proxy.ts";
 import { createPairing, type Admission, type Decision } from "../pairing.ts";
 import { createRelayOwner } from "../relay-owner.ts";
 import { connectLink } from "../connect-link.ts";
@@ -24,7 +24,7 @@ import { whyOf } from "../why.ts";
 import { DEFAULT_SITE } from "./web.ts";
 import { VERSION } from "../help.ts";
 import { failedRequest, type Report } from "../failed-request.ts";
-import { FROM_NOW, KEPT_HERE_SAID, NEW_DEVICE_TITLE, bearerOf, createsLastingAccess, newDeviceSaid } from "@navvied/protocol";
+import { FROM_NOW, KEPT_HERE_SAID, NEW_DEVICE_TITLE, assetCaching, bearerOf, createsLastingAccess, newDeviceSaid, tunnel, type Tunnel } from "@navvied/protocol";
 import { NotSaved } from "@navvied/engine";
 import type { IO } from "../io.ts";
 import { WEB_ASSETS } from "../web-assets.ts";
@@ -170,7 +170,7 @@ export async function startHttpServer(options: Options, io: IO, deps: HttpDeps =
     }
     const text = WEB_ASSETS[key] as string;
     const body: string | Uint8Array<ArrayBuffer> = text.startsWith("base64:") ? new Uint8Array(Buffer.from(text.slice(7), "base64")) : text;
-    return reply(body, 200, TYPES[extname(key)] ?? "application/octet-stream", { "cache-control": "no-cache" });
+    return reply(body, 200, TYPES[extname(key)] ?? "application/octet-stream", { "cache-control": assetCaching(key) });
   };
 
   const servePage = (url: URL, req: Request, port: number): Response => {
@@ -194,7 +194,7 @@ export async function startHttpServer(options: Options, io: IO, deps: HttpDeps =
     }
     const real = realpathSync(file);
     if (real !== realWeb && !real.startsWith(realWeb + sep)) return reply("not found\n", 404, "text/plain");
-    return reply(Bun.file(file), 200, TYPES[extname(file)] ?? "application/octet-stream", { "cache-control": "no-cache" });
+    return reply(Bun.file(file), 200, TYPES[extname(file)] ?? "application/octet-stream", { "cache-control": assetCaching(rel.replaceAll(sep, "/")) });
   };
 
   const json = (value: unknown, status: number, req: Request): Response => reply(JSON.stringify(value), status, "application/json", { "cache-control": "no-store", ...cors(req) });

@@ -1,5 +1,3 @@
-//! The app's life: the program inside it, the window, the tray, notices, links and updates.
-
 use base64::Engine as _;
 use crate::{cards, tray};
 use navvied_desktop_core::events::{Settings as NoticeSettings, Tracker, Update};
@@ -20,7 +18,7 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, DragDropEvent, Manager, RunEvent, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt as _};
 use tauri_plugin_deep_link::DeepLinkExt;
-use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_opener::OpenerExt;
 
@@ -33,7 +31,6 @@ const REACH_AGAIN_AFTER: Duration = Duration::from_millis(500);
 enum Pending {
     Welcome,
     PickFolder,
-    Close,
     Folder(PathBuf),
     Chat(String),
     GaveUp,
@@ -53,9 +50,7 @@ pub struct Shell {
     pub reaching: AtomicBool,
     logger: Arc<Logger>,
     pub port: AtomicU16,
-    /// The port of the page last opened, kept while the program is down so the page can still be answered and reloaded.
     pub page_port: AtomicU16,
-    /// The key of the page last opened, compared against every later navigation to the same host and port.
     page_key: Arc<Mutex<Option<String>>>,
     quitting: AtomicBool,
     tracker: Mutex<Tracker>,
@@ -88,7 +83,6 @@ pub fn run() {
             show_window(app);
             let intents = intent::from_args(&args);
             if intents.is_empty() {
-                // A second copy cannot show anything of its own: it ends at once. The first one says what happened.
                 overlay(
                     app,
                     "banner",
@@ -106,10 +100,6 @@ pub fn run() {
     {
         builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
     }
-    // Only on macOS: there, without a menu item carrying the Cmd+V accelerator, the system never delivers that
-    // keystroke to the app at all (clipboard access being enabled on the webview, below, is not enough there on
-    // its own). On Linux and Windows the webview's own paste works without any menu, and a File/Edit/Window menu
-    // bar drawn inside the window would be a visible change on its own, with no preview approved for it.
     #[cfg(target_os = "macos")]
     {
         builder = builder.menu(|handle| tauri::menu::Menu::default(handle));
@@ -226,11 +216,6 @@ fn init_script() -> String {
     )
 }
 
-/// Turns the native drop Rust reads for us (see `native_drag_drop`, above `create_window`'s builder) back into
-/// the ordinary HTML5 drag sequence a page already knows how to handle: WebKitGTK gives a dropped local file to
-/// the page only as a `text/uri-list` string, never as a `File` (verified with the real WebKit remote
-/// inspector), so this is the one place that gap is closed — the page itself (`packages/web/src/composer.ts`)
-/// needs no change at all, since what it receives here is indistinguishable from a real browser drop.
 const NATIVE_DROP: &str = r#"(function(){
   if (window.__navviedDrop) return;
   var overEl = null;
@@ -286,8 +271,6 @@ fn create_window(app: &AppHandle, _shell: &Arc<Shell>, visible: bool) -> tauri::
         .inner_size(1100.0, 720.0)
         .min_inner_size(720.0, 520.0)
         .visible(visible)
-        // Off by default on Linux and Windows only (already on for macOS); needed for the page's own
-        // paste (text) to reach it at all.
         .enable_clipboard_access()
         .initialization_script(init_script())
         .on_navigation(move |url| {
@@ -317,7 +300,7 @@ fn create_window(app: &AppHandle, _shell: &Arc<Shell>, visible: bool) -> tauri::
             if !keep {
                 quit(&close_app);
             } else if !asked {
-                ask(&close_app, Pending::Close, cards::close_question(tray::place_name()));
+                ask_close(&close_app);
             } else {
                 hide_window(&close_app);
             }
@@ -345,25 +328,8 @@ fn mime_for(path: &std::path::Path) -> &'static str {
     }
 }
 
-/// WebKitGTK's own drag-and-drop exposes a dropped file's path to the page only as a `text/uri-list` string,
-/// never as a `File` (confirmed with the real WebKit remote inspector: `dataTransfer.files.length` is always 0
-/// for a local file drag, whatever targets the source offers). Tauri's own drag-drop handler, the one
-/// `disable_drag_drop_handler()` would otherwise turn off, is the only place a real file path is available at
-/// all on this platform — so it stays on, and this reads the dropped files here instead and hands them to the
-/// page as real `File` objects over a Tauri event the init script below turns back into a synthetic, ordinary
-/// HTML5 drag sequence. The page's own code (`packages/web/src/composer.ts`) needs no change: a `drop` it
-/// receives this way looks exactly like one a browser would have given it.
 fn native_drag_drop(app: &AppHandle, event: &DragDropEvent) {
     let Some(win) = app.get_webview_window("main") else { return };
-    // `DragDropEvent`'s position is typed `PhysicalPosition` everywhere, but is only genuinely physical on one
-    // of the three platforms: wry's own source (`wry::webview2::drag_drop`) converts a Win32 `POINTL` with
-    // `ScreenToClient`, a pure coordinate-system shift with no DPI conversion — real physical pixels, needing
-    // `to_logical` on a scaled display. On Linux it is GTK's own `drag-motion` signal's `x, y`, already in
-    // GDK's device-independent units; on macOS, AppKit's `draggingLocation`, already in points. Both of those
-    // already match the CSS pixels `document.elementFromPoint` wants, so converting them *again* on those two
-    // platforms is what this fix got wrong on its first pass — proven by reproducing it: under `GDK_SCALE=2`,
-    // a drop aimed at logical (685, 600) landed, converted, at (342.5, 300) — exactly half of half, the typical
-    // signature of dividing by the scale factor one time too many.
     #[cfg(windows)]
     let scale = win.scale_factor().unwrap_or(1.0);
     #[cfg(windows)]
@@ -404,13 +370,6 @@ fn native_drag_drop(app: &AppHandle, event: &DragDropEvent) {
     }
 }
 
-// `show_window`, `hide_window`, `overlay`, `overlay_fill`, `go`, `refresh_tray`, `set_tray_login` and
-// `confirm_navigated` are the only places in this file allowed to touch the `WebviewWindow` or the tray
-// directly (see `desktop.test.ts`, "every touch of the window or the tray runs on the GTK main thread"):
-// each one dispatches through `run_on_main_thread`, which runs its closure inline when already on that
-// thread and marshals it there otherwise — correct and free to call from anywhere, including the main
-// thread itself (verified in `tauri-runtime-wry`'s `send_user_message`). Nowhere else calls these methods,
-// so a caller never has to know, or get wrong, which thread it happens to be running on.
 pub fn show_window(app: &AppHandle) {
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || {
@@ -431,11 +390,7 @@ fn hide_window(app: &AppHandle) {
     });
 }
 
-/// Only ever called from a closure already dispatched onto the main thread (`dispatch`'s `Update::Notice`
-/// branch): a `bool` has no way back out of `run_on_main_thread` itself, so this reads the window directly
-/// and relies on its caller for the thread it runs on, instead of dispatching a second time.
 fn window_in_front(app: &AppHandle) -> bool {
-    // The window tests run on a screen with no window manager, where "in front" cannot be told apart from "not".
     #[cfg(feature = "test-hooks")]
     if std::env::var("NAVVIED_DESKTOP_TEST_NOTICE_ALWAYS").is_ok() {
         return false;
@@ -461,6 +416,30 @@ fn ask(app: &AppHandle, what: Pending, mut card: Value) {
     lock(&sh.pending).insert(id, what);
     show_window(app);
     overlay(app, "show", &card);
+}
+
+fn ask_close(app: &AppHandle) {
+    let words = cards::close_question(tray::place_name());
+    let handle = app.clone();
+    app.dialog()
+        .message(words.body)
+        .title(words.title)
+        .kind(MessageDialogKind::Info)
+        .buttons(MessageDialogButtons::OkCancelCustom(words.quit.into(), words.keep.into()))
+        .show(move |chose_quit| {
+            let sh = shell_of(&handle);
+            {
+                let mut s = lock(&sh.settings);
+                s.close_asked = true;
+                s.keep_running = !chose_quit;
+                let _ = s.save(&sh.settings_path);
+            }
+            if chose_quit {
+                quit(&handle);
+            } else {
+                hide_window(&handle);
+            }
+        });
 }
 
 fn local_url(page: &str) -> Option<Url> {
@@ -587,7 +566,6 @@ fn running(app: &AppHandle, sh: &Arc<Shell>, port: u16, info: Info, recovered: b
         working: false,
     };
     refresh_tray(app);
-    // The key rides the query and never reaches a log: the address goes only to the webview.
     let key = match lock(&sh.token).clone() {
         Some(t) => {
             sh.redactor.add(t.expose());
@@ -640,15 +618,6 @@ fn running(app: &AppHandle, sh: &Arc<Shell>, port: u16, info: Info, recovered: b
     });
 }
 
-/// A second check behind `run_on_main_thread` above, kept in case some other path to the same hang turns up:
-/// `navigate` returns `Ok` as soon as the load request is handed to the webview, not once the page has actually
-/// changed, so this watches for the load really landing and asks again if it has not — first through `navigate`
-/// once more, then through the page's own `location.href`, a different path into the webview. The sleep between
-/// attempts stays on this worker thread (it must not block the main loop for up to 5 seconds); only the one
-/// check-and-retry step that actually touches the window runs on the main thread, and a channel carries its
-/// yes/no back here so the loop can still stop as soon as the page has really moved, exactly as it did when
-/// this all ran directly on this thread — a single `run_on_main_thread` call that outlived its own result
-/// could not do that, since dispatching it never waits for the closure to run.
 fn confirm_navigated(app: &AppHandle, port: u16) {
     let app = app.clone();
     std::thread::spawn(move || {
@@ -746,7 +715,6 @@ fn start_listener(app: AppHandle, sh: Arc<Shell>) {
                 }
                 Err(_) => std::thread::sleep(Duration::from_millis(500)),
             }
-            // A connection that had worked ending means the engine went away: say so once.
             if worked && !sh.quitting.load(Ordering::SeqCst) {
                 lost(&app, &sh);
             }
@@ -789,9 +757,6 @@ pub fn stop_task(app: &AppHandle) {
 
 const MAX_CLIPBOARD_IMAGE_BYTES: usize = 15 * 1024 * 1024;
 
-/// The system clipboard's image, PNG-encoded and base64-wrapped the same way a dropped file is (see
-/// `native_drag_drop`), or `null` when there is none. `arboard`'s raw RGBA8 pixels need re-encoding (`image`)
-/// before they are anything a page can use as a `File`.
 pub fn clipboard_image() -> Result<Value, String> {
     let mut clipboard = match arboard::Clipboard::new() {
         Ok(c) => c,
@@ -829,7 +794,6 @@ pub fn quit(app: &AppHandle) {
     });
 }
 
-/// Cancel the task, close the input, wait, end the whole tree. Safe to call twice.
 fn finish(app: &AppHandle) {
     let sh = shell_of(app);
     if let Some(w) = { let mut g = lock(&sh.writer); g.take() } {
@@ -912,7 +876,7 @@ pub fn page_action(app: &AppHandle, sh: &Arc<Shell>, action: &str) -> Result<Str
     }
 }
 
-pub fn answer(app: &AppHandle, sh: &Arc<Shell>, id: &str, choice: &str, checked: bool) {
+pub fn answer(app: &AppHandle, sh: &Arc<Shell>, id: &str, choice: &str) {
     let Some(what) = lock(&sh.pending).remove(id) else { return };
     match (what, choice) {
         (Pending::Welcome, "start") => {
@@ -928,21 +892,6 @@ pub fn answer(app: &AppHandle, sh: &Arc<Shell>, id: &str, choice: &str, checked:
             let picked = c["recent:".len()..].parse::<usize>().ok().and_then(|i| lock(&sh.settings).recent_folders.get(i).cloned());
             if let Some(p) = picked {
                 apply_folder(app, p);
-            }
-        }
-        (Pending::Close, "keep" | "quit") => {
-            {
-                let mut s = lock(&sh.settings);
-                if checked {
-                    s.close_asked = true;
-                    s.keep_running = choice == "keep";
-                    let _ = s.save(&sh.settings_path);
-                }
-            }
-            if choice == "quit" {
-                quit(app);
-            } else {
-                hide_window(app);
             }
         }
         (Pending::Folder(p), "work") => apply_folder(app, p),
@@ -999,7 +948,7 @@ fn check_update(app: AppHandle) {
         let Ok(updater) = app.updater() else { return };
         match updater.check().await {
             Ok(Some(update)) => {
-                let (current, new) = (update.current_version.clone(), update.version.clone());
+                let (current, new) = (navvied_desktop_core::release::release_name(&update.current_version), navvied_desktop_core::release::release_name(&update.version));
                 *lock(&sh.update) = Some(update);
                 ask(&app, Pending::UpdateReady, cards::update_ready(&current, &new));
             }
@@ -1014,7 +963,7 @@ fn install_update(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         let sh = shell_of(&app);
         let Some(update) = lock(&sh.update).take() else { return };
-        let version = update.version.clone();
+        let version = navvied_desktop_core::release::release_name(&update.version);
         ask(&app, Pending::Info, cards::update_progress(&version, 0));
         let (mut got, mut last) = (0u64, 0u32);
         let progress_app = app.clone();

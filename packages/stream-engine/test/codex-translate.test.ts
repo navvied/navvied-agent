@@ -23,6 +23,13 @@ describe("the Codex event stream, as protocol events", () => {
     ]);
   });
 
+  test("a command Codex declined, with no exit code, is a refused row, never a run", () => {
+    const { events } = run([
+      { type: "item.started", item: { id: "c1", type: "command_execution", command: "rm -rf build" } },
+      { type: "item.completed", item: { id: "c1", type: "command_execution", command: "rm -rf build", aggregated_output: "", status: "declined" } },
+    ]);
+    expect(events.at(-1)).toEqual({ ev: "tool", id: "c1", name: "Bash", status: "error", output: "", outcome: "denied" });
+  });
   test("a command is a running row, then a finished one with its output and exit code; a failing one is an error", () => {
     const { events } = run([
       { type: "item.started", item: { id: "c1", type: "command_execution", command: "ls -la", status: "in_progress" } },
@@ -32,9 +39,9 @@ describe("the Codex event stream, as protocol events", () => {
     ]);
     expect(events).toEqual([
       { ev: "tool", id: "c1", name: "Bash", status: "running", input: { command: "ls -la" } },
-      { ev: "tool", id: "c1", name: "Bash", status: "done", output: "a.txt\n\n[exit 0]" },
+      { ev: "tool", id: "c1", name: "Bash", status: "done", output: "a.txt\n\n[exit 0]", code: 0 },
       { ev: "tool", id: "c2", name: "Bash", status: "running", input: { command: "false" } },
-      { ev: "tool", id: "c2", name: "Bash", status: "error", output: "[exit 1]" },
+      { ev: "tool", id: "c2", name: "Bash", status: "error", output: "[exit 1]", code: 1 },
     ]);
   });
 

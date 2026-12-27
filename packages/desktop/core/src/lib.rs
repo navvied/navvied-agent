@@ -7,6 +7,7 @@ pub mod intent;
 pub mod logs;
 pub mod ready;
 pub mod redact;
+pub mod release;
 pub mod settings;
 pub mod sha1;
 pub mod spawn;

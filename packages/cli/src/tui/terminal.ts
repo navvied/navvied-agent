@@ -5,6 +5,7 @@ import { KeyParser, type Key } from "./keys.ts";
 import { Menu, Secret, chipLines, keyHints, suggestionLines, workLines, type Chip, type Choice, type Frame, type Suggest, type Suggestion, type Watch, type WorkContext } from "./menu.ts";
 import { Transcript } from "./transcript.ts";
 import { visibleWidth, wrap } from "./wrap.ts";
+import { columnsOf } from "./columns.ts";
 
 export interface TuiOptions {
   input: NodeJS.ReadStream;
@@ -62,7 +63,7 @@ export class Tui {
   constructor(options: TuiOptions) { this.#o = options; }
 
   get active(): boolean { return this.#active; }
-  get cols(): number { return this.#o.output.columns || 80; }
+  get cols(): number { return columnsOf(this.#o.output); }
   get rows(): number { return this.#o.output.rows || 24; }
 
   start(): void {
@@ -138,7 +139,8 @@ export class Tui {
   choose(title: string, items: Choice[], initial = 0, frame: Frame = {}, watch?: Watch, closed?: AbortSignal): Promise<number | "back" | undefined> {
     return new Promise((resolve) => {
       if (closed?.aborted) { resolve(undefined); return; }
-      const modal: Modal & { kind: "menu" } = { kind: "menu", menu: new Menu(title, items, initial, this.#o.color, frame), done: (value: number | "back" | undefined) => { clearInterval(modal.timer); closed?.removeEventListener("abort", close); resolve(value); } };
+      let unpush: (() => void) | undefined;
+      const modal: Modal & { kind: "menu" } = { kind: "menu", menu: new Menu(title, items, initial, this.#o.color, frame), done: (value: number | "back" | undefined) => { clearInterval(modal.timer); unpush?.(); closed?.removeEventListener("abort", close); resolve(value); } };
       const close = (): void => {
         if (this.#modal === modal) this.#modal = undefined;
         modal.done(undefined);
@@ -148,7 +150,7 @@ export class Tui {
       this.#modal = modal;
       if (watch) {
         let busy = false;
-        modal.timer = setInterval(() => {
+        const look = (): void => {
           if (busy || this.#modal !== modal) return;
           busy = true;
           void watch.next().then((update) => {
@@ -157,7 +159,9 @@ export class Tui {
             modal.menu = new Menu(title, update.items ?? modal.menu.items, update.at ?? modal.menu.selected, this.#o.color, update.frame ?? modal.menu.frame);
             this.#schedule();
           }).catch(() => undefined).finally(() => { busy = false; });
-        }, watch.everyMs);
+        };
+        if (watch.pushed) unpush = watch.pushed(look);
+        if (watch.everyMs !== undefined) modal.timer = setInterval(look, watch.everyMs);
       }
       this.#schedule();
     });

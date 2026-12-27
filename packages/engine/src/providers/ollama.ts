@@ -1,7 +1,7 @@
 import { fetchModel, hostOf, type ModelWait, retryAfterMs } from "./net.ts";
 import { parseLenient } from "../lenient-json.ts";
 import type { Message, ModelReply, ModelRequest, Provider, StreamHandlers, ToolCall } from "../types.ts";
-import { ProviderError } from "./provider-error.ts";
+import { EmptyAnswer, ProviderError } from "./provider-error.ts";
 
 export interface OllamaConfig {
   wait?: ModelWait;
@@ -96,7 +96,7 @@ export class OllamaProvider implements Provider {
     if (!res.ok) return this.fail(res);
     const json: any = await res.json();
     const text = json?.message?.content;
-    if (typeof text !== "string" || !text.trim()) throw new ProviderError("the model returned an empty answer");
+    if (typeof text !== "string" || !text.trim()) throw new EmptyAnswer();
     return text;
   }
 }

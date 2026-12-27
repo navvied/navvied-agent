@@ -1,8 +1,9 @@
 import { parseLenient } from "../lenient-json.ts";
-import type { Message, ModelReply, ModelRequest, Part, Provider, StreamHandlers, ToolCall } from "../types.ts";
+import type { Message, ModelReply, ModelRequest, Part, Provider, StreamHandlers, TokenUsage, ToolCall } from "../types.ts";
 import type { Credentials } from "../signin.ts";
-import { ProviderError } from "./provider-error.ts";
+import { EmptyAnswer, ProviderError } from "./provider-error.ts";
 import { sseData } from "./sse.ts";
+import { cacheCounts } from "./cache-usage.ts";
 import { fetchModel, hostOf, type ModelWait, retryAfterMs, statusOfKind } from "./net.ts";
 
 
@@ -41,6 +42,15 @@ export function toWire(messages: Message[]): Wire[] {
   return out;
 }
 
+const BREAKPOINT = { type: "ephemeral" } as const;
+const markLast = (list: Block[]): Block[] => list.map((b, i) => (i === list.length - 1 ? { ...b, cache_control: BREAKPOINT } : b));
+
+function withBreakpoints(wire: Wire[]): Wire[] {
+  const last = wire.length - 1;
+  const before = wire.findLastIndex((m, i) => i < last && m.role === "user");
+  return wire.map((m, i) => (i === last || i === before ? { ...m, content: markLast(m.content) } : m));
+}
+
 export class MessagesApiProvider implements Provider {
   constructor(private readonly cfg: MessagesApiConfig) {}
   get readsPdf(): boolean { return this.cfg.readsPdf === true; }
@@ -60,8 +70,9 @@ export class MessagesApiProvider implements Provider {
   }
 
   async stream(req: ModelRequest, signal: AbortSignal, on: StreamHandlers): Promise<ModelReply> {
-    const body: Record<string, unknown> = { model: this.cfg.model, max_tokens: this.cfg.maxTokens ?? 8192, stream: true, system: req.system, messages: toWire(req.messages) };
-    if (req.tools.length) body.tools = req.tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.parameters }));
+    const body: Record<string, unknown> = { model: this.cfg.model, max_tokens: this.cfg.maxTokens ?? 8192, stream: true, messages: withBreakpoints(toWire(req.messages)) };
+    if (req.system) body.system = markLast([{ type: "text", text: req.system }]);
+    if (req.tools.length) body.tools = markLast(req.tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.parameters })));
     if (req.effort) body.output_config = { effort: req.effort === "minimal" ? "low" : req.effort };
 
     on.calling?.({ model: this.cfg.model, host: hostOf(this.url()) });
@@ -71,13 +82,15 @@ export class MessagesApiProvider implements Provider {
     const reply: ModelReply = { content: "", calls: [], finish: "" };
     const calls = new Map<number, ToolCall>();
     let prompt = 0, completion = 0;
+    let cached: Pick<TokenUsage, "cacheRead" | "cacheWrite"> = {};
     for await (const data of sseData(res.body)) {
       let event: any;
       try { event = JSON.parse(data); } catch { continue; }
       switch (event.type) {
         case "message_start": {
           const u = event.message?.usage ?? {};
-          prompt = (u.input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0);
+          cached = cacheCounts(u.cache_read_input_tokens, u.cache_creation_input_tokens);
+          prompt = (u.input_tokens ?? 0) + (cached.cacheRead ?? 0) + (cached.cacheWrite ?? 0);
           completion = u.output_tokens ?? 0;
           break;
         }
@@ -106,7 +119,7 @@ export class MessagesApiProvider implements Provider {
       }
     }
     reply.calls = [...calls.entries()].sort((a, b) => a[0] - b[0]).map(([, c]) => c);
-    reply.usage = { prompt, completion };
+    reply.usage = { prompt, completion, ...cached };
     return reply;
   }
 
@@ -118,7 +131,7 @@ export class MessagesApiProvider implements Provider {
     if (!res.ok) return this.fail(res);
     const json: any = await res.json();
     const text = (json?.content ?? []).filter((b: Block) => b.type === "text").map((b: Block) => String(b.text ?? "")).join("");
-    if (!text.trim()) throw new ProviderError("the model returned an empty answer");
+    if (!text.trim()) throw new EmptyAnswer();
     return text;
   }
 }

@@ -1,6 +1,6 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { SMALL_WINDOW, defaultTools } from "../src/index.ts";
-import { HOOK_MS, cleanupAll, prompt, rig } from "./helpers.ts";
+import { HOOK_MS, cleanupAll, prompt, rig, toldTo } from "./helpers.ts";
 import { browserHere } from "../src/tools/browser.ts";
 
 afterAll(cleanupAll, HOOK_MS);
@@ -38,7 +38,7 @@ describe("no tool and no prompt line depends on how a request is worded", () => 
         const got = await first(text, opts);
         expect(got.tools, `${goal}: ${text}`).toBe(base.tools);
         // The notes line names what the engine saved from this very message; it is a report of an action, not a choice of tools.
-        expect(got.system.replace(/\n\nNotes being saved[^\n]*/, ""), `${goal}: ${text}`).toBe(base.system.replace(/\n\nNotes being saved[^\n]*/, ""));
+        expect(got.system.replace(/\n\nBeing saved as notes[^\n]*/, ""), `${goal}: ${text}`).toBe(base.system.replace(/\n\nBeing saved as notes[^\n]*/, ""));
       }
     }, 30_000);
   }
@@ -58,7 +58,7 @@ describe("no tool and no prompt line depends on how a request is worded", () => 
       const q = small.provider.requests[0]!;
       small.cleanup();
       for (const heavy of ["NotebookEdit", "WebFetch", "WebSearch", "Browser", "Schedule", "SkillManage", "Remember", "Recall"]) expect(q.tools.map((t) => t.name)).not.toContain(heavy);
-      expect(q.system).toMatch(/Also available, by name: .*Schedule/);
+      expect(toldTo(q)).toMatch(/Also available, by name: .*Schedule/);
     }
   });
 

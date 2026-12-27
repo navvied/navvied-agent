@@ -114,17 +114,18 @@ describe("the ring and what follows it", () => {
   });
 
   test("a vendor that cannot be reached (TLS, network, time out) or that refuses hands over to the next, and the next one's answer is the answer", async () => {
-    const cases: [string, Response | Error][] = [
-      ["a certificate that is not its own", SELF_SIGNED],
-      ["a network that does not connect", new Error("Unable to connect. Is the computer able to access the url?")],
-      ["no answer in time", new DOMException("timed out", "TimeoutError")],
-      ["a limit", new Response("slow down", { status: 429 })],
-      ["a refusal", new Response("{}", { status: 403 })],
-      ["a server error", new Response("", { status: 503 })],
+    const cases: [string, () => Response | Error][] = [
+      ["a certificate that is not its own", () => SELF_SIGNED],
+      ["a network that does not connect", () => Object.assign(new TypeError("ECONNREFUSED: Unable to connect. Is the computer able to access the url?"), { code: "ECONNREFUSED" })],
+      ["a connection cut halfway", () => Object.assign(new TypeError("ECONNRESET: The socket connection was closed unexpectedly."), { code: "ECONNRESET" })],
+      ["no answer in time", () => new DOMException("timed out", "TimeoutError")],
+      ["a limit", () => new Response("slow down", { status: 429 })],
+      ["a refusal", () => new Response("{}", { status: 403 })],
+      ["a server error", () => new Response("", { status: 503 })],
     ];
     for (const [name, failure] of cases) {
       searches.clear();
-      await withFetch((s) => (host(s) === "api.tavily.com" ? Response.json({ results: [{ title: "Found", url: "https://found.example/", content: "yes" }] }) : failure), async (asked) => {
+      await withFetch((s) => (host(s) === "api.tavily.com" ? Response.json({ results: [{ title: "Found", url: "https://found.example/", content: "yes" }] }) : failure()), async (asked) => {
         const out = await tool.run({ query: `q ${name}` }, ctx({ order: ["exa", "parallel", "keenable", "tavily"] }));
         expect(asked.map(host), name).toEqual(["mcp.exa.ai", "search.parallel.ai", "api.keenable.ai", "api.tavily.com"]);
         expect(out, name).toContain("1. Found\n   https://found.example/\n   yes");

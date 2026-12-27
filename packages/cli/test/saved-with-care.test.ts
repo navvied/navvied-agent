@@ -4,18 +4,20 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { SkillBook, loadSkills } from "@navvied/engine";
 import { FolderBook } from "../src/folders.ts";
-import { PluginState, SkillTrust } from "../src/plugins.ts";
+import { PluginState } from "../src/plugins.ts";
 import { SandboxState } from "../src/sandbox.ts";
 import { SessionMetaFile } from "../src/session-meta.ts";
 import { DraftStore } from "../src/drafts.ts";
 import { ToolUsage } from "../src/tools-info.ts";
 import { HOOK_MS, hook, removeTree } from "../../protocol/test/support/cleanup.ts";
 import { changeConfig, saveModel } from "../src/config.ts";
-import { ensureFile } from "../src/memory-ui.ts";
 import { DeviceStore, type Grant } from "../src/devices.ts";
 import { createHub } from "../src/commands/hub.ts";
 import { pluginStatePath } from "../src/config.ts";
 import { fakeIO } from "./helpers.ts";
+import { ProjectTrust } from "../src/project-trust.ts";
+
+const NO_PLACE = { home: "/nowhere/home", personal: "/nowhere/navvied" };
 
 const dir = mkdtempSync(join(tmpdir(), "navvied-saved-"));
 afterAll(hook("saved-with-care removes what it made", async () => { await removeTree(dir); }), HOOK_MS);
@@ -26,15 +28,6 @@ describe("a change inside a change", () => {
     const began = performance.now();
     expect(() => changeConfig(config, () => { saveModel(config, "inner", { baseUrl: "http://127.0.0.1:1/v1", model: "x" }); })).toThrow("would be lost");
     expect(performance.now() - began).toBeLessThan(2_000);
-  });
-});
-
-describe("a file the person may already have", () => {
-  test("opening a notes file never writes over the notes that are in it", () => {
-    const file = join(dir, "notes.md");
-    writeFileSync(file, "my notes\n");
-    ensureFile(file, "# header\n");
-    expect(readFileSync(file, "utf8")).toBe("my notes\n");
   });
 });
 
@@ -71,7 +64,7 @@ describe("a save that is refused is told to the person, and only a convenience g
 
   test.skipIf(process.platform === "win32")("turning a tool off, a choice about a skill, the sandbox and a rename say they were not saved", () => {
     expect(() => new PluginState(unwritable("plugins")).set("tool:Bash", false)).toThrow("was not saved");
-    expect(() => new SkillTrust(unwritable("trust")).answer({ name: "s", hash: "h" }, false)).toThrow("was not saved");
+    expect(() => new ProjectTrust(unwritable("trust"), NO_PLACE).answer({ name: "s", hash: "h" }, false)).toThrow("was not saved");
     expect(() => new SandboxState(unwritable("sandbox")).set({ on: false })).toThrow("was not saved");
     expect(() => new SessionMetaFile(unwritable("meta")).update((m) => { m.pinned.push("x"); })).toThrow("was not saved");
   });

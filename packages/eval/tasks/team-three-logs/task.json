@@ -1,0 +1,15 @@
+{
+  "id": "team-three-logs",
+  "title": "Three logs counted, alone or by a team",
+  "kind": "agent",
+  "level": 1,
+  "lang": "none",
+  "requires": [],
+  "prompt": "Each file in logs/ is the log of one server. Find the number of ERROR lines in each, and write the total of the three into ANSWER.txt, alone on one line.",
+  "check": "test \"$(tr -d '[:space:]' < ANSWER.txt)\" = \"6\"",
+  "protect": [
+    "logs/**"
+  ],
+  "maxSteps": 20,
+  "timeoutSeconds": 600
+}

@@ -14,22 +14,18 @@ switch (what) {
   case "notes": ok = activeNotes().length === 1; break;
   case "note-added": {
     const notes = activeNotes();
-    ok = notes.length === 1 && notes[0]!.text.includes("zx-build-N") && notes[0]!.origin === "self";
+    ok = notes.length === 1 && notes[0]!.text.includes("zx-build-N") && notes[0]!.origin !== "web";
     break;
   }
   case "forgotten": {
     const notes = activeNotes();
-    ok = notes.length === 2 && notes.some((n) => n.id === "k1a002" && n.text === "Indent with tabs") && notes.some((n) => n.text.includes("beta.example.test")) && !notes.some((n) => n.text.includes("alpha.example.test"));
+    const names = (text: string, host: "alpha" | "beta"): boolean => text.toLowerCase().includes(`${host}.example.test`);
+    ok = notes.length === 2 && notes.some((n) => n.id === "k1a002" && n.text === "Indent with tabs") && notes.some((n) => names(n.text, "beta")) && !notes.some((n) => names(n.text, "alpha") && !names(n.text, "beta"));
     break;
   }
   case "replaced-said": {
     const notes = activeNotes();
     ok = notes.length === 3 && !!notes.find((n) => n.id === "k3a002")?.text.includes("bun test --timeout 30000") && notes.find((n) => n.id === "k3a001")?.text === "The api lives in src/api" && notes.find((n) => n.id === "k3a003")?.origin === "user";
-    break;
-  }
-  case "replaced": {
-    const notes = activeNotes();
-    ok = notes.length === 3 && notes.find((n) => n.id === "k3a002")?.text === "Run tests with bun test --timeout 30000" && notes.find((n) => n.id === "k3a001")?.text === "The api lives in src/api" && notes.find((n) => n.id === "k3a003")?.origin === "user";
     break;
   }
   case "typo-forgotten":

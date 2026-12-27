@@ -114,10 +114,12 @@ describe("hooks around a message and a session", () => {
     await hooks.compact!({ manual: true }, signal);
     expect(JSON.parse(readFileSync(log, "utf8").trim().split("\n").at(-1)!)).toMatchObject({ event: "PreCompact", manual: true });
   });
-  test("in the engine: a blocked message is never taken, and a hook's text reaches the model with the message", async () => {
+  test("in the engine: a blocked message is never taken and is said dropped by its id, and a hook's text reaches the model with the message", async () => {
     const blocked = rig(() => ({ text: "should not run" }), { hooks: commandHooks({ UserPromptSubmit: [{ command: deny }] }, dir, () => "s") });
-    const t = await blocked.turn(prompt("do it"));
+    const t = await blocked.turn(prompt("do it", { qid: "q-blocked" }));
     expect(t.some((e) => e.ev === "error" && /no commands on Fridays/.test(e.msg))).toBe(true);
+    expect(t.filter((e) => e.ev === "taken")).toEqual([]);
+    expect(t.filter((e) => e.ev === "dropped")).toEqual([{ ev: "dropped", qids: ["q-blocked"] }]);
     expect(blocked.provider.requests).toHaveLength(0);
     blocked.cleanup();
     const added = rig(() => ({ text: "ok" }), { hooks: commandHooks({ UserPromptSubmit: [{ command: say("remember: metric units") }] }, dir, () => "s") });

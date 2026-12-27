@@ -41,7 +41,13 @@ describe("permissions", () => {
     expect(needsApproval("ask", write)).toBe(true);
     expect(needsApproval("ask", read)).toBe(false);
     expect(needsApproval("auto", write)).toBe(false);
-    expect(needsApproval("plan", write)).toBe(false); // never reachable: not offered
+    expect(needsApproval("plan", write)).toBe(false);
+  });
+  test("ask mode lets the Agents tool look without asking, and asks before it writes to or acts on another agent", () => {
+    const agents = all.find((t) => t.name === "Agents")!;
+    for (const action of ["list", "tasks", "list_tasks", "wait", "join"]) expect([action, needsApproval("ask", agents, { action })]).toEqual([action, false]);
+    for (const action of ["message", "stop", "assign", "wake", "add", "take", "update", "spawn", "close", "approve", "plan", "send"]) expect([action, needsApproval("ask", agents, { action })]).toEqual([action, true]);
+    expect(needsApproval("edits", agents, { action: "message" })).toBe(true);
   });
 });
 
@@ -87,6 +93,20 @@ describe("context", () => {
     expect(historyOf(msgs)[1]!.text).toBe(long.trim());
   });
 
+  test("a saved conversation read back gives each tool its step: what it was called with and what it gave", () => {
+    const msgs: Message[] = [
+      { role: "user", content: "list" },
+      { role: "assistant", content: "", toolCalls: [{ id: "c1", name: "Bash", arguments: JSON.stringify({ command: "ls -la", description: "List home directory contents" }) }, { id: "c2", name: "Read", arguments: "{not json" }] },
+      { role: "tool", toolCallId: "c1", content: "total 8\nfile" },
+      { role: "tool", toolCallId: "c2", content: "Error: no such file" },
+    ];
+    expect(historyOf(msgs)).toEqual([
+      { k: "user", text: "list" },
+      { k: "tool", text: "Bash", step: { input: { command: "ls -la", description: "List home directory contents" }, output: "total 8\nfile" } },
+      { k: "tool", text: "Read", step: { output: "Error: no such file" } },
+    ]);
+  });
+
   test("too little to summarise → null; a provider failure propagates (the caller keeps the conversation)", async () => {
     expect(await compactMessages([{ role: "user", content: "hi" }], provider, signal)).toBeNull();
     const failing: Provider = { ...provider, complete: async () => { throw new Error("down"); } };
@@ -96,12 +116,12 @@ describe("context", () => {
 });
 
 describe("system prompt", () => {
-  const info = { cwd: "/work", platform: "linux", date: "2026-01-02" };
+  const info = { cwd: "/work", platform: "linux" };
   test("states the environment; persona first; plan note only in plan mode", () => {
     const p = systemPrompt({ ...info, persona: "You are Atlas." }, "auto");
     expect(p.startsWith("You are Atlas.")).toBe(true);
     expect(p).toContain("Working directory: /work");
-    expect(p).toContain("2026-01-02");
+    expect(p).not.toContain("Date:");
     expect(p).not.toContain("PLAN MODE");
     expect(systemPrompt(info, "plan")).toContain("PLAN MODE");
   });

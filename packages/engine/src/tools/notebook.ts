@@ -40,7 +40,7 @@ const MODES = ["replace", "insert", "delete"];
 export const notebookEdit: Tool = {
   name: "NotebookEdit",
   readOnly: false,
-  description: "Change one cell of a .ipynb: edit_mode replace (default), insert (after cell_id) or delete. cell_id: an id or number from Read.",
+  description: "Change one .ipynb cell: edit_mode replace (default), insert (after cell_id) or delete. cell_id: id or number from Read.",
   parameters: {
     type: "object",
     properties: {

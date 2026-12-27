@@ -4,7 +4,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { CODE_AFTER, CodeOffer, asksForMany, codeNote } from "../src/code-offer.ts";
 import { SMALL_WINDOW, defaultTools } from "../src/index.ts";
 import type { Tool } from "../src/types.ts";
-import { HOOK_MS, cleanupAll, prompt, rig } from "./helpers.ts";
+import { HOOK_MS, cleanupAll, prompt, rig, toldTo } from "./helpers.ts";
 
 afterAll(cleanupAll, HOOK_MS);
 
@@ -82,7 +82,7 @@ describe("the tool in the list of an engine that has it switched on", () => {
     const r = rig((_q, n) => (n < 2 ? { calls: [call(n)] } : { text: "ok" }), tools(records()));
     await r.turn(prompt("get two records"));
     for (let i = 0; i < r.provider.requests.length; i++) expect(offered(r, i)).toBe(false);
-    expect(r.provider.requests[0]!.system).not.toContain("ExecuteCode");
+    expect(toldTo(r.provider.requests[0]!)).not.toContain("ExecuteCode");
     r.cleanup();
   });
 

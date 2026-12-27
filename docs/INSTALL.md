@@ -87,7 +87,7 @@ Needs [Bun](https://bun.sh) and git.
 ```
 git clone git@github.com:navvied/navvied-agent.git
 cd navvied-agent
-bun build --compile packages/cli/src/main.ts --outfile ~/.local/bin/navvied
+bun run build:cli --outfile ~/.local/bin/navvied
 ```
 
 ## What has been verified

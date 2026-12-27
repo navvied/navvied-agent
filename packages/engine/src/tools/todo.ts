@@ -47,7 +47,7 @@ export const todo: Tool = {
   readOnly: true,
   /** For every model with room for it; a small one is spared its text. */
   offeredWhen: ({ small }) => !small,
-  description: "Your checklist for work in several steps; the person sees it as a to-do list or plan. It is not the result: do the steps. Send the whole list each time. Exactly one item in_progress; mark it completed as soon as it is done.",
+  description: "Your checklist for multi-step work, shown to the person. It is not the result: do the steps. Send the whole list each time, exactly one item in_progress, completed as soon as done.",
   parameters: {
     type: "object",
     properties: {
@@ -55,7 +55,7 @@ export const todo: Tool = {
         type: "array",
         items: {
           type: "object",
-          properties: { content: { type: "string" }, status: { type: "string", enum: ["pending", "in_progress", "completed"] }, activeForm: { type: "string", description: "present tense, shown while it runs" } },
+          properties: { content: { type: "string" }, status: { type: "string", enum: ["pending", "in_progress", "completed"] }, activeForm: { type: "string", description: "shown while running" } },
           required: ["content", "status"],
         },
       },

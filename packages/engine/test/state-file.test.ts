@@ -3,8 +3,11 @@ import { chmodSync, linkSync, lstatSync, mkdtempSync, readFileSync, readdirSync,
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { HOOK_MS, hook, removeTree } from "../../protocol/test/support/cleanup.ts";
-import { writeAtomically } from "../src/state-file.ts";
+import { shippedEval } from "../../protocol/test/support/shipped.ts";
+import { TELLING_WRITER, expectSavingContract, writersTold } from "../../protocol/test/support/saving-contract.ts";
+import { onStateWritten, writeAllAtomically, writeAtomically } from "../src/state-file.ts";
 import { NotSaved } from "../src/file-lock.ts";
+import { STATE_WORDS } from "../src/state-words.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "navvied-state-"));
 afterAll(hook("state-file removes what it made", async () => { await removeTree(dir); }), HOOK_MS);
@@ -85,31 +88,35 @@ const writesIn = (source: string): string[] => [...source.matchAll(WRITE)].map((
 const WRITES_SOMETHING_OTHER_THAN_STATE: Record<string, string[]> = {
   "cli/src/archive.ts": ["writeSync fd"],
   "cli/src/commands/a2a.ts": ["appendFileSync path"],
-  "cli/src/commands/update.ts": ["writeFileSync staged", "renameSync staged", "renameSync exe"],
+  "cli/src/engine-log.ts": ["appendFileSync engineLogPath(env)", "writeSync KEEPER_CHANNEL"],
+  "cli/src/commands/update.ts": ["writeFileSync staged", "renameSync staged", "renameSync aside", "renameSync exe"],
+  "cli/src/copy-renewal.ts": ["rename from: string", "renameSync from", "cpSync join(root, path)", "cpSync join(admin, MODULES)", "rename join(from, path)", "renameSync join(to, path)", "rename root", "rename fresh", "renameSync aside", "renameSync fresh"],
   "cli/src/computer-use/check.ts": ["writeFileSync reportAt", "appendFileSync reportAt", "writeFileSync listing"],
   "cli/src/computer-use/drive.ts": ["writeFileSync reportAt", "appendFileSync reportAt"],
   "cli/src/download.ts": ["open part", "rename part"],
+  "cli/src/export-file.ts": ["writeFileSync path"],
   "cli/src/media-install.ts": ["renameSync staging"],
   "engine/src/attachments.ts": ["writeFileSync path"],
   "stream-engine/src/mcp-config-file.ts": ["writeFileSync path"],
   "engine/src/jobs.ts": ["openSync job.file"],
   "engine/src/media/local.ts": ["writeFileSync input"],
+  "engine/src/named-agents.ts": ["renameSync from"],
   "engine/src/plugin-pack.ts": ["writeFileSync path", "renameSync target", "renameSync s.staged", "renameSync backup"],
   "engine/src/replace-file.ts": ["renameSync from", "renameSync from"],
-  "engine/src/sandbox/handshake.ts": ["writeSync go"],
-  "engine/src/sandbox/index.ts": ["writeFileSync file"],
+  "engine/src/sandbox/index.ts": ["writeFileSync file", "writeFileSync path"],
+  "engine/src/sandbox/handshake.ts": ["writeSync go", "writeSync fd"],
   "engine/src/sandbox/lookout.ts": ["writeFileSync shim", "openSync ask", "writeFileSync join(dir, `o.${id}`)", "writeFileSync join(dir, `x.${id}`)", "writeFileSync join(dir, `e.${id}`)"],
   "engine/src/skill-book.ts": ["appendFileSync this.roots.ledger"],
   "engine/src/tools/browser/session.ts": ["renameSync join(this.#folder, d.guid)"],
   "engine/src/tools/execute-code.ts": ["writeFileSync join(dir, \"navvied_tools.py\")"],
-  "engine/src/tools/text-file.ts": ["writeFileSync temp", "renameSync temp"],
   "engine/src/tools/util.ts": ["writeFileSync file", "openSync this.file", "writeSync this.#fd!"],
   "engine/src/zip-unpack.ts": ["writeFileSync path"],
+  "eval/src/kept.ts": ["cpSync join(folder, WORKSPACE)"],
 };
 const sources = (at: string): string[] => readdirSync(at, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? sources(join(at, e.name)) : e.name.endsWith(".ts") ? [join(at, e.name)] : []));
 
 const NAMES_WRITES_TO_LOOK_FOR_THEM = ["engine/src/taint-code.ts"];
-const productFiles = (): string[] => ["engine", "cli", "stream-engine", "protocol"].flatMap((p) => sources(join(ROOT, p, "src"))).filter((f) => !f.endsWith("web-assets.ts") && !f.endsWith("state-file.ts"));
+const productFiles = (): string[] => [...["engine", "cli", "stream-engine", "protocol"].flatMap((p) => sources(join(ROOT, p, "src"))), ...shippedEval(ROOT)].filter((f) => !f.endsWith("web-assets.ts") && !f.endsWith("state-file.ts"));
 const UNMISTAKABLE = "writeFileSync|writeFile|writeSync|renameSync|appendFileSync|appendFile|createWriteStream|copyFileSync|copyFile|cpSync|truncateSync|ftruncateSync";
 const IMPORTS = /^import\s[\s\S]*?from\s+["'][^"']+["'];?/gm;
 const RENAMED = new RegExp(`\\b(?:${UNMISTAKABLE}|rename|cp|truncate)\\s+as\\s+\\w+`, "g");
@@ -118,6 +125,39 @@ const hiddenWritesIn = (source: string): string[] => [
   ...[...source.matchAll(IMPORTS)].flatMap((statement) => statement[0].match(RENAMED) ?? []),
   ...(source.replace(IMPORTS, "").match(NOT_CALLED) ?? []),
 ];
+
+const WRITERS = 8, CHANGES_EACH = 25;
+
+describe("files saved together", () => {
+  test("every file is written, each folder is flushed once after the last rename, and each file is announced", () => {
+    const at = mkdtempSync(join(dir, "together-")), flushed: string[] = [], heard: string[] = [];
+    const stop = onStateWritten((path) => { if (path.startsWith(at)) heard.push(relative(at, path)); });
+    try { writeAllAtomically([{ path: join(at, "notes.md"), data: "a" }, { path: join(at, "notes.undo.json"), data: "[]" }, { path: join(at, "other", "x.json"), data: "{}" }], (target) => { flushed.push(relative(at, target)); }); } finally { stop(); }
+    expect([readFileSync(join(at, "notes.md"), "utf8"), readFileSync(join(at, "notes.undo.json"), "utf8"), readFileSync(join(at, "other", "x.json"), "utf8")]).toEqual(["a", "[]", "{}"]);
+    expect(flushed).toEqual(["notes.undo.json", join("other", "x.json")]);
+    expect(heard).toEqual(["notes.md", "notes.undo.json", join("other", "x.json")]);
+  });
+
+  test("a file that cannot be written stops the rest, and what was written before it is still flushed and announced", () => {
+    const at = mkdtempSync(join(dir, "together-")), flushed: string[] = [], heard: string[] = [];
+    writeFileSync(join(at, "blocked"), "a file where a folder is needed");
+    const stop = onStateWritten((path) => { if (path.startsWith(at)) heard.push(relative(at, path)); });
+    try { expect(() => writeAllAtomically([{ path: join(at, "notes.md"), data: "a" }, { path: join(at, "blocked", "x.json"), data: "{}" }, { path: join(at, "after.json"), data: "{}" }], (target) => { flushed.push(relative(at, target)); })).toThrow(); } finally { stop(); }
+    expect(flushed).toEqual(["notes.md"]);
+    expect(heard).toEqual(["notes.md"]);
+    expect(readdirSync(at).sort()).toEqual(["blocked", "notes.md"]);
+  });
+});
+
+describe("many programs change one state file at the same moment", () => {
+  test("the file stays whole, every change a program was told is saved is there exactly once, and every other change was refused with words, never lost in silence", async () => {
+    const folder = mkdtempSync(join(dir, "writers-")), file = join(folder, "state.json"), script = join(folder, "writer.ts");
+    writeFileSync(script, `import { existsSync, readFileSync } from "node:fs";\nimport { NotSaved } from ${JSON.stringify(join(import.meta.dir, "..", "src", "file-lock.ts"))};\nimport { lockedChange, writeAtomically } from ${JSON.stringify(join(import.meta.dir, "..", "src", "state-file.ts"))};\n${TELLING_WRITER}const file = process.argv[2]!;\nfor (let i = 0; i < ${CHANGES_EACH}; i++) {\n  const change = \`\${process.argv[3]}-\${i}\`;\n  tell(change, () => { try { lockedChange(file, () => { const seen: string[] = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : []; writeAtomically(file, JSON.stringify([...seen, change])); }); return undefined; } catch (error) { if (!(error instanceof NotSaved)) throw error; return error.message; } });\n}\n`);
+    const told = await writersTold(script, (w) => [file, `w${w}`], WRITERS);
+    expectSavingContract(told, JSON.parse(readFileSync(file, "utf8")) as string[], WRITERS * CHANGES_EACH, STATE_WORDS.notSaved("state.json", STATE_WORDS.anotherIsSaving));
+    expect(readdirSync(folder).sort()).toEqual(["state.json", "writer.ts"]);
+  }, 60_000);
+});
 
 describe("one way to save state", () => {
   test("the check itself sees every way of writing a file", () => {

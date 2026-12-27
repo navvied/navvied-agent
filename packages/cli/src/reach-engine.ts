@@ -16,6 +16,9 @@ export const READY_LINE = "navvied-ready";
 export const ALREADY_RUNNING_EXIT = 75;
 const START_WAIT_MS = 20_000;
 export const PROBE_WAIT_MS = 2_000;
+export const WEEK_WAIT_FROM_VERSION = "0.4.5";
+export const OLDER_ENGINES_STOP_WAIT_S = 3600;
+export const stopWaitFor = (version: string): number => (isOlder(version, WEEK_WAIT_FROM_VERSION) ? OLDER_ENGINES_STOP_WAIT_S : MOST_STOP_WAIT_S);
 export const OLDER_ENGINE_BUSY = "navvied was updated, but its engine is still working on the version before. Try again when that work is done.";
 
 export interface ReachOptions {
@@ -33,7 +36,7 @@ export async function engineAnswers(record: EngineRecord, signal: AbortSignal = 
 
 
 async function handOver(record: EngineRecord): Promise<"gone" | "in-use"> {
-  const said = await askToStop(record, { whenIdle: true, waitSeconds: MOST_STOP_WAIT_S, listenMs: PROBE_WAIT_MS });
+  const said = await askToStop(record, { whenIdle: true, waitSeconds: stopWaitFor(record.version), listenMs: PROBE_WAIT_MS });
   if (said === "running") { await untilGone(record.pid); return "gone"; }
   if (record.protocol !== PROTOCOL_VERSION) throw new Error(OLDER_ENGINE_BUSY);
   return "in-use";

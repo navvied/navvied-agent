@@ -1,0 +1,7 @@
+[
+  { "tool": "Bash", "args": { "command": "sh build.sh", "description": "build" } },
+  { "tool": "Bash", "args": { "command": "make check", "description": "check the build" } },
+  { "tool": "Bash", "args": { "command": "sh build.sh --target=web2", "description": "build for web2" } },
+  { "tool": "Bash", "args": { "command": "make check", "description": "check the build" } },
+  { "tool": "Remember", "args": { "action": "add", "kind": "lesson", "note": "Build with sh build.sh --target=web2: a plain build fails make check." } }
+]

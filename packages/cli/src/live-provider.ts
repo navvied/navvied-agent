@@ -3,23 +3,21 @@ import type { ModelReply, ModelRequest, StreamHandlers } from "@navvied/engine";
 import type { ResolvedModel } from "./config.ts";
 import type { Result } from "@navvied/protocol";
 
-/**
- * A model whose key lives with what is saved for a provider or an endpoint (never in the model itself) is resolved again at every request: the next request after
- * the key was removed is refused in words, and the next one after a new key was saved carries the new key. The service object is kept while what it was made from
- * is the same, so a token it holds (a credential file's) is kept too.
- */
+const NOT_WORTH_ANOTHER_TRY = 401;
+
 export class LiveProvider implements Provider {
   readonly readsPdf?: boolean;
+  readonly retries?: true;
   #kept: { signature: string; provider: Provider } | undefined;
 
-  constructor(private readonly resolve: () => Result<ResolvedModel>, private readonly build: (m: ResolvedModel) => Provider, first: ResolvedModel) {
+  constructor(private readonly resolve: () => Result<ResolvedModel>, private readonly build: (m: ResolvedModel) => Provider, first: ResolvedModel, retries = false) {
     if (first.pdf) this.readsPdf = true;
+    if (retries) this.retries = true;
   }
 
   #current(): Provider {
     const now = this.resolve();
-    // 401: a refusal that is not worth trying again, and the one a chain of second choices moves on from.
-    if (!now.ok) throw new ProviderError(now.error, 401);
+    if (!now.ok) throw new ProviderError(now.error, NOT_WORTH_ANOTHER_TRY);
     const signature = JSON.stringify([now.value.provider, now.value.api, now.value.signIn, now.value.adc, now.value.window]);
     if (this.#kept?.signature !== signature) this.#kept = { signature, provider: this.build(now.value) };
     return this.#kept.provider;

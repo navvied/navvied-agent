@@ -1,4 +1,5 @@
 import { KeyParser, type Key } from "./keys.ts";
+import { columnsOf } from "./columns.ts";
 
 export function runInline<T>(
   input: NodeJS.ReadStream,
@@ -12,7 +13,7 @@ export function runInline<T>(
     let drawn = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const draw = (): void => {
-      const lines = render(output.columns ?? 80);
+      const lines = render(columnsOf(output));
       output.write(`${drawn ? `\u001b[${drawn}A\u001b[0J` : ""}${lines.join("\n")}\n`);
       drawn = lines.length;
     };

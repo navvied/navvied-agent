@@ -33,10 +33,29 @@ function open(file: string, content: string) {
   hub.attach({ send: (line) => { got.push(JSON.parse(String(line))); } }, 0);
   const send = (cmd: object): void => hub.command(JSON.stringify(cmd), () => undefined);
   const stop = async (): Promise<void> => { await hub.stop(); model.stop(true); };
-  return { got, send, stop, work };
+  const attach = (client: { leaves: true; send: (line: unknown) => void }): void => { hub.attach(client as never, 0); };
+  return { got, send, stop, work, attach };
 }
 
 describe("the files a conversation wrote", () => {
+  test("a file with a key reaches a window through the relay hidden; a window on this computer reads it whole", async () => {
+    const key = "sk-proj-AbCdEfGhIjKlMnOpQrStUv";
+    const { got, send, stop, attach } = open("settings.txt", `API_KEY=${key}\n`);
+    const remote: Ev[] = [];
+    attach({ leaves: true, send: (line) => { remote.push(JSON.parse(String(line))); } });
+    send({ cmd: "prompt", text: "write my settings", qid: "c1", kind: "chat" });
+    await until(() => got.some((e) => e.ev === "done" && e.kind === "chat"));
+    send({ cmd: "artifacts", kind: "chat" });
+    await until(() => got.some((e) => e.ev === "artifacts" && e.kind === "chat"));
+    const id = (got.find((e) => e.ev === "artifacts" && e.kind === "chat") as unknown as { items: { id: string }[] }).items[0]!.id;
+    send({ cmd: "artifact.read", id, kind: "chat" });
+    await until(() => got.some((e) => e.ev === "artifact") && remote.some((e) => e.ev === "artifact"));
+    expect(got.find((e) => e.ev === "artifact")).toMatchObject({ name: "settings.txt", text: `API_KEY=${key}\n` });
+    expect(remote.find((e) => e.ev === "artifact")).toMatchObject({ name: "settings.txt", text: "API_KEY=[hidden]\n" });
+    expect(JSON.stringify(remote)).not.toContain(key);
+    await stop();
+  });
+
   test("a chat's file is listed under its conversation with a name, size and kind, and can be read to show; it is named by an id, never a path", async () => {
     const { got, send, stop } = open("notes.md", "# Trip plan\n\nDay one: Ubud.");
     send({ cmd: "prompt", text: "write my trip notes", qid: "c1", kind: "chat" });

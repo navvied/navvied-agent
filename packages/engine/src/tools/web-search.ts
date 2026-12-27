@@ -4,7 +4,7 @@ import { fixSearchArgs } from "./web-names.ts";
 import { inOrder, parseJsonResults, type Backend, type Outcome, type SearchHit } from "./web-search-backends.ts";
 import { USER_AGENT } from "./user-agent.ts";
 import { searches } from "./web-search-cache.ts";
-import { unreachedSentence, whyUnreached } from "./web-errors.ts";
+import { unreachedSentence, whyUnreachedElseThrow } from "./web-errors.ts";
 import { viaProxy } from "./web-proxy.ts";
 
 export { parseHtmlResults, parseJsonResults, parseLiteResults, parseWikipediaResults, type SearchHit } from "./web-search-backends.ts";
@@ -80,7 +80,7 @@ export const webSearch: Tool = {
       }
       return await searches.get(`${ctx.search?.order?.join(",") ?? ""}|${limit}|${query.toLowerCase()}`, () => ladder(query, limit, ctx.search, ctx), (text) => !/^(Error|No results)/.test(text));
     } catch (e) {
-      const why = whyUnreached(e);
+      const why = whyUnreachedElseThrow(e);
       return `Error: ${why === "network" ? (e instanceof Error ? e.message : String(e)) : unreachedSentence(why, "The search server")}`;
     }
   },

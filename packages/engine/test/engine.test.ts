@@ -5,7 +5,7 @@ import { join } from "node:path";
 import type { EngineEvent } from "@navvied/protocol";
 import { FileSessionStore, MemorySessionStore } from "../src/index.ts";
 import type { Message, ModelRequest } from "../src/types.ts";
-import { HOOK_MS, cleanupAll, prompt, rig, until, wait, type Step } from "./helpers.ts";
+import { HOOK_MS, cleanupAll, prompt, rig, until, wait, type Step, toldTo } from "./helpers.ts";
 
 afterAll(cleanupAll, HOOK_MS);
 
@@ -106,7 +106,7 @@ describe("a small model", () => {
   test("the standing instructions are still passed on", async () => {
     const r = rig(() => ({ text: "ok" }), { window: 32_768, instructions: () => "Always use tabs." });
     await r.turn(prompt("hello"));
-    expect(r.provider.requests[0]!.system).toContain("Always use tabs.");
+    expect(toldTo(r.provider.requests[0]!)).toContain("Always use tabs.");
     r.cleanup();
   });
 });
@@ -159,6 +159,18 @@ describe("a plain turn", () => {
 });
 
 describe("tools through the loop", () => {
+  test("a step's end says what it was called with, so a window that saw only the end still shows the command beside the output", async () => {
+    const r = rig((req, n, dir) => (/\bnothing\b/.test(lastUser(req)) && !lastIsTool(req) ? { calls: [{ name: "NoSuchTool", args: { what: "x" } }] } : tooling(req, n, dir)));
+    for (const ask of ["write it", "edit it", "read it", "bash it", "nothing"]) {
+      const t = await r.turn(prompt(ask));
+      const step = t.filter((e): e is Extract<EngineEvent, { ev: "tool" }> => e.ev === "tool");
+      const started = step.findLast((e) => e.status === "running" && e.input !== undefined)?.input ?? { what: "x" };
+      const end = step.find((e) => e.status !== "running");
+      expect(end?.input).toEqual(started);
+    }
+    r.cleanup();
+  });
+
   test("Write → Edit → Read → Bash: files change, cards go running → done with one id, the model sees results", async () => {
     const r = rig(tooling);
     const f = join(r.dir, "f.txt");
@@ -533,7 +545,7 @@ describe("saved sessions can be listed and continued from any window", () => {
     const e = rig(() => ({ text: "answer" }), { store });
     const t = await e.turn({ cmd: "load", id: "s1" });
     const loaded = t.find((x) => x.ev === "loaded") as Extract<EngineEvent, { ev: "loaded" }>;
-    expect(loaded.items).toEqual([{ k: "user", text: "alpha topic" }, { k: "assistant", text: "about alpha" }, { k: "tool", text: "read_file" }]);
+    expect(loaded.items).toEqual([{ k: "user", text: "alpha topic" }, { k: "assistant", text: "about alpha" }, { k: "tool", text: "read_file", step: { input: {}, output: "file text" } }]);
     expect(e.engine.sessionId).toBe("s1");
     await e.turn(prompt("and beta"));
     expect(JSON.stringify(e.provider.requests[0]!.messages)).toContain("alpha topic");
@@ -575,6 +587,36 @@ describe("what the page needs to draw a group", () => {
     r.send(prompt("again", { qid: "q2" }));
     await r.engine.idle();
     expect(r.of("usage").filter((e) => e.turn).slice(-2).map((e) => e.turn!.calls)).toEqual([1, 2]); // a new turn starts from zero
+    r.cleanup();
+  });
+
+  test("the turn counts the tokens read from the model's cache and written to it, call by call, from zero each turn", async () => {
+    const r = rig((req) => (lastIsTool(req) ? { text: "done", cache: { read: 900, write: 0 } } : { calls: [{ name: "Bash", args: { command: "echo hi" } }], cache: { read: 0, write: 700 } }));
+    r.send(prompt("go", { qid: "q1" }));
+    await r.engine.idle();
+    expect(r.of("usage").filter((e) => e.turn).map((e) => [e.turn!.cacheRead, e.turn!.cacheWrite])).toEqual([[0, 700], [900, 700]]);
+    r.send(prompt("again", { qid: "q2" }));
+    await r.engine.idle();
+    expect(r.of("usage").filter((e) => e.turn).at(-2)!.turn).toMatchObject({ cacheRead: 0, cacheWrite: 700, calls: 1 });
+    r.cleanup();
+  });
+
+  test("a model that says nothing of a cache counts none", async () => {
+    const r = rig(() => ({ text: "hi" }));
+    await r.turn(prompt("hello"));
+    expect(r.of("usage").find((e) => e.turn)!.turn).toMatchObject({ cacheRead: 0, cacheWrite: 0 });
+    r.cleanup();
+  });
+
+  test("every request names its conversation, and the next turn starts with the same bytes the last one sent", async () => {
+    const r = rig((req) => (lastIsTool(req) ? { text: "done" } : { calls: [{ name: "Bash", args: { command: "echo hi" } }] }), { now: () => new Date("2026-12-24T10:00:00Z") });
+    await r.turn(prompt("go"));
+    await r.turn(prompt("again"));
+    const [, last, next] = r.provider.requests;
+    expect(r.provider.requests.every((q) => q.conversation === r.engine.sessionId)).toBe(true);
+    const sent = (q: ModelRequest) => JSON.stringify([q.system, q.tools]);
+    expect(sent(next!)).toBe(sent(last!));
+    expect(JSON.stringify(next!.messages.slice(0, last!.messages.length))).toBe(JSON.stringify(last!.messages));
     r.cleanup();
   });
 

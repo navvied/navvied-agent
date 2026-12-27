@@ -40,7 +40,7 @@ async function turn(provider: Provider): Promise<{ events: EngineEvent[]; log: E
 describe("a model that never answers ends the turn in words, never in silence", () => {
   test("an endpoint that takes the connection and sends nothing ends the turn with the model's name", async () => {
     const { events, log } = await turn(new ChatCompletionsProvider({ baseUrl: `http://127.0.0.1:${silent.port}/v1`, model: "pulse-real", wait: WAIT }));
-    expect(events.filter((e) => e.ev === "error")).toEqual([{ ev: "error", msg: "Sage Mini did not answer. Try again or pick another model." }]);
+    expect(events.filter((e) => e.ev === "error")).toEqual([{ ev: "error", msg: "Sage Mini did not answer. Try again or pick another model.", fault: "silent" }]);
     expect(events.at(-1)).toEqual({ ev: "done", stop: "error" });
     expect(log.map((e) => e.at)).toEqual(["prompt", "model_call", "error", "turn_end"]);
     expect(log[1]).toMatchObject({ model: "pulse-real", host: `127.0.0.1:${silent.port}` });
@@ -49,7 +49,7 @@ describe("a model that never answers ends the turn in words, never in silence", 
   test("a stream that stops partway ends the turn after what was said", async () => {
     const { events, log } = await turn(new ChatCompletionsProvider({ baseUrl: base(stalls), model: "pulse-real", wait: WAIT }));
     expect(events.filter((e) => e.ev === "text").map((e) => (e as { text: string }).text).join("")).toBe("Hel");
-    expect(events.filter((e) => e.ev === "error")).toEqual([{ ev: "error", msg: "Sage Mini stopped answering. Try again or pick another model." }]);
+    expect(events.filter((e) => e.ev === "error")).toEqual([{ ev: "error", msg: "Sage Mini stopped answering. Try again or pick another model.", fault: "silent" }]);
     expect(events.at(-1)).toEqual({ ev: "done", stop: "error" });
     expect(log.map((e) => e.at)).toEqual(["prompt", "model_call", "first_token", "error", "turn_end"]);
   });

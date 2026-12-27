@@ -1,10 +1,9 @@
-import { mkdirSync, readdirSync, statSync, unlinkSync } from "node:fs";
-import { join } from "node:path";
+import { lstatSync, mkdirSync, readdirSync, realpathSync, statSync, unlinkSync } from "node:fs";
+import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import type { PictureInfo } from "@navvied/protocol";
 import type { ToolContext } from "../types.ts";
 import { writeAtomic } from "./text-file.ts";
 
-/** The width and height a picture says in its own header (png, jpeg or webp), or none when it is none of those or the header is cut. */
 export function pictureSize(b: Uint8Array): { width: number; height: number } | undefined {
   const v = new DataView(b.buffer, b.byteOffset, b.byteLength);
   const ascii = (at: number, n: number): string => String.fromCharCode(...b.subarray(at, at + n));
@@ -29,7 +28,6 @@ export function pictureSize(b: Uint8Array): { width: number; height: number } | 
   return undefined;
 }
 
-/** What a picture file says of itself, for the step's card. */
 export function pictureInfo(path: string, bytes: Uint8Array, mime: string): PictureInfo | undefined {
   const size = pictureSize(bytes);
   return size ? { path, bytes: bytes.length, ...size, mime } : undefined;
@@ -37,22 +35,38 @@ export function pictureInfo(path: string, bytes: Uint8Array, mime: string): Pict
 
 const KEEP = 50;
 
-/**
- * Saves a picture a tool took into the tool's own folder (`ctx.folder`), oldest ones beyond the newest 50 taken away, and tells the step's card where it is. No folder given, no file:
- * the picture still goes to the model as before.
- */
+const OWN_MODE = 0o700;
+
+function madeWithoutLinks(root: string, dir: string): boolean {
+  const rest = relative(root, dir);
+  if (rest.startsWith("..") || isAbsolute(rest)) return false;
+  mkdirSync(dirname(root), { recursive: true, mode: OWN_MODE });
+  let at = root;
+  for (const part of ["", ...rest.split(sep).filter(Boolean)]) {
+    at = part ? join(at, part) : at;
+    try { const s = lstatSync(at); if (s.isSymbolicLink() || !s.isDirectory()) return false; } catch { mkdirSync(at, { mode: OWN_MODE }); }
+  }
+  return true;
+}
+
+function landedWhereMade(root: string, dir: string, path: string): boolean {
+  try { return realpathSync.native(dirname(path)) === join(realpathSync.native(root), relative(root, dir)) && lstatSync(path).isFile(); } catch { return false; }
+}
+
 export function keepPicture(ctx: ToolContext, tool: string, bytes: Uint8Array, mime: string, ext: string, now = Date.now()): PictureInfo | undefined {
   const dir = ctx.folder?.(tool);
   if (!dir) return undefined;
   try {
-    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    if (ctx.folderRoot !== undefined && !madeWithoutLinks(ctx.folderRoot, dir)) return undefined;
+    if (ctx.folderRoot === undefined) mkdirSync(dir, { recursive: true, mode: OWN_MODE });
     const path = join(dir, `shot-${new Date(now).toISOString().replace(/[:.]/g, "-")}.${ext}`);
     writeAtomic(path, bytes);
+    if (ctx.folderRoot !== undefined && !landedWhereMade(ctx.folderRoot, dir, path)) { unlinkSync(path); return undefined; }
     const info = pictureInfo(path, bytes, mime);
     if (!info) return undefined;
     ctx.report?.({ picture: info, media: { path, mime } });
     const old = readdirSync(dir).filter((f) => f.startsWith("shot-")).map((f) => ({ f, t: statSync(join(dir, f)).mtimeMs })).sort((a, b) => b.t - a.t).slice(KEEP);
-    for (const o of old) { try { unlinkSync(join(dir, o.f)); } catch { /* it is gone */ } }
+    for (const o of old) { try { unlinkSync(join(dir, o.f)); } catch { } }
     return info;
   } catch { return undefined; }
 }

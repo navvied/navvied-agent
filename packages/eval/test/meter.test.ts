@@ -1,5 +1,7 @@
 import { afterAll, describe, expect, test } from "bun:test";
+import { networkInterfaces } from "node:os";
 import { startMeter } from "../src/index.ts";
+import { provenLine } from "../../engine/src/prompt.ts";
 
 const enc = new TextEncoder();
 const sse = (events: string[]): Response => new Response(new ReadableStream({ start(c) { for (const e of events) c.enqueue(enc.encode(`${e}\n\n`)); c.close(); } }), { headers: { "content-type": "text/event-stream" } });
@@ -22,6 +24,23 @@ const chatRequest = { model: "m", stream: true, messages: [{ role: "system", con
 const post = (run: string, path: string, body: unknown, headers: Record<string, string> = {}) => fetch(`${meter.url(run)}${path}`, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
 
 describe("the counter, chat completions", () => {
+  test("what the program tells the model beside the system text is weighed too", async () => {
+    upstream = () => sse([`data: ${JSON.stringify({ choices: [], usage: { prompt_tokens: 1, completion_tokens: 1 } })}`, "data: [DONE]"]);
+    const note = "<navvied-note>Date: 2026-12-25.</navvied-note>";
+    await (await post("r-context", "/chat/completions", { ...chatRequest, messages: [...chatRequest.messages, { role: "user", content: `more\n\n${note}` }] })).text();
+    const [hit] = await meter.take("r-context");
+    expect(hit!.contextChars).toBe(note.length);
+  });
+
+  test("the notes to save a lesson the program told the model are read back, with the check and why it counts; none when there were none", async () => {
+    upstream = () => sse([`data: ${JSON.stringify({ choices: [], usage: { prompt_tokens: 1, completion_tokens: 1 } })}`, "data: [DONE]"]);
+    const note = `<navvied-note>${provenLine({ command: "make check", after: "changes" })}</navvied-note>`;
+    await (await post("r-nudge", "/chat/completions", { ...chatRequest, messages: [...chatRequest.messages, { role: "user", content: note }] })).text();
+    await (await post("r-plain", "/chat/completions", chatRequest)).text();
+    expect((await meter.take("r-nudge"))[0]!.nudges).toEqual([{ command: "make check", after: "changes" }]);
+    expect((await meter.take("r-plain"))[0]!.nudges).toEqual([]);
+  });
+
   test("passes a streamed answer on whole and counts the tokens the answer says it used, and the weight of the request", async () => {
     upstream = () => sse([`data: ${JSON.stringify({ choices: [{ delta: { content: "hi" } }] })}`, `data: ${JSON.stringify({ choices: [], usage: { prompt_tokens: 123, completion_tokens: 7 } })}`, "data: [DONE]"]);
     const before = Date.now();
@@ -35,6 +54,7 @@ describe("the counter, chat completions", () => {
     expect(rest).toEqual([]);
     expect(hit).toMatchObject({ path: "/chat/completions".replace(/^/, "/v1"), stream: true, inTokens: 123, outTokens: 7, estimated: false, status: 200, systemChars: "You are brief.".length, tools: 1, messages: 2 });
     expect(hit!.toolChars).toBe(JSON.stringify(chatRequest.tools).length);
+    expect(hit!.contextChars).toBe(0);
     expect(hit!.requestBytes).toBe(JSON.stringify(chatRequest).length);
     expect(hit!.at).toBeGreaterThanOrEqual(before);
   });
@@ -61,6 +81,24 @@ describe("the counter, messages", () => {
     await (await post("r3", "/messages", request)).text();
     const [hit] = await meter.take("r3");
     expect(hit).toMatchObject({ inTokens: 400, outTokens: 42, estimated: false, systemChars: "Be careful.".length, tools: 1, messages: 1 });
+  });
+});
+
+describe("the counter, responses and ollama", () => {
+  test("reads the tokens of a responses stream and of an ollama stream, so neither is estimated", async () => {
+    upstream = () => sse([`data: ${JSON.stringify({ type: "response.output_text.delta", delta: "hi" })}`, `data: ${JSON.stringify({ type: "response.completed", response: { usage: { input_tokens: 31, output_tokens: 4 } } })}`]);
+    await (await post("r-responses", "/responses", { model: "m", stream: true, input: "hello" })).text();
+    expect((await meter.take("r-responses"))[0]).toMatchObject({ inTokens: 31, outTokens: 4, estimated: false });
+    const lines = [{ message: { content: "hi" }, done: false }, { done: true, prompt_eval_count: 52, eval_count: 6 }].map((l) => JSON.stringify(l)).join("\n");
+    upstream = () => new Response(`${lines}\n`, { headers: { "content-type": "application/x-ndjson" } });
+    await (await post("r-ollama", "/api/chat", { model: "m", messages: [{ role: "user", content: "hello" }] })).text();
+    expect((await meter.take("r-ollama"))[0]).toMatchObject({ inTokens: 52, outTokens: 6, estimated: false });
+  });
+  const outward = Object.values(networkInterfaces()).flat().find((i) => i && i.family === "IPv4" && !i.internal)?.address;
+  test.skipIf(!outward)("cannot be reached from the network, only from this computer", async () => {
+    const at = new URL(meter.url("r"));
+    const fromNetwork = await fetch(`http://${outward}:${at.port}/run/r/v1/models`, { signal: AbortSignal.timeout(5_000) }).then(() => "answered", () => "refused");
+    expect(fromNetwork).toBe("refused");
   });
 });
 

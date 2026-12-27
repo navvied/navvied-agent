@@ -13,8 +13,8 @@ import type { Decision } from "./pairing.ts";
 import type { DeviceDirectory } from "./device-list.ts";
 import { plainName } from "./plain-name.ts";
 import { whyOf } from "./why.ts";
-import { ALLOWED_WAIT_MS, Link, type Hello, type Peer, type SocketLike } from "./relay-link.ts";
-import { REAL_TIMER, type Timer } from "./timer.ts";
+import { ALLOWED_WAIT_MS, Link, PING_EVERY_MS, type Hello, type Peer, type SocketLike } from "./relay-link.ts";
+import { REAL_CLOCK, type Clock } from "./timer.ts";
 
 export type { SocketLike } from "./relay-link.ts";
 
@@ -25,7 +25,7 @@ export interface RelayHostOptions {
   store: DeviceStore;
   keyFile: string;
   ask(question: { id: string; origin: string; code: string }, withdrawn: AbortSignal): Promise<Decision>;
-  now?: () => number;
+  clock?: Clock;
   open?: (url: string) => SocketLike;
   pendingMs?: number;
   backoffMs?: [number, number];
@@ -40,8 +40,6 @@ export interface RelayHostOptions {
   log?: (line: string) => void;
   allowedMs?: number;
   warned?: (kind: Warning, said: string) => void;
-  unheardTimer?: Timer;
-  reconnectTimer?: Timer;
 }
 
 type Warning = "crowded" | "account-unheard";
@@ -49,7 +47,6 @@ type Warning = "crowded" | "account-unheard";
 const LINK_LASTS_MS = 10 * 60_000;
 export const ACCOUNT_UNHEARD_MS = 60_000;
 const RECONNECT_BACKOFF_MS: [number, number] = [1000, 30_000];
-const PING_EVERY_MS = 25_000;
 const RECORD_ID_BYTES = 5;
 export class RelayHost {
   readonly url: string;
@@ -58,7 +55,7 @@ export class RelayHost {
   readonly backoff: [number, number];
   readonly pingMs: number;
   readonly allowedMs: number;
-  readonly reconnectTimer: Timer;
+  readonly clock: Clock;
   readonly admissions: Admissions;
   readonly a2a: () => A2aRelay | undefined;
   #link: Link | undefined;
@@ -67,7 +64,7 @@ export class RelayHost {
   #following: { link: Link; stop: AbortController } | undefined;
   #stopped = false;
   readonly #watched = new Map<string, () => void>();
-  readonly #expiries = new Map<string, ReturnType<typeof setTimeout>>();
+  readonly #expiries = new Map<string, unknown>();
   readonly #asking = new Map<string, Promise<void>>();
   #unheard: unknown;
   readonly #questions = new Map<string, AbortController>();
@@ -80,13 +77,13 @@ export class RelayHost {
     this.backoff = o.backoffMs ?? RECONNECT_BACKOFF_MS;
     this.pingMs = o.pingMs ?? PING_EVERY_MS;
     this.allowedMs = o.allowedMs ?? ALLOWED_WAIT_MS;
-    this.reconnectTimer = o.reconnectTimer ?? REAL_TIMER;
+    this.clock = o.clock ?? REAL_CLOCK;
     this.admissions = new Admissions(o.store, () => this.now(), (left) => this.#warn("crowded", devicesLeftOutSaid(left)));
     this.store.followAccount(this.admissions);
     o.devices?.followAccount(() => this.admissions.accountDevices());
   }
 
-  now(): number { return (this.o.now ?? Date.now)(); }
+  now(): number { return this.clock.now(); }
   log(line: string): void { (this.o.log ?? ((said) => { process.stderr.write(`${said}\n`); }))(line); }
   open(url: string): SocketLike { return (this.o.open ?? ((u) => new WebSocket(u) as unknown as SocketLike))(url); }
   get joined(): boolean { return this.#account !== undefined; }
@@ -233,9 +230,7 @@ export class RelayHost {
     const unwatch = this.store.whenRemoved(record.id, () => { this.#release(record.id); this.#refresh(); });
     if (this.#watched.has(record.id)) this.#watched.set(record.id, unwatch);
     if (record.expires === undefined) return;
-    const timer = setTimeout(() => this.#expire(record.id), Math.max(0, record.expires - this.now()) + 1);
-    timer.unref?.();
-    this.#expiries.set(record.id, timer);
+    this.#expiries.set(record.id, this.clock.set(() => this.#expire(record.id), Math.max(0, record.expires - this.now()) + 1));
     if (inviteOver(record, this.now())) this.#expire(record.id);
   }
 
@@ -244,8 +239,7 @@ export class RelayHost {
     const unwatch = this.#watched.get(id);
     this.#watched.delete(id);
     unwatch?.();
-    clearTimeout(this.#expiries.get(id));
-    this.#expiries.delete(id);
+    this.#forgetExpiry(id);
   }
 
   #expire(id: string): void {
@@ -255,9 +249,13 @@ export class RelayHost {
     else this.#dropInvite(id);
   }
 
-  #dropInvite(id: string): void {
-    clearTimeout(this.#expiries.get(id));
+  #forgetExpiry(id: string): void {
+    this.clock.clear(this.#expiries.get(id));
     this.#expiries.delete(id);
+  }
+
+  #dropInvite(id: string): void {
+    this.#forgetExpiry(id);
     this.store.update(id, { invite: undefined, expires: undefined });
     this.#refresh();
   }
@@ -296,11 +294,11 @@ export class RelayHost {
 
   #startTheLimit(): void {
     this.#forgetTheLimit();
-    this.#unheard = (this.o.unheardTimer ?? REAL_TIMER).set(() => this.#giveUpTheList(), ACCOUNT_UNHEARD_MS);
+    this.#unheard = this.clock.set(() => this.#giveUpTheList(), ACCOUNT_UNHEARD_MS);
   }
 
   #forgetTheLimit(): void {
-    if (this.#unheard !== undefined) (this.o.unheardTimer ?? REAL_TIMER).clear(this.#unheard);
+    if (this.#unheard !== undefined) this.clock.clear(this.#unheard);
     this.#unheard = undefined;
   }
 
@@ -321,6 +319,7 @@ export class RelayHost {
     this.#refresh();
     this.o.devices?.accountChanged(added);
     for (const device of added) this.o.newDevice?.({ key: device.key, name: plainName(device.name) });
+    if (event.t === "devices" || event.t === "removed") this.o.accountMemory?.();
   }
 
   async #follow(account: Account, stop: AbortSignal): Promise<void> {
@@ -330,7 +329,8 @@ export class RelayHost {
       const end = await followComputer(send, account, stop, (event) => { if (event.t !== "signed-out") { delay = this.backoff[0]; this.#heard(event); } }, () => { if (!stop.aborted) this.#startTheLimit(); });
       if (stop.aborted) return;
       if (end === "signed-out" || (end === "not-connected" && await this.#connectAgain(account))) return this.#signOut(account);
-      await new Promise<void>((done) => { const timer = setTimeout(done, delay); timer.unref?.(); stop.addEventListener("abort", () => { clearTimeout(timer); done(); }, { once: true }); });
+      const wait = typeof end === "object" ? Math.max(delay, end.retryAfterMs) : delay;
+      await new Promise<void>((done) => { const timer = this.clock.set(done, wait); stop.addEventListener("abort", () => { this.clock.clear(timer); done(); }, { once: true }); });
       delay = Math.min(delay * 2, this.backoff[1]);
     }
   }

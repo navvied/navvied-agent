@@ -1,7 +1,7 @@
 import { EFFORTS, MOST_STOP_WAIT_S, PERM_MODES, SESSION_KINDS, type Effort, type PermMode, type SessionKind } from "@navvied/protocol";
 
-export type CommandName = "run" | "chat" | "serve" | "web" | "models" | "checkpoints" | "restore" | "init" | "update" | "doctor" | "help" | "version" | "guard" | "schedule" | "acp" | "plugin" | "a2a" | "engine";
-const COMMANDS: readonly CommandName[] = ["run", "chat", "serve", "web", "models", "checkpoints", "restore", "init", "update", "doctor", "help", "version", "guard", "schedule", "acp", "plugin", "a2a", "engine"];
+export type CommandName = "run" | "chat" | "serve" | "web" | "models" | "checkpoints" | "restore" | "init" | "update" | "doctor" | "help" | "version" | "guard" | "schedule" | "acp" | "plugin" | "a2a" | "engine" | "trust";
+const COMMANDS: readonly CommandName[] = ["run", "chat", "serve", "web", "models", "checkpoints", "restore", "init", "update", "doctor", "help", "version", "guard", "schedule", "acp", "plugin", "a2a", "engine", "trust"];
 
 export interface Options {
   mode?: PermMode;
@@ -10,44 +10,30 @@ export interface Options {
   cwd?: string;
   session?: string;
   colleague?: string;
-  /** What the conversation is for (default `agent`). A `chat` works in a scratch folder of its own. */
   kind?: SessionKind;
-  /** Open Providers as soon as the app is up (`navvied init`). */
   providers?: boolean;
-  /** The program runs inside a sandbox (a hosted session), so a chat may run commands too. */
   sandboxed?: boolean;
-  /** `run`: print every protocol event as a JSON line instead of readable text. */
   json: boolean;
-  /** `run`: a JSON Schema file; the answer must be JSON that matches it, and only that is printed. */
   schema?: string;
-  /** `run`: scripted answers to the agent's questions, in the order they are asked: one entry per question, a word or a list of words. Without them nobody can answer in a run. */
   answers?: string[][];
-  /** `run`: print only the final answer, not the steps. */
   last?: boolean;
-  /** `run`: allow every tool call that asks for approval. `restore`: apply the restore instead of only previewing it. */
   yes: boolean;
+  trust?: boolean;
+  off?: boolean;
   thinking: boolean;
   maxSteps?: number;
   config?: string;
   color?: boolean;
-  /** `serve`: listen on a WebSocket instead of standard input/output. */
   http?: boolean;
-  /** `serve`: let other agents ask this computer (agent-to-agent calls). */
   a2a?: boolean;
   port?: number;
   host?: string;
-  /** `serve --http`: a built front-end to serve at `/`. */
   web?: string;
-  /** `serve --http`: other sites whose pages may connect to this server (the page must still present the token). */
   allowOrigins?: string[];
-  /** `web`: the website to open (default https://navvied.com). */
   site?: string;
-  /** `serve --http`: print one line, `navvied-ready {"port":N}`, once listening, and nothing that holds the key. For a program that starts this one. */
   readyLine?: boolean;
   whenIdle?: boolean;
-  /** `serve --stdio`: leave the engine running afterwards, even one this command started. */
   keep?: boolean;
-  /** `serve --stdio`: the first line of standard input is the environment of the conversation (names and values), held in memory only. */
   envFromStdin?: boolean;
   waitSeconds?: number;
 }
@@ -59,8 +45,8 @@ export type ParseResult =
 const fail = (error: string): ParseResult => ({ ok: false, error });
 
 const VALUE_FLAGS = new Set(["mode", "model", "effort", "cwd", "session", "schema", "answers", "max-steps", "config", "port", "host", "web", "allow-origin", "site", "kind", "wait"]);
-const BOOLEAN_FLAGS = new Set(["keep", "env-from-stdin", "when-idle", "last", "json", "yes", "thinking", "no-color", "color", "stdio", "http", "a2a", "help", "version", "ready-line", "sandboxed"]);
-const TAKE_WORDS: ReadonlySet<CommandName> = new Set(["run", "schedule", "plugin", "a2a", "chat", "restore", "update", "engine"]);
+const BOOLEAN_FLAGS = new Set(["keep", "env-from-stdin", "when-idle", "last", "json", "yes", "thinking", "no-color", "color", "stdio", "http", "a2a", "help", "version", "ready-line", "sandboxed", "trust", "off"]);
+const TAKE_WORDS: ReadonlySet<CommandName> = new Set(["run", "schedule", "plugin", "a2a", "chat", "restore", "update", "engine", "trust"]);
 const SHORT: Record<string, string> = { h: "help", v: "version", m: "model", y: "yes" };
 
 export function parseArgs(argv: readonly string[]): ParseResult {
@@ -89,6 +75,8 @@ export function parseArgs(argv: readonly string[]): ParseResult {
         case "json": options.json = true; break;
         case "last": options.last = true; break;
         case "yes": options.yes = true; break;
+        case "trust": options.trust = true; break;
+        case "off": options.off = true; break;
         case "thinking": options.thinking = true; break;
         case "no-color": options.color = false; break;
         case "color": options.color = true; break;
@@ -101,7 +89,7 @@ export function parseArgs(argv: readonly string[]): ParseResult {
         case "http": options.http = true; break;
         case "a2a": options.a2a = true; break;
         case "sandboxed": options.sandboxed = true; break;
-        case "stdio": break; // accepted for `serve --stdio`, which is the default transport
+        case "stdio": break;
         case "http": options.http = true; break;
       }
       continue;
@@ -161,5 +149,7 @@ export function parseArgs(argv: readonly string[]): ParseResult {
   }
   const text = positional.join(" ").trim();
   if (text && !TAKE_WORDS.has(command)) return fail(`"${command}" does not take arguments`);
+  if (options.trust && command !== "run") return fail("--trust works only with navvied run");
+  if (options.off && command !== "trust") return fail("--off works only with navvied trust");
   return { ok: true, command, prompt: text || undefined, options };
 }

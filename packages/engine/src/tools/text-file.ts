@@ -1,7 +1,6 @@
-import { chmodSync, existsSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { replaceWhole } from "../state-file.ts";
 
-/** How a file's text is stored: the byte-order mark it starts with (which also says its encoding) and its line ends. */
+
 export interface Layout { bom: "" | "utf8" | "utf16le" | "utf16be"; eol: "lf" | "crlf" | "mixed" }
 
 const BOMS = { utf8: [0xef, 0xbb, 0xbf], utf16le: [0xff, 0xfe], utf16be: [0xfe, 0xff] } as const;
@@ -11,7 +10,6 @@ export function bomOf(b: Uint8Array): Layout["bom"] {
   return "";
 }
 
-/** The text of a file and how it was stored, or why it cannot be edited: a file that is not valid text would be damaged by writing it back. */
 export function decode(bytes: Uint8Array): { text: string; layout: Layout } | { error: string } {
   const bom = bomOf(bytes);
   const skip = bom === "utf8" ? 3 : bom ? 2 : 0;
@@ -22,7 +20,6 @@ export function decode(bytes: Uint8Array): { text: string; layout: Layout } | { 
   return { text, layout: { bom, eol: crlf && !lf ? "crlf" : crlf ? "mixed" : "lf" } };
 }
 
-/** The text in the form the model works with: a file of CRLF lines is written, matched and shown with plain `\n`. */
 export const forModel = (text: string, l: Layout): string => (l.eol === "crlf" ? text.replace(/\r\n/g, "\n") : text);
 
 export function encode(text: string, l: Layout): Buffer {
@@ -33,15 +30,4 @@ export function encode(text: string, l: Layout): Buffer {
   return Buffer.from(body, "utf8");
 }
 
-let counter = 0;
-
-/** The file is replaced whole or not at all: written beside it and renamed over it, with the rights of the file it replaces. A link is followed, not replaced. */
-export function writeAtomic(path: string, data: Uint8Array): void {
-  const target = existsSync(path) ? realpathSync(path) : path;
-  const temp = join(dirname(target), `.${basename(target)}.${process.pid}.${++counter}.tmp`);
-  try {
-    writeFileSync(temp, data);
-    if (existsSync(target)) chmodSync(temp, statSync(target).mode & 0o7777);
-    renameSync(temp, target);
-  } catch (e) { rmSync(temp, { force: true }); throw e; }
-}
+export const writeAtomic = replaceWhole;

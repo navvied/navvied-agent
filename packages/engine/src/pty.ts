@@ -1,5 +1,5 @@
 import { bunSpawn, type ChildEnv } from "./process-start.ts";
-import { GUARD_STDIO, releaseFds } from "./sandbox/handshake.ts";
+import { handFds, handStdio, type Hand } from "./sandbox/handshake.ts";
 
 /**
  * A real terminal for a program that behaves differently when a person sits at it (a REPL, an installer, a full-screen program). Bun
@@ -26,15 +26,14 @@ export function answers(output: string, cols = COLS, rows = ROWS): string {
   return found.sort((a, b) => a.at - b.at).map((f) => f.reply).join("");
 }
 
-export function spawnPty(argv: string[], o: { cwd: string; env: ChildEnv; onData: (text: string) => void; onExit: (code: number | null) => void; /** Confined with a guard that waits to be released (`Launch.guarded`). */ guarded?: boolean }): Pty | undefined {
+export function spawnPty(argv: string[], o: { cwd: string; env: ChildEnv; onData: (text: string) => void; onExit: (code: number | null) => void; hand?: Hand }): Pty | undefined {
   if (process.platform === "win32" || typeof Bun === "undefined") return undefined;
   const decoder = new TextDecoder();
   try {
     const child = bunSpawn(argv, {
       cwd: o.cwd,
       env: o.env,
-      // The terminal is the command's standard input and output; the two descriptors after them are the guard's.
-      ...(o.guarded ? { stdio: [undefined, undefined, undefined, ...GUARD_STDIO] as never } : {}),
+      ...(o.hand ? { stdio: handStdio([undefined, undefined, undefined], o.hand) as never } : {}),
       terminal: {
         cols: COLS,
         rows: ROWS,
@@ -46,7 +45,7 @@ export function spawnPty(argv: string[], o: { cwd: string; env: ChildEnv; onData
         },
       },
     });
-    if (o.guarded) releaseFds((child as unknown as { stdio: [unknown, unknown, unknown, unknown, number, number] }).stdio.slice(4) as [number, number]);
+    handFds((child as unknown as { stdio: unknown[] }).stdio, o.hand);
     void child.exited.then((code) => o.onExit(code));
     return {
       pid: child.pid,

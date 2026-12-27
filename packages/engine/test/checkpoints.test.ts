@@ -2,7 +2,9 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Checkpoints, NotSaved, spawnGit } from "../src/index.ts";
+import { execFileSync } from "node:child_process";
+import { Checkpoints, NotSaved, pinRepository, spawnGit } from "../src/index.ts";
+import { gitEnv } from "../src/git-env.ts";
 import { cleanupAll, prompt, rig, type Step } from "./helpers.ts";
 import { stopAllJobs } from "../src/index.ts";
 import { HOOK_MS, hook, removeTrees } from "../../protocol/test/support/cleanup.ts";
@@ -11,7 +13,7 @@ const dirs: string[] = [];
 const tmp = () => { const d = realpathSync(mkdtempSync(join(tmpdir(), "navvied-cp-"))); dirs.push(d); return d; };
 afterAll(hook("checkpoints removes what it made", async () => { await stopAllJobs(); await cleanupAll(); await removeTrees(dirs); }), HOOK_MS);
 
-const git = (cwd: string, ...args: string[]) => { const r = spawnGit(cwd, args); if (!r.ok) throw new Error(`git ${args.join(" ")} failed`); return r.out; };
+const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, env: gitEnv(), encoding: "utf8" });
 const put = (dir: string, name: string, text: string) => { mkdirSync(join(dir, name, ".."), { recursive: true }); writeFileSync(join(dir, name), text); };
 const read = (dir: string, name: string) => readFileSync(join(dir, name), "utf8");
 
@@ -26,7 +28,7 @@ function repo(files: Record<string, string> = { "a.txt": "one\n", "b.txt": "keep
   if (commit) { git(dir, "add", "-A"); git(dir, "commit", "-qm", "init"); }
   return dir;
 }
-const store = (session = "s1", extra: { limit?: number } = {}) => new Checkpoints({ dir: join(tmp(), "cp"), session, ...extra });
+const store = (session = "s1", extra: { limit?: number } = {}) => new Checkpoints({ dir: join(tmp(), "cp"), session, repositoryOf: pinRepository, ...extra });
 
 describe("repository detection", () => {
   test("finds the root from a file, from a path that does not exist yet, and rejects the rest", () => {
@@ -62,10 +64,10 @@ describe("taking checkpoints", () => {
 
   test("survives a restart: another instance sees the same checkpoints", () => {
     const d = repo(), dir = join(tmp(), "cp");
-    const a = new Checkpoints({ dir, session: "same" });
+    const a = new Checkpoints({ dir, session: "same", repositoryOf: pinRepository });
     a.begin("first", [d]);
-    expect(new Checkpoints({ dir, session: "same" }).info().map((c) => c.label)).toEqual(["first"]);
-    expect(new Checkpoints({ dir, session: "other" }).info()).toEqual([]);
+    expect(new Checkpoints({ dir, session: "same", repositoryOf: pinRepository }).info().map((c) => c.label)).toEqual(["first"]);
+    expect(new Checkpoints({ dir, session: "other", repositoryOf: pinRepository }).info()).toEqual([]);
   });
 
   test("keeps only the newest `limit` and drops the old snapshots from the repository", () => {
@@ -76,11 +78,11 @@ describe("taking checkpoints", () => {
   });
 
   test("a bad session id is refused; a damaged index file is refused and stays as it was", () => {
-    expect(() => new Checkpoints({ dir: tmp(), session: "../escape" })).toThrow(/invalid session id/);
+    expect(() => new Checkpoints({ dir: tmp(), session: "../escape", repositoryOf: pinRepository })).toThrow(/invalid session id/);
     const dir = join(tmp(), "cp"); mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, "broken.json"), "{not json");
-    expect(() => new Checkpoints({ dir, session: "broken" }).list()).toThrow("broken.json is damaged");
-    expect(() => new Checkpoints({ dir, session: "broken" }).begin("go", [repo()])).toThrow("broken.json is damaged");
+    expect(() => new Checkpoints({ dir, session: "broken", repositoryOf: pinRepository }).list()).toThrow("broken.json is damaged");
+    expect(() => new Checkpoints({ dir, session: "broken", repositoryOf: pinRepository }).begin("go", [repo()])).toThrow("broken.json is damaged");
     expect(readFileSync(join(dir, "broken.json"), "utf8")).toBe("{not json");
   });
 });
@@ -94,7 +96,7 @@ describe("an undo point that cannot be recorded", () => {
     const hear = (warning: Error): void => { warned.push(warning.message); };
     process.on("warning", hear);
     try {
-      expect(() => new Checkpoints({ dir, session: "s1" }).begin("go", [d])).toThrow(NotSaved);
+      expect(() => new Checkpoints({ dir, session: "s1", repositoryOf: pinRepository }).begin("go", [d])).toThrow(NotSaved);
       await new Promise((done) => setImmediate(done));
       expect(warned.join("\n")).toContain("the git reference of a checkpoint that was not saved is still in");
     } finally { process.off("warning", hear); }
@@ -196,7 +198,7 @@ describe("restoring", () => {
   test("a failing git is reported, not thrown", () => {
     const d = repo();
     let breakCheckout = false;
-    const c = new Checkpoints({ dir: join(tmp(), "cp"), session: "g", git: (cwd, args, o) => (breakCheckout && args[0] === "checkout" ? { ok: false, out: "" } : spawnGit(cwd, args, o)) });
+    const c = new Checkpoints({ dir: join(tmp(), "cp"), session: "g", repositoryOf: pinRepository, git: (repo, args, o) => (breakCheckout && args[0] === "checkout" ? { ok: false, out: "" } : spawnGit(repo, args, o)) });
     const cp = c.begin("x", [d]);
     put(d, "a.txt", "edited\n");
     breakCheckout = true;
@@ -305,7 +307,7 @@ describe("an undo point that cannot be saved", () => {
   const blocked = () => {
     const at = join(tmp(), "cp");
     mkdirSync(join(at, "s1.json", "in-the-way"), { recursive: true });
-    return new Checkpoints({ dir: at, session: "s1" });
+    return new Checkpoints({ dir: at, session: "s1", repositoryOf: pinRepository });
   };
 
   test("is not handed out as if it were kept", () => {

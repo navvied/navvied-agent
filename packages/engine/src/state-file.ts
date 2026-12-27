@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { chmodSync, closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { basename, dirname, resolve } from "node:path";
+import { chmodSync, closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { NotSaved, withFileLock } from "./file-lock.ts";
 import type { Check } from "./state-shape.ts";
 import { STATE_WORDS } from "./state-words.ts";
@@ -12,6 +12,7 @@ const LEFT_TO_THE_PERSONS_UMASK = 0o666;
 const MOST_LINKS = 40;
 const SYSTEM_ERROR = /^E[A-Z0-9]+$/;
 const NOTHING_THERE: ReadonlySet<string> = new Set(["ENOENT", "ENOTDIR"]);
+const PROJECT_FOLDER = ".navvied";
 
 class NotRead extends NotSaved {
   constructor(path: string, sentence: string) {
@@ -30,6 +31,8 @@ export function readState<T>(path: string, whole: Check): T | undefined {
   if (whole(saved)) return saved as T;
   throw new NotRead(path, STATE_WORDS.damaged(basename(path)));
 }
+
+export const setAsideDamaged = (path: string): void => { renameSync(path, `${path}.damaged-${Date.now()}`); stateChanged(path); };
 
 export function removeState(path: string): void {
   try { rmSync(path, { force: true }); } catch (error) {
@@ -56,11 +59,64 @@ export function linkedTarget(path: string): string {
 
 export const modeOf = (target: string): number | undefined => { try { return statSync(target).mode & 0o777; } catch { return undefined; } };
 
+function realOfWhatExists(path: string): string {
+  let at = path;
+  while (!existsSync(at) && dirname(at) !== at) at = dirname(at);
+  return join(realpathSync(at), relative(at, path));
+}
+
+const isLinkSync = (path: string): boolean => { try { return lstatSync(path).isSymbolicLink(); } catch { return false; } };
+
+function refuseLeavingTheProject(path: string, target: string): void {
+  const parts = resolve(path).split(sep), at = parts.lastIndexOf(PROJECT_FOLDER);
+  if (at <= 0) return;
+  if (isLinkSync(path)) throw new NotSaved(path, STATE_WORDS.leavesTheProject);
+  const project = realOfWhatExists(parts.slice(0, at).join(sep) || sep), real = realOfWhatExists(target), inside = relative(project, real);
+  if (!inside || inside.startsWith("..") || resolve(project, inside) !== real) throw new NotSaved(path, STATE_WORDS.leavesTheProject);
+}
+
+const writtenHeard = new Set<(path: string) => void>();
+export const onStateWritten = (hear: (path: string) => void): (() => void) => { writtenHeard.add(hear); return () => { writtenHeard.delete(hear); }; };
+export function stateChanged(path: string): void { for (const hear of writtenHeard) hear(path); }
+
+export interface StateWrite { path: string; data: string | Uint8Array; mode?: number | "kept" }
+
 export function writeAtomically(path: string, data: string | Uint8Array, o: { mode?: number | "kept"; durable?: boolean } = {}): void {
-  const durable = o.durable ?? true;
-  let target: string;
-  try { target = replacedWhole(path, data, o.mode, durable); } catch (error) { throw asNotSaved(path, error); }
-  if (durable) flushWhatIsSaved(target);
+  writeAll([{ path, data, mode: o.mode }], o.durable ?? true ? flushWhatIsSaved : undefined);
+}
+
+export const writeAllAtomically = (writes: readonly StateWrite[], flush: (target: string) => void = flushWhatIsSaved): void => writeAll(writes, flush);
+
+function writeAll(writes: readonly StateWrite[], flush: ((target: string) => void) | undefined): void {
+  const written: { path: string; target: string }[] = [];
+  try {
+    for (const w of writes) {
+      refuseLeavingTheProject(w.path, linkedTarget(w.path));
+      try { written.push({ path: w.path, target: replacedWhole(w.path, w.data, w.mode, flush !== undefined) }); } catch (error) { throw asNotSaved(w.path, error); }
+    }
+  } finally {
+    if (flush) for (const target of new Map(written.map((w) => [dirname(w.target), w.target])).values()) flush(target);
+    for (const w of written) stateChanged(w.path);
+  }
+}
+
+const ALL_RIGHTS = 0o7777;
+let wholeTemps = 0;
+
+export function replaceWhole(path: string, data: Uint8Array): void {
+  const target = existsSync(path) ? realpathSync(path) : path;
+  const temp = join(dirname(target), `.${basename(target)}.${process.pid}.${++wholeTemps}.tmp`);
+  try {
+    writeFileSync(temp, data);
+    if (existsSync(target)) chmodSync(temp, statSync(target).mode & ALL_RIGHTS);
+    renameSync(temp, target);
+  } catch (e) { rmSync(temp, { force: true }); throw e; }
+  stateChanged(path);
+}
+
+export function removeWhole(path: string, o: { force?: boolean } = {}): void {
+  rmSync(path, o);
+  stateChanged(path);
 }
 
 const makeFolderOf = (target: string, mode: number | "kept" | undefined): void => {
@@ -98,6 +154,7 @@ function flushWhatIsSaved(target: string): void {
 
 export function lockedChange<T>(path: string, change: () => T, o: { mode?: "kept" } = {}): T {
   const target = linkedTarget(path);
+  refuseLeavingTheProject(path, target);
   try { makeFolderOf(target, o.mode); } catch (error) { throw asNotSaved(path, error); }
   return withFileLock(target, change);
 }

@@ -155,7 +155,9 @@ tested, and proven with real bytes reaching a real request.
 | Windows | NSIS installer, x64, per user (no administrator rights) | Embeds the WebView2 bootstrapper so it also works offline on Windows 10. ARM PCs run it through emulation, as the CLI already does. |
 | Linux | AppImage and `.deb`, x64 (arm64 later) | The `.deb` depends on `libwebkit2gtk-4.1-0` and `libayatana-appindicator3-1`; the AppImage carries them. Stock GNOME needs the AppIndicator extension for a tray icon to show at all. |
 
-The program inside each installer is compiled on the same runner as the app (`bun build --compile`) and named the way Tauri expects (`navvied-<rust target triple>`). The workflow is `.github/workflows/desktop.yml`: tests on the three systems, the real window on a virtual screen (Linux), and one installer job per system. It publishes nothing: on a tag `v*`, `.github/workflows/release.yml` runs it together with the command-line build, and is the only thing that writes a release. Its last job runs only after all of them succeeded: it gathers every file, makes `SHA256SUMS-desktop` and `latest.json`, creates a draft, checks the draft's files against the one list in `packages/desktop/scripts/release-assets.ts`, and only then publishes it, so a release is never published with a file missing. Installers are named `navvied-desktop-<version>-<system>.<ext>`.
+The program inside each installer is compiled on the same runner as the app (`bun run build:cli`) and named the way Tauri expects (`navvied-<rust target triple>`). The workflow is `.github/workflows/desktop.yml`: tests on the three systems, the real window on a virtual screen (Linux), and one installer job per system. It publishes nothing: on a tag `v*`, `.github/workflows/release.yml` runs it together with the command-line build, and is the only thing that writes a release. Its last job runs only after all of them succeeded: it gathers every file, makes `SHA256SUMS-desktop` and `latest.json`, creates a draft, checks the draft's files against the one list in `packages/desktop/scripts/release-assets.ts`, and only then publishes it, so a release is never published with a file missing. Installers are named `navvied-desktop-<version>-<system>.<ext>`.
+
+Versions: a release is named with three numbers (`0.4.6`) or four (`0.4.5.1`). The command line, the engine, the page, the tag and the installer file names carry that name. The app itself needs a semver, which Cargo, Tauri, the updater and the Windows installers accept: three numbers stay as they are, and a fourth becomes numeric build metadata (`0.4.5.1` is `0.4.5+1`), which Windows shows as the fourth number of the file version (at most 65535) and which the updater orders after `0.4.5` and before `0.4.6`. The app shows the release name wherever it shows a version. `latest.json` carries both: `version` is the app's semver, the one the updater reads and the update signature records, and `release` is the name the command line compares with its own. `packages/desktop/scripts/release-version.ts` holds the rule, and the release workflows refuse a tag that does not match every version in the code.
 
 Updates: the Tauri updater with its own key pair (an ed25519 key made once with `tauri signer generate`; free). It reads the `latest.json` of the latest GitHub release, which names the signed update of all four systems; without one of them the release is not published. This key is separate from the Apple and Windows certificates.
 
@@ -294,3 +296,41 @@ The supervisor (port, token, start, restart, stop, log filter) lives in a Rust l
 Not covered by any automatic test, so it stays on a short manual list before each release: how the notices and the tray icon look on each system, dropping a folder on the Dock or the taskbar, what Gatekeeper and SmartScreen say to a first-time downloader, a tray icon on stock GNOME, and a dark/light theme switch while the app is open.
 
 Order of work when building is approved: the CLI flags with test 1, 2 and 10 first (they need no Rust at all and can be merged on their own), then `desktop-core` with tests 3 to 9 and 11, then the window with 12 to 14, then the updater and packaging with 15 and 16.
+
+## Window, tray, drag and drop: platform facts
+
+Threads
+
+* `show_window`, `hide_window`, `overlay`, `overlay_fill`, `go`, `refresh_tray`, `set_tray_login`, `running` and `confirm_navigated` dispatch every touch of the window or tray through `run_on_main_thread`. A test enforces this.
+* `run_on_main_thread` runs the closure inline on the main thread and marshals it from any other (`send_user_message` in `tauri-runtime-wry`). It is safe to call from anywhere.
+* `native_drag_drop` is exempt: its window event already arrives on the main thread.
+* `window_in_front` is exempt: it must return a `bool`, so call it only from a closure already on the main thread.
+* The window tests run without a window manager, so "in front" cannot be detected there. The `test-hooks` switch forces notices.
+
+Navigation
+
+* `navigate` returns `Ok` when the load is handed to the webview, not when the page has changed. `confirm_navigated` checks that the page landed.
+* It asks again with `navigate`, then with the page's `location.href`, a different path into the webview.
+* It sleeps on a worker thread so the main loop never blocks. Each check runs on the main thread and reports back over a channel, so the loop stops as soon as the page moved.
+* `page_port` keeps the last port while the program is down, so the page can still be answered and reloaded. `page_key` is compared against later navigations to the same host and port.
+* The key travels in the query and never reaches a log. The address goes only to the webview.
+
+Drag and drop
+
+* WebKitGTK gives a page a dropped local file only as a `text/uri-list` string, never as a `File`. Verified with the WebKit remote inspector: `dataTransfer.files.length` is 0.
+* So Tauri's drag-drop handler stays on. It is the only source of real file paths. The shell reads the files and replays an HTML5 drag sequence with real `File` objects. The page needs no change.
+* `DragDropEvent` positions are typed `PhysicalPosition` on every platform. Only Windows is really physical (`ScreenToClient` does no DPI conversion), so only Windows converts with `to_logical`.
+* Linux (GTK `drag-motion`) and macOS (AppKit `draggingLocation`) already match CSS pixels. Converting them again was reproduced as a bug: with `GDK_SCALE=2`, a drop at (685, 600) landed at (342.5, 300).
+
+Clipboard and menu
+
+* On macOS, Cmd+V reaches the app only if a menu item carries that accelerator, so only macOS gets the default menu. Linux and Windows paste without one, and a menu bar there would be an unapproved visible change.
+* Webview clipboard access is off by default on Linux and Windows. The page needs it to paste text.
+* `arboard` returns raw RGBA8 pixels. They are encoded as PNG and base64, like a dropped file, so the page can make a `File`.
+
+Life cycle
+
+* A second copy shows nothing of its own and ends at once. The first copy says it was already open.
+* When a working event connection ends, the program is gone. The shell says so once.
+* On exit the shell cancels the task, closes the input and waits. Calling this twice is safe.
+

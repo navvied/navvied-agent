@@ -85,3 +85,17 @@ describe("the counter keeps to the service's limits", () => {
     meter.stop();
   });
 });
+
+describe("how many requests reach the model at once", () => {
+  test("one unless more are allowed", async () => {
+    for (const [atOnce, most] of [[undefined, 1], [3, 3]] as const) {
+      let open = 0, seen = 0;
+      const model = Bun.serve({ port: 0, async fetch() { seen = Math.max(seen, ++open); await Bun.sleep(100); open -= 1; return Response.json({ choices: [] }); } });
+      const meter = startMeter(`http://127.0.0.1:${model.port}/v1`, atOnce ? { atOnce } : {});
+      await Promise.all([1, 2, 3].map(() => fetch(`${meter.url("r")}/chat/completions`, { method: "POST", body: "{}" }).then((r) => r.text())));
+      expect(seen).toBe(most);
+      meter.stop();
+      model.stop(true);
+    }
+  });
+});

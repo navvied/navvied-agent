@@ -1,4 +1,6 @@
+import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createServer, type AddressInfo, type Socket } from "node:net";
 import { join } from "node:path";
 import { tempDir } from "./helpers.ts";
 
@@ -17,44 +19,50 @@ export async function startSshServer(serverEnv: Record<string, string>) {
   writeFileSync(join(dir, "auth"), readFileSync(join(dir, "client.pub")));
   writeFileSync(join(home, ".local", "bin", "navvied"), `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(MAIN)} "$@"\n`, { mode: 0o755 });
   const vars = { HOME: home, XDG_STATE_HOME: home, XDG_CONFIG_HOME: home, NAVVIED_GUEST_MODELS: "0", ...serverEnv };
-  const configFor = (port: number): string[] => [
-    `Port ${port}`, "ListenAddress 127.0.0.1", `HostKey ${join(dir, "host")}`, `AuthorizedKeysFile ${join(dir, "auth")}`, `PidFile ${join(dir, "pid")}`,
+  writeFileSync(join(dir, "sshd_config"), [
+    `HostKey ${join(dir, "host")}`, `AuthorizedKeysFile ${join(dir, "auth")}`, `PidFile ${join(dir, "pid")}`,
     "StrictModes no", "UsePAM no", "PasswordAuthentication no", "KbdInteractiveAuthentication no", "AllowTcpForwarding yes",
     `SetEnv ${Object.entries(vars).map(([k, v]) => `${k}=${v}`).join(" ")}`,
-  ];
-  const { sshd, port, said } = await listening(dir, configFor);
+  ].join("\n"));
+  const { port, stop } = await servingEachConnection(join(dir, "sshd_config"));
   const config = join(dir, "ssh_config");
   writeFileSync(config, ["Host server", "  HostName 127.0.0.1", `  Port ${port}`, `  IdentityFile ${join(dir, "client")}`, `  UserKnownHostsFile ${join(dir, "known_hosts")}`, "  StrictHostKeyChecking ask", "  IdentitiesOnly yes", ""].join("\n"));
-  return { dir, home, work, config, command: `ssh -F ${config}`, said, stop: () => { sshd.kill(); Bun.spawnSync([process.execPath, MAIN, "engine", "stop"], { env: { ...process.env, ...vars }, stdout: "ignore", stderr: "ignore" }); } };
+  return {
+    dir, home, work, config, command: `ssh -F ${config}`,
+    stop: async (): Promise<void> => {
+      await stop();
+      Bun.spawnSync([process.execPath, MAIN, "engine", "stop"], { env: { ...process.env, ...vars }, stdout: "ignore", stderr: "ignore" });
+    },
+  };
 }
 
-const BIND_TRIES = 5;
+const NO_SUCH_GROUP = "ESRCH";
 
-const freePort = (): number => {
-  const probe = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
-  const port = probe.port;
-  probe.stop(true);
-  return port;
-};
-
-async function listening(dir: string, configFor: (port: number) => string[]): Promise<{ sshd: ReturnType<typeof Bun.spawn>; port: number; said: () => string }> {
-  for (let attempt = 1; ; attempt++) {
-    const port = freePort();
-    writeFileSync(join(dir, "sshd_config"), configFor(port).join("\n"));
-    const sshd = Bun.spawn([SSHD, "-D", "-e", "-f", join(dir, "sshd_config")], { stdout: "ignore", stderr: "pipe" });
-    let said = "";
-    const reader = (sshd.stderr as ReadableStream<Uint8Array>).getReader();
-    const decoder = new TextDecoder();
-    while (!said.includes("Server listening")) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      said += decoder.decode(value);
-    }
-    if (said.includes("Server listening")) {
-      void (async () => { for (;;) { const { done, value } = await reader.read(); if (done) return; said += decoder.decode(value); } })();
-      return { sshd, port, said: () => said };
-    }
-    if (attempt >= BIND_TRIES) throw new Error(`sshd did not start: ${said.trim()}`);
-  }
+function killGroup(leader: number): void {
+  try { process.kill(-leader, "SIGKILL"); } catch (error) { if ((error as NodeJS.ErrnoException).code !== NO_SUCH_GROUP) throw error; }
 }
 
+const exited = (sshd: ChildProcess): Promise<void> => new Promise((done) => { if (sshd.exitCode !== null || sshd.signalCode !== null) done(); else sshd.once("exit", () => done()); });
+
+async function servingEachConnection(sshdConfig: string): Promise<{ port: number; stop(): Promise<void> }> {
+  const sessions: ChildProcess[] = [];
+  const serve = (socket: Socket): void => {
+    const sshd = spawn(SSHD, ["-i", "-f", sshdConfig], { stdio: ["pipe", "pipe", "ignore"], detached: true });
+    sessions.push(sshd);
+    socket.pipe(sshd.stdin!);
+    sshd.stdout!.pipe(socket);
+    socket.on("error", () => socket.destroy());
+    sshd.stdin!.on("error", () => socket.destroy());
+    sshd.on("exit", () => socket.destroy());
+  };
+  const listener = createServer(serve);
+  await new Promise<void>((listening) => listener.listen(0, "127.0.0.1", listening));
+  return {
+    port: (listener.address() as AddressInfo).port,
+    stop: async () => {
+      const closed = new Promise<void>((done) => listener.close(() => done()));
+      for (const sshd of sessions) killGroup(sshd.pid!);
+      await Promise.all([closed, ...sessions.map(exited)]);
+    },
+  };
+}

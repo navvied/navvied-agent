@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { parseHtmlResults, parseJsonResults, parseLiteResults, parseWikipediaResults } from "../src/tools/web-search.ts";
 import { backends, inOrder } from "../src/tools/web-search-backends.ts";
 import { searches } from "../src/tools/web-search-cache.ts";
-import { unreachedSentence, whyUnreached } from "../src/tools/web-errors.ts";
+import { unreachedSentence, whyUnreachedElseThrow } from "../src/tools/web-errors.ts";
 import { toolsFor } from "../src/permissions.ts";
 import type { Tool, ToolContext } from "../src/types.ts";
 
@@ -102,6 +102,7 @@ describe("the WebSearch tool", () => {
 
 /** The error a failed certificate check gives (read from a real self-signed server). */
 const SELF_SIGNED = Object.assign(new TypeError("self signed certificate"), { code: "DEPTH_ZERO_SELF_SIGNED_CERT" });
+const UNABLE_TO_CONNECT = Object.assign(new TypeError("ECONNREFUSED: Unable to connect. Is the computer able to access the url?"), { code: "ECONNREFUSED" });
 /** What a network that blocks a site answers in its place: its own page, with a status that says all is well. */
 const BLOCK_PAGE = "<html><head><title>Internet Positif</title></head><body>The site you tried to reach is blocked.</body></html>";
 
@@ -129,12 +130,29 @@ describe("each search site is read from a page it really sent", () => {
   });
 });
 
+describe("only the error's code says a site could not be reached", () => {
+  test("a TypeError from our own code, or words that only sound like the network or a certificate, are thrown on as they are", () => {
+    for (const bug of [new TypeError("undefined is not an object (evaluating 'hit.url')"), new Error("Unable to connect. Is the computer able to access the url?"), new Error("self signed certificate"), new Error("The operation timed out"), new DOMException("The operation was aborted.", "AbortError")]) {
+      expect(() => whyUnreachedElseThrow(bug)).toThrow(bug);
+    }
+  });
+
+  test("a bug in a search site's reader is the tool's answer in its own words, never a site that could not be reached", async () => {
+    const bug = new TypeError("undefined is not an object (evaluating 'page.body')");
+    await withFetch(() => bug, async () => {
+      await expect(tool.run({ query: "x" }, ctx())).rejects.toBe(bug);
+    });
+  });
+});
+
 describe("a network that blocks a search site", () => {
   test("a certificate that is not the site's own is told in words, and never accepted", async () => {
-    expect(whyUnreached(SELF_SIGNED)).toBe("tls");
-    expect(whyUnreached(Object.assign(new Error("unable to verify the first certificate"), { code: "UNABLE_TO_VERIFY_LEAF_SIGNATURE" }))).toBe("tls");
-    expect(whyUnreached(new Error("The operation timed out"))).toBe("timeout");
-    expect(whyUnreached(new Error("Unable to connect. Is the computer able to access the url?"))).toBe("network");
+    expect(whyUnreachedElseThrow(SELF_SIGNED)).toBe("tls");
+    expect(whyUnreachedElseThrow(Object.assign(new Error("unable to verify the first certificate"), { code: "UNABLE_TO_VERIFY_LEAF_SIGNATURE" }))).toBe("tls");
+    expect(whyUnreachedElseThrow(Object.assign(new TypeError("ERR_TLS_CERT_ALTNAME_INVALID fetching"), { code: "ERR_TLS_CERT_ALTNAME_INVALID" }))).toBe("tls");
+    expect(whyUnreachedElseThrow(new DOMException("The operation timed out.", "TimeoutError"))).toBe("timeout");
+    expect(whyUnreachedElseThrow(UNABLE_TO_CONNECT)).toBe("network");
+    expect(whyUnreachedElseThrow(new TypeError("fetch failed", { cause: Object.assign(new Error("other side closed"), { code: "UND_ERR_SOCKET" }) }))).toBe("network");
     expect(unreachedSentence("tls", "DuckDuckGo")).toBe("DuckDuckGo could not be reached safely from this network: its certificate is not the site's own, which usually means the network blocks it.");
     await withFetch(() => SELF_SIGNED, async () => {
       const out = await tool.run({ query: "kurs" }, ctx());
@@ -180,7 +198,7 @@ describe("a network that blocks a search site", () => {
       expect(out.startsWith("Error: DuckDuckGo could not be reached safely from this network")).toBe(true);
       expect(out).toContain("Do not search again; say so to the user");
     });
-    await withFetch(() => new Error("Unable to connect. Is the computer able to access the url?"), async () => {
+    await withFetch(() => UNABLE_TO_CONNECT, async () => {
       expect(await tool.run({ query: "x" }, ctx())).toContain("DuckDuckGo could not be reached from this network.");
     });
     await withFetch(() => new Response("no", { status: 503 }), async () => {
@@ -286,6 +304,6 @@ describe("who asks", () => {
       await tool.run({ query: "x" }, ctx({ search: { url: "https://own.example/s" } }));
     } finally { globalThis.fetch = real; }
     expect(seen.map((r) => new URL(r.url).hostname)).toEqual(["html.duckduckgo.com", "lite.duckduckgo.com", "navvied.example", "en.wikipedia.org", "own.example"]);
-    for (const r of seen) expect(r.agent, r.url).toMatch(/^navvied\/\d+\.\d+\.\d+ \(https:\/\/navvied\.com\)$/);
+    for (const r of seen) expect(r.agent, r.url).toMatch(/^navvied\/\d+(?:\.\d+){2,3} \(https:\/\/navvied\.com\)$/);
   });
 });

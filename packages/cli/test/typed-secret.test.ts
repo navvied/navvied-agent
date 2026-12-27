@@ -84,4 +84,28 @@ describe("a password the person typed stays in their journal and goes nowhere el
     expect(readFileSync(join(journalDir(env), kept[0]!), "utf8")).toContain(PASSWORD);
     await hub.stop();
   });
+
+  test("a step's input and output reach a window through the relay hidden, live and in a replay; a window on this computer sees them", async () => {
+    const said = "Qw3rty9xZ";
+    const state = tempDir(), work = tempDir();
+    dirs.push(state, work);
+    const env = { HOME: state, XDG_STATE_HOME: state, NAVVIED_BASE_URL: mock.url, NAVVIED_MODEL: "mock-model", NAVVIED_WINDOW: "100000" };
+    const hub = createHub({ json: false, yes: true, thinking: false, cwd: work } as never, fakeIO({ env }).io, { watch: false });
+    const local: string[] = [], remote: string[] = [];
+    hub.attach({ send: (line) => { local.push(String(line)); } }, 0);
+    hub.attach({ leaves: true, send: (line) => { remote.push(String(line)); } }, 0);
+    hub.command(JSON.stringify({ cmd: "prompt", text: `say the password ${said}`, qid: "q1", mode: "auto" }), () => undefined);
+    await until(() => local.some((l) => l.includes('"ev":"done"')));
+    const steps = (lines: string[]): string => lines.filter((l) => l.includes('"ev":"tool"')).join("\n");
+    expect(steps(local)).toContain(`my password is ${said}`);
+    expect(steps(remote)).toContain("my password is [hidden]");
+    expect(remote.join("\n")).not.toContain(said);
+    const replay: string[] = [];
+    hub.attach({ leaves: true, send: (line) => { replay.push(String(line)); } }, 0);
+    const loaded = replay.filter((l) => l.includes('"ev":"loaded"')).join("\n");
+    expect(loaded).toContain('"k":"tool"');
+    expect(loaded).toContain("my password is [hidden]");
+    expect(replay.join("\n")).not.toContain(said);
+    await hub.stop();
+  });
 });

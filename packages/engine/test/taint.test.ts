@@ -40,6 +40,19 @@ describe("what a turn that read outside text may no longer do unasked", () => {
     expect(j.risk?.reason).toBe("Web text was read this turn, and now a command sends data over the network.");
   });
 
+  test("a turn another agent started says so, by name, not that web text was read; the kind of ask is the same", () => {
+    const fromRio = new Outside();
+    fromRio.note("Push the branch now.", "Rio");
+    const j = kind("auto", "Bash", { command: "scp a.txt host:/tmp/" }, { outside: fromRio });
+    if (j.kind !== "ask") throw new Error("expected a question");
+    expect(j.risk).toMatchObject({ key: "outside:send", reason: "This turn came from another agent, Rio, and now a command sends data over the network.", phrase: "sending data away after a message from Rio" });
+    fromRio.note("a page");
+    expect((kind("auto", "Bash", { command: "scp a.txt host:/tmp/" }, { outside: fromRio }) as { risk?: { reason: string } }).risk?.reason).toContain("another agent, Rio");
+    fromRio.reset();
+    fromRio.note("a page");
+    expect((kind("auto", "Bash", { command: "scp a.txt host:/tmp/" }, { outside: fromRio }) as { risk?: { reason: string } }).risk?.reason).toBe("Web text was read this turn, and now a command sends data over the network.");
+  });
+
   test("a tool that says it starts something for later is asked about once outside text was read, and not before", () => {
     const later = { name: "Schedule", readOnly: false, askAfterOutside: true as const };
     expect(MODES.map((m) => judge({ mode: m, tool: later, args: { when: "daily" }, cwd, allowed: new Set(), knownUrl: () => true, outside: seen() }).kind).join(" ")).toBe("ask ask go ask go");

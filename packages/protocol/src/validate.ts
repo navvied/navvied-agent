@@ -1,16 +1,14 @@
-/**
- * Hand-written validation (no dependencies). A parsed command is rebuilt from the known, checked fields only —
- * nothing the peer sent is ever forwarded verbatim.
- */
-import { EFFORTS, MEMORY_KINDS, MEMORY_SCOPES, MEMORY_STATUSES, PERM_MODES, SESSION_KINDS, type Command, type Effort, type MemoryFields, type MemoryScope, type FileInput, type ImageInput, type PermMode, type Result, type ScheduleWhen, type SessionKind } from "./types.ts";
+import { TEAM_CONTEXT_CHARS, TEAM_CONTEXT_LINES, AGENT_ID, AGENT_MESSAGE_KINDS, AGENT_PICTURE_MOST, AGENT_SKILLS_MOST, SKILL_NAME, AGENT_MOST_HOPS, AGENT_REMOTE_ACTIONS, AGENT_STATES, EFFORTS, EXPORT_FORMATS, MEMORY_KINDS, MEMORY_SCOPES, MEMORY_STATUSES, PERM_MODES, SESSION_KINDS, TEAM_NAME, TEAM_TASK_STATUSES, awayAgentOf, type Command, type Effort, type ExportFormat, type MemoryFields, type MemoryScope, type FileInput, type HistoryItem, type ImageInput, type PermMode, type Result, type ScheduleWhen, type MemoryCloudWrite, type SealedMemoryRecord, type SessionKind } from "./types.ts";
+import type { Envelope } from "./memory-seal.ts";
+import { CARRIED_TEXT, TRANSFER_PART_ITEMS, TRANSFER_PARTS, carriedStepOf } from "./history-step.ts";
+import { READABLE_CODE } from "./secure-channel.ts";
+import { MEMORY_FIND_MOST, MEMORY_KEY_MOST, MEMORY_PAGE_MOST } from "./memory-list.ts";
 
 export const LIMITS = {
   text: 1_000_000,
   images: 8,
   imageData: 20_000_000,
-  /** Images and files together, per prompt. */
   attachments: 8,
-  /** Base64 characters of one file: about 15 MB of content. */
   fileData: 20_000_000,
   fileName: 255,
   paths: 100,
@@ -19,14 +17,8 @@ export const LIMITS = {
   historyPage: 200,
 } as const;
 
-/** The largest a prompt command's own JSON can be: its text plus every attachment at the limit (images and files share one cap). */
 export const MAX_PROMPT_BYTES = LIMITS.text + LIMITS.attachments * LIMITS.fileData;
 
-/**
- * The largest a sealed prompt can be on the wire. Sealing (AES-GCM, then base64url) re-encodes the whole thing, about 4/3
- * its size; the extra 15,000,000 covers the envelope JSON around it and the small amount of JSON structure already inside
- * the prompt (field names, `cmd`, `qid`, each file's `name`/`mime`, …), which `MAX_PROMPT_BYTES` does not count.
- */
 export const MAX_SEALED_FRAME = Math.ceil((MAX_PROMPT_BYTES * 4) / 3) + 15_000_000;
 
 type Obj = Record<string, unknown>;
@@ -37,19 +29,82 @@ const ok = <T>(value: T): Result<T> => ({ ok: true, value });
 const AGENT_NAME_MOST = 40;
 const AGENT_SOUL_MOST = 12_000;
 const AGENT_FIELD_MOST = 500;
+const AGENT_FROM_MOST = 80;
 const MAX_PROMPT_TEXT = 20_000;
 const AGENT_REPLY = /^(answer|silent|forward:.{1,40})$/;
-const isAgentId = (v: unknown): v is string => typeof v === "string" && /^[a-z0-9]{8}$/.test(v);
+const isAgentId = (v: unknown): v is string => typeof v === "string" && AGENT_ID.test(v);
+const isCaps = (v: unknown): v is string[] | undefined => v === undefined || (Array.isArray(v) && v.length <= AGENT_MOST_HOPS && v.every(isAgentId));
+const isColleagueName = (v: unknown): v is string => typeof v === "string" && v.trim().length > 0 && v.length <= AGENT_NAME_MOST;
+const isTeamName = (v: unknown): v is string => typeof v === "string" && TEAM_NAME.test(v);
+const isSkillNames = (v: unknown): v is string[] => Array.isArray(v) && v.length <= AGENT_SKILLS_MOST && v.every((n) => typeof n === "string" && SKILL_NAME.test(n));
+const PICTURE_BASE64_MOST = Math.ceil(AGENT_PICTURE_MOST / 3) * 4;
+const isPictureData = (v: unknown): v is string => typeof v === "string" && v.length > 0 && v.length <= PICTURE_BASE64_MOST && /^[A-Za-z0-9+/]+={0,2}$/.test(v);
+const isContextLine = (l: unknown): boolean => { const x = l as { from?: unknown; text?: unknown } | null; return typeof x?.from === "string" && x.from.length <= AGENT_FROM_MOST && typeof x.text === "string" && x.text.length <= TEAM_CONTEXT_CHARS; };
+const isContext = (v: unknown): boolean => Array.isArray(v) && v.length <= TEAM_CONTEXT_LINES && v.every(isContextLine);
+const isText = (v: unknown): v is string => typeof v === "string" && v.trim().length > 0 && v.length <= MAX_PROMPT_TEXT;
 
 function agentSave(raw: Record<string, unknown>): Result<Command> {
   if (typeof raw.name !== "string" || !raw.name.trim() || raw.name.length > AGENT_NAME_MOST) return fail(`agent.save.name must be a name of at most ${AGENT_NAME_MOST} characters`);
-  if (typeof raw.soul !== "string" || !raw.soul.trim() || raw.soul.length > AGENT_SOUL_MOST) return fail(`agent.save.soul must say who the agent is, in at most ${AGENT_SOUL_MOST} characters`);
+  if (raw.soul !== undefined && (typeof raw.soul !== "string" || raw.soul.length > AGENT_SOUL_MOST)) return fail(`agent.save.soul must say who the agent is, in at most ${AGENT_SOUL_MOST} characters`);
   if (raw.id !== undefined && !isAgentId(raw.id)) return fail("agent.save.id must be the id of an agent");
-  for (const f of ["team", "model", "folder"] as const) if (raw[f] !== undefined && (typeof raw[f] !== "string" || (raw[f] as string).length > AGENT_FIELD_MOST)) return fail(`agent.save.${f} must be text`);
-  if (raw.leader !== undefined && typeof raw.leader !== "boolean") return fail("agent.save.leader must be true or false");
+  for (const f of ["role", "model", "folder"] as const) if (raw[f] !== undefined && (typeof raw[f] !== "string" || (raw[f] as string).length > AGENT_FIELD_MOST)) return fail(`agent.save.${f} must be text`);
+  if (raw.team !== undefined && !isTeamName(raw.team)) return fail("agent.save.team must be a team name of letters, digits, spaces, _ or -");
+  if (raw.skills !== undefined && !isSkillNames(raw.skills)) return fail(`agent.save.skills must be at most ${AGENT_SKILLS_MOST} skill names of lowercase letters, digits and hyphens`);
+  for (const f of ["leader", "plan"] as const) if (raw[f] !== undefined && typeof raw[f] !== "boolean") return fail(`agent.save.${f} must be true or false`);
+  if (raw.effort !== undefined && !EFFORTS.includes(raw.effort as Effort)) return fail(`agent.save.effort must be one of ${EFFORTS.join(", ")}`);
   if (raw.reply !== undefined && (typeof raw.reply !== "string" || !AGENT_REPLY.test(raw.reply))) return fail("agent.save.reply must be answer, silent or forward:<name>");
   const pick = <K extends string>(k: K) => (raw[k] !== undefined ? { [k]: raw[k] } : {});
-  return ok({ cmd: "agent.save", ...pick("id"), name: raw.name, soul: raw.soul, ...pick("team"), ...pick("leader"), ...pick("model"), ...pick("folder"), ...pick("reply") } as Command);
+  return ok({ cmd: "agent.save", ...pick("id"), name: raw.name, ...pick("soul"), ...pick("role"), ...pick("skills"), ...pick("team"), ...pick("leader"), ...pick("model"), ...pick("effort"), ...pick("folder"), ...pick("reply"), ...pick("plan") } as Command);
+}
+
+const isTaskNumber = (v: unknown): v is number => Number.isInteger(v) && (v as number) > 0;
+const TASK_SUBJECT_MOST = 200;
+
+function teamTask(raw: Record<string, unknown>): Result<Command> {
+  const cmd = raw.cmd as "team.task.add" | "team.task.update";
+  if (!isTeamName(raw.team)) return fail(`${cmd} needs the name of a team`);
+  const subjectOk = isText(raw.subject) && raw.subject.length <= TASK_SUBJECT_MOST;
+  if (cmd === "team.task.add" ? !subjectOk : raw.subject !== undefined && !subjectOk) return fail(`${cmd}.subject must be a short line of what to do`);
+  if (raw.body !== undefined && !isText(raw.body)) return fail(`${cmd}.body must be text`);
+  if (raw.owner !== undefined && !(raw.owner === "" && cmd === "team.task.update") && !isAgentId(raw.owner) && !(typeof raw.owner === "string" && awayAgentOf(raw.owner))) return fail(`${cmd}.owner must be the id of an agent`);
+  const pick = <K extends string>(k: K) => (raw[k] !== undefined ? { [k]: raw[k] } : {});
+  if (cmd === "team.task.add") {
+    if (raw.blockedBy !== undefined && (!Array.isArray(raw.blockedBy) || !raw.blockedBy.every(isTaskNumber))) return fail("team.task.add.blockedBy must be task numbers");
+    return ok({ cmd, team: raw.team, subject: raw.subject, ...pick("body"), ...pick("owner"), ...pick("blockedBy") } as Command);
+  }
+  if (!isTaskNumber(raw.number)) return fail("team.task.update.number must be a task number");
+  if (raw.status !== undefined && !(TEAM_TASK_STATUSES as readonly unknown[]).includes(raw.status)) return fail(`team.task.update.status must be ${TEAM_TASK_STATUSES.join(", ")}`);
+  if (["subject", "body", "status", "owner"].every((k) => raw[k] === undefined)) return fail("team.task.update needs something to change");
+  return ok({ cmd, team: raw.team, number: raw.number, ...pick("subject"), ...pick("body"), ...pick("status"), ...pick("owner") } as Command);
+}
+
+export const CLOUD_RECORDS_PAGE = 100;
+export const SEALED_RECORD_MOST = 65_536;
+const TRUSTED_MOST = 64;
+const REASON_MOST = 300;
+const KEY_TEXT = /^[A-Za-z0-9_-]{1,2048}$/;
+const RECORD_ID = /^[A-Za-z0-9_-]{1,64}$/;
+const SEALED_TEXT = /^[A-Za-z0-9_-]*$/;
+const isKeyText = (v: unknown): v is string => typeof v === "string" && KEY_TEXT.test(v);
+const isCount = (v: unknown, least: number): v is number => Number.isSafeInteger(v) && (v as number) >= least;
+export const MOST_RING_CHARS = 32_768;
+export const isEnvelope = (v: unknown): v is Envelope => isObj(v) && ["from", "to", "eph", "sig"].every((k) => isKeyText(v[k])) && isCount(v.epoch, 1) && typeof v.sealed === "string" && v.sealed.length > 0 && v.sealed.length <= MOST_RING_CHARS && SEALED_TEXT.test(v.sealed);
+export const isCloudWrite = (v: unknown): v is MemoryCloudWrite =>
+  isObj(v) && typeof v.id === "string" && RECORD_ID.test(v.id) && isCount(v.base, 0) && isCount(v.epoch, 1) && typeof v.deleted === "boolean" && typeof v.sealed === "string" && v.sealed.length <= SEALED_RECORD_MOST && SEALED_TEXT.test(v.sealed);
+const isSealedRecord = (v: unknown): v is SealedMemoryRecord =>
+  isObj(v) && typeof v.id === "string" && RECORD_ID.test(v.id) && isCount(v.version, 1) && isCount(v.seq, 0) && isCount(v.epoch, 1) && typeof v.deleted === "boolean" && typeof v.sealed === "string" && v.sealed.length <= SEALED_RECORD_MOST && SEALED_TEXT.test(v.sealed);
+
+function cloudUnlock(raw: Obj): Result<Command> {
+  if (typeof raw.account !== "string" || !RECORD_ID.test(raw.account)) return fail("memory.cloud.unlock needs the account");
+  if (!isEnvelope(raw.envelope)) return fail("memory.cloud.unlock needs the sealed key");
+  if (!Array.isArray(raw.trusted) || !raw.trusted.length || raw.trusted.length > TRUSTED_MOST || !raw.trusted.every(isKeyText)) return fail("memory.cloud.unlock needs the account's computers");
+  const { from, to, eph, epoch, sealed, sig } = raw.envelope;
+  return ok({ cmd: "memory.cloud.unlock", account: raw.account, envelope: { from, to, eph, epoch, sealed, sig }, trusted: [...raw.trusted] });
+}
+
+function cloudRecords(raw: Obj): Result<Command> {
+  if (!Array.isArray(raw.records) || raw.records.length > CLOUD_RECORDS_PAGE || !raw.records.every(isSealedRecord)) return fail(`memory.cloud.records needs at most ${CLOUD_RECORDS_PAGE} sealed records`);
+  return ok({ cmd: "memory.cloud.records", records: raw.records.map(({ id, version, seq, epoch, sealed, deleted }) => ({ id, version, seq, epoch, sealed, deleted })) });
 }
 
 const SCOPE_WORDS = MEMORY_SCOPES.join(", ");
@@ -58,6 +113,11 @@ const MEMORY_TITLE_MOST = 200;
 const MEMORY_TAG_MOST = 40;
 const MEMORY_TAGS_MOST = 12;
 const MEMORY_EVIDENCE_MOST = 500;
+const MEMORY_PATHS_MOST = 12;
+const NOTES_FILE_MOST = 4096;
+const isNotesFile = (v: unknown): v is string => typeof v === "string" && v.trim().length > 0 && v.length <= NOTES_FILE_MOST;
+const MEMORY_PATH_MOST = 200;
+const isInsidePattern = (v: unknown): boolean => typeof v === "string" && v.trim().length > 0 && v.length <= MEMORY_PATH_MOST && !/^([/\\]|[A-Za-z]:)/.test(v) && !v.split(/[/\\]/).includes("..");
 
 const textUpTo = (v: unknown, most: number): boolean => v === undefined || (typeof v === "string" && v.length <= most);
 
@@ -74,23 +134,23 @@ function memoryFields(raw: Record<string, unknown>): Result<MemoryFields> {
   if (raw.status !== undefined && !MEMORY_STATUSES.includes(raw.status as never)) return fail(`a record's status is one of ${MEMORY_STATUSES.join(", ")}; forget retires it`);
   if (raw.tags !== undefined && !(Array.isArray(raw.tags) && raw.tags.length <= MEMORY_TAGS_MOST && raw.tags.every((t) => typeof t === "string" && t.length <= MEMORY_TAG_MOST))) return fail(`a record's tags are at most ${MEMORY_TAGS_MOST} words of at most ${MEMORY_TAG_MOST} characters`);
   if (!textUpTo(raw.evidence, MEMORY_EVIDENCE_MOST)) return fail(`a record's evidence is text of at most ${MEMORY_EVIDENCE_MOST} characters`);
+  if (raw.paths !== undefined && !(Array.isArray(raw.paths) && raw.paths.length <= MEMORY_PATHS_MOST && raw.paths.every(isInsidePattern))) return fail(`a record's paths are at most ${MEMORY_PATHS_MOST} patterns inside the project, such as src/**/*.ts`);
   return ok({
     ...(raw.title !== undefined ? { title: raw.title as string } : {}),
     ...(raw.kind !== undefined ? { kind: raw.kind as MemoryFields["kind"] } : {}),
     ...(raw.tags !== undefined ? { tags: raw.tags as string[] } : {}),
     ...(raw.evidence !== undefined ? { evidence: raw.evidence as string } : {}),
     ...(raw.status !== undefined ? { status: raw.status as MemoryFields["status"] } : {}),
+    ...(raw.paths !== undefined ? { paths: raw.paths as string[] } : {}),
   });
 }
 const isKey = (v: unknown): v is string => typeof v === "string" && v.length > 0 && v.length <= 4096 && !/\s/.test(v);
-/** The address and the way of speaking that an endpoint form carries (shared by saving and by trying one). */
 function endpointAddress(raw: Obj): { value: { baseUrl: string; api: "auto" | "chat" | "responses" | "messages" | "ollama" } } | { error: string } {
   if (typeof raw.baseUrl !== "string" || raw.baseUrl.length > 2000 || !/^https?:\/\/[^\s]+$/.test(raw.baseUrl)) return { error: "baseUrl must be a web address that starts with http:// or https://" };
   if (raw.api === undefined) return { value: { baseUrl: raw.baseUrl, api: "auto" } };
   if (raw.api !== "auto" && raw.api !== "chat" && raw.api !== "responses" && raw.api !== "messages" && raw.api !== "ollama") return { error: "api must be auto, chat, responses, messages or ollama" };
   return { value: { baseUrl: raw.baseUrl, api: raw.api } };
 }
-/** An address a provider may be reached at when the person sets one: https, or http for this computer only; no name or password in it, no fragment. */
 export function isBaseAddress(v: string): boolean {
   if (v.length > 2048) return false;
   try {
@@ -159,6 +219,7 @@ function validateOne(raw: unknown): Result<Command> {
       if (raw.effort !== undefined) { if (!EFFORTS.includes(raw.effort as Effort)) return fail(`prompt.effort must be one of ${EFFORTS.join(", ")}`); cmd.effort = raw.effort as Effort; }
       if (typeof raw.conversation === "string" && /^[A-Za-z0-9_-]{1,80}$/.test(raw.conversation)) cmd.conversation = raw.conversation;
       if (raw.fresh === true) cmd.fresh = true;
+      if (raw.writer !== undefined) { if (raw.writer !== "model") return fail('prompt.writer can only be "model"'); cmd.writer = "model"; }
       if (raw.mode !== undefined) { if (!PERM_MODES.includes(raw.mode as PermMode)) return fail(`prompt.mode must be one of ${PERM_MODES.join(", ")}`); cmd.mode = raw.mode as PermMode; }
       if (raw.questions === true) cmd.questions = true;
       if (raw.paths !== undefined) {
@@ -213,12 +274,13 @@ function validateOne(raw: unknown): Result<Command> {
       if (!isId(raw.id)) return fail("receive needs an id");
       if (typeof raw.title !== "string" || raw.title.length > 200) return fail("receive.title must be text");
       if (typeof raw.updated !== "number" || !Number.isFinite(raw.updated)) return fail("receive.updated must be a number");
-      if (!Number.isInteger(raw.part) || !Number.isInteger(raw.parts) || (raw.parts as number) < 1 || (raw.parts as number) > 60 || (raw.part as number) < 0 || (raw.part as number) >= (raw.parts as number)) return fail("receive.part must be below receive.parts (at most 60)");
-      if (!Array.isArray(raw.items) || raw.items.length > 150) return fail("receive.items must be a list of at most 150 items");
-      const items: { k: "user" | "assistant" | "tool"; text: string }[] = [];
+      if (!Number.isInteger(raw.part) || !Number.isInteger(raw.parts) || (raw.parts as number) < 1 || (raw.parts as number) > TRANSFER_PARTS || (raw.part as number) < 0 || (raw.part as number) >= (raw.parts as number)) return fail(`receive.part must be below receive.parts (at most ${TRANSFER_PARTS})`);
+      if (!Array.isArray(raw.items) || raw.items.length > TRANSFER_PART_ITEMS) return fail(`receive.items must be a list of at most ${TRANSFER_PART_ITEMS} items`);
+      const items: HistoryItem[] = [];
       for (const i of raw.items) {
-        if (!isObj(i) || (i.k !== "user" && i.k !== "assistant" && i.k !== "tool") || typeof i.text !== "string" || i.text.length > 4000) return fail("a received item must be { k, text } with text of at most 4000 characters");
-        items.push({ k: i.k, text: i.text });
+        if (!isObj(i) || (i.k !== "user" && i.k !== "assistant" && i.k !== "tool") || typeof i.text !== "string" || i.text.length > CARRIED_TEXT) return fail(`a received item must be { k, text } with text of at most ${CARRIED_TEXT} characters`);
+        const step = i.k === "tool" && i.step !== undefined ? carriedStepOf(i.step) : undefined;
+        items.push({ k: i.k, text: i.text, ...(step ? { step } : {}) });
       }
       return ok({ cmd: "receive", id: raw.id, title: raw.title, ...(typeof raw.project === "string" && raw.project ? { project: raw.project.slice(0, 80) } : {}), updated: raw.updated, part: raw.part as number, parts: raw.parts as number, items });
     }
@@ -366,13 +428,14 @@ function validateOne(raw: unknown): Result<Command> {
       for (const name of ["folder", "config", "model", "session"] as const) if (raw[name] !== undefined && (typeof raw[name] !== "string" || !raw[name])) return fail(`view.${name} must be a string`);
       if (raw.maxSteps !== undefined && !(Number.isInteger(raw.maxSteps) && (raw.maxSteps as number) > 0)) return fail("view.maxSteps must be a positive whole number");
       if (raw.env !== undefined && !isEnvironment(raw.env)) return fail("view.env must be the names and values of an environment");
-      return ok({ cmd: "view", ...(raw.folder !== undefined ? { folder: raw.folder } : {}), ...(raw.config !== undefined ? { config: raw.config } : {}), ...(raw.model !== undefined ? { model: raw.model } : {}), ...(raw.session !== undefined ? { session: raw.session } : {}), ...(raw.maxSteps !== undefined ? { maxSteps: raw.maxSteps } : {}), ...(raw.mine === true ? { mine: true } : {}), ...(raw.env !== undefined ? { env: raw.env } : {}) } as Command);
+      return ok({ cmd: "view", ...(raw.folder !== undefined ? { folder: raw.folder } : {}), ...(raw.config !== undefined ? { config: raw.config } : {}), ...(raw.model !== undefined ? { model: raw.model } : {}), ...(raw.session !== undefined ? { session: raw.session } : {}), ...(raw.maxSteps !== undefined ? { maxSteps: raw.maxSteps } : {}), ...(raw.mine === true ? { mine: true } : {}), ...(raw.trust === true ? { trust: true } : {}), ...(raw.env !== undefined ? { env: raw.env } : {}) } as Command);
     }
     case "web.link":
       if (raw.site !== undefined && (typeof raw.site !== "string" || raw.site.length > 300)) return fail("web.link.site must be a web address");
       return ok({ cmd: "web.link", ...(typeof raw.site === "string" ? { site: raw.site } : {}) });
     case "account.refresh": return ok({ cmd: "account.refresh" });
-    case "copy.merge": case "copy.drop": return ok({ cmd: raw.cmd });
+    case "copy.merge": case "copy.drop":
+      return ok({ cmd: raw.cmd });
     case "places": return ok({ cmd: "places" });
     case "place":
       if (raw.id !== undefined && (typeof raw.id !== "string" || !SAFE_PLACE.test(raw.id))) return fail("place.id must be the id of a server");
@@ -437,7 +500,11 @@ function validateOne(raw: unknown): Result<Command> {
     }
     case "memory.list":
       if (raw.scope !== undefined && !isMemoryScope(raw.scope)) return fail(`memory.list.scope must be ${SCOPE_WORDS}`);
-      return ok({ cmd: "memory.list", ...(raw.scope ? { scope: raw.scope } : {}) });
+      if (raw.find !== undefined && (typeof raw.find !== "string" || raw.find.length > MEMORY_FIND_MOST)) return fail(`memory.list.find must be text of at most ${MEMORY_FIND_MOST} characters`);
+      if (raw.after !== undefined && (typeof raw.after !== "string" || raw.after.length > MEMORY_KEY_MOST)) return fail("memory.list.after must be the key of a note");
+      if (raw.from !== undefined && !(Number.isInteger(raw.from) && (raw.from as number) >= 0)) return fail("memory.list.from must be a count of notes");
+      if (raw.size !== undefined && !(Number.isInteger(raw.size) && (raw.size as number) >= 1 && (raw.size as number) <= MEMORY_PAGE_MOST)) return fail(`memory.list.size must be from 1 to ${MEMORY_PAGE_MOST}`);
+      return ok({ cmd: "memory.list", ...(raw.scope ? { scope: raw.scope } : {}), ...(typeof raw.find === "string" && raw.find.trim() ? { find: raw.find.trim() } : {}), ...(raw.after ? { after: raw.after } : {}), ...(raw.from ? { from: raw.from as number } : {}), ...(raw.size ? { size: raw.size as number } : {}) });
     case "memory.add": {
       if (!isMemoryScope(raw.scope)) return fail(`memory.add.scope must be ${SCOPE_WORDS}`);
       if (typeof raw.text !== "string" || !raw.text.trim() || raw.text.length > 2000) return fail("memory.add.text must be the note, in at most 2000 characters");
@@ -453,20 +520,74 @@ function validateOne(raw: unknown): Result<Command> {
       const fields = memoryRecord(raw.record);
       return fields.ok ? ok({ cmd: "memory.edit", id: raw.id, scope: raw.scope, text: raw.text, ...fields.value, ...(raw.to ? { to: raw.to } : {}) }) : fields;
     }
-    case "agents.list": return ok({ cmd: "agents.list" });
+    case "agents.list": case "agents.stop": case "agents.feed": return ok({ cmd: raw.cmd });
     case "agent.save": return agentSave(raw);
-    case "agent.wake": case "agent.stop": case "agent.remove":
+    case "agent.picture.set":
+      if (!isAgentId(raw.id)) return fail("agent.picture.set needs the id of an agent");
+      return isPictureData(raw.data) ? ok({ cmd: "agent.picture.set", id: raw.id, data: raw.data }) : fail(`agent.picture.set.data must be a picture in base64, at most ${AGENT_PICTURE_MOST / 1024} KB`);
+    case "agent.wake": case "agent.stop": case "agent.remove": case "agent.picture.clear": case "agent.picture.read":
       return isAgentId(raw.id) ? ok({ cmd: raw.cmd, id: raw.id }) : fail(`${raw.cmd} needs the id of an agent`);
     case "agent.message":
       if (typeof raw.to !== "string" || !raw.to.trim() || raw.to.length > AGENT_NAME_MOST) return fail("agent.message.to must be the name of an agent or a team");
-      if (typeof raw.text !== "string" || !raw.text.trim() || raw.text.length > MAX_PROMPT_TEXT) return fail("agent.message.text must be what to say");
-      return ok({ cmd: "agent.message", to: raw.to, text: raw.text });
-    case "memory.importable": return ok({ cmd: "memory.importable" });
+      if (typeof raw.text !== "string" || (!raw.text.trim() && raw.messageKind === undefined) || raw.text.length > MAX_PROMPT_TEXT) return fail("agent.message.text must be what to say");
+      if (raw.from !== undefined && (typeof raw.from !== "string" || !raw.from.trim() || raw.from.length > AGENT_FROM_MOST)) return fail("agent.message.from must be the sending agent's name and computer");
+      if (raw.sender !== undefined && !isAgentId(raw.sender)) return fail("agent.message.sender must be the id of the sending agent");
+      if (!isCaps(raw.caps)) return fail(`agent.message.caps must be at most ${AGENT_MOST_HOPS} agent ids`);
+      if (raw.thread !== undefined && !isAgentId(raw.thread)) return fail("agent.message.thread must be the id of the request it belongs to");
+      if (raw.reply !== undefined && raw.reply !== true) return fail("agent.message.reply must be true when given");
+      if (raw.hop !== undefined && (!Number.isInteger(raw.hop) || (raw.hop as number) < 1 || (raw.hop as number) > AGENT_MOST_HOPS)) return fail(`agent.message.hop must be 1 to ${AGENT_MOST_HOPS}`);
+      if (raw.messageKind !== undefined && !(AGENT_MESSAGE_KINDS as readonly unknown[]).includes(raw.messageKind)) return fail(`agent.message.messageKind must be ${AGENT_MESSAGE_KINDS.join(", ")}`);
+      if (raw.approved !== undefined && typeof raw.approved !== "boolean") return fail("agent.message.approved must be true or false");
+      if (raw.team !== undefined && !isTeamName(raw.team)) return fail("agent.message.team must be the name of a team");
+      if (raw.context !== undefined && (raw.team === undefined || !isContext(raw.context))) return fail(`agent.message.context must be at most ${TEAM_CONTEXT_LINES} lines of the team conversation, each a name and at most ${TEAM_CONTEXT_CHARS} characters`);
+      return ok({ cmd: "agent.message", to: raw.to, text: raw.text, ...(raw.from !== undefined ? { from: raw.from } : {}), ...(raw.sender !== undefined ? { sender: raw.sender } : {}), ...(raw.caps !== undefined ? { caps: raw.caps } : {}), ...(raw.thread !== undefined ? { thread: raw.thread } : {}), ...(raw.reply ? { reply: true } : {}), ...(raw.hop !== undefined ? { hop: raw.hop as number } : {}), ...(raw.messageKind !== undefined ? { messageKind: raw.messageKind } : {}), ...(raw.approved !== undefined ? { approved: raw.approved } : {}), ...(raw.team !== undefined ? { team: raw.team } : {}), ...(raw.context !== undefined ? { context: (raw.context as { from: string; text: string }[]).map((l) => ({ from: l.from, text: l.text })) } : {}) } as Command);
+    case "agent.remote": {
+      if (!isColleagueName(raw.to) || !isColleagueName(raw.from) || !isAgentId(raw.sender)) return fail("agent.remote needs the agent (to), its leader's name (from) and its leader's id (sender)");
+      if (!isCaps(raw.caps)) return fail(`agent.remote.caps must be at most ${AGENT_MOST_HOPS} agent ids`);
+      if (!(AGENT_REMOTE_ACTIONS as readonly unknown[]).includes(raw.action)) return fail(`agent.remote.action must be ${AGENT_REMOTE_ACTIONS.join(", ")}`);
+      const teamNeeded = raw.action !== "wake" && raw.action !== "stop" && raw.action !== "wait" && raw.action !== "leave";
+      if (teamNeeded ? !isTeamName(raw.team) : raw.team !== undefined && !isTeamName(raw.team)) return fail("agent.remote.team must be the name of a team");
+      if (raw.task !== undefined && !isTaskNumber(raw.task)) return fail("agent.remote.task must be a task number");
+      if (raw.status !== undefined && !(TEAM_TASK_STATUSES as readonly unknown[]).includes(raw.status)) return fail(`agent.remote.status must be ${TEAM_TASK_STATUSES.join(", ")}`);
+      if (raw.text !== undefined && (typeof raw.text !== "string" || raw.text.length > MAX_PROMPT_TEXT)) return fail("agent.remote.text must be text");
+      if (raw.action === "state" ? !(AGENT_STATES as readonly unknown[]).includes(raw.state) : raw.state !== undefined) return fail(`agent.remote.state must be ${AGENT_STATES.join(", ")}`);
+      const pick = <K extends string>(k: K) => (raw[k] !== undefined ? { [k]: raw[k] } : {});
+      return ok({ cmd: "agent.remote", to: raw.to, action: raw.action, from: raw.from, sender: raw.sender, ...pick("caps"), ...pick("team"), ...pick("task"), ...pick("status"), ...pick("text"), ...pick("state") } as Command);
+    }
+    case "team.member.add": case "team.member.remove":
+      return isTeamName(raw.team) && isAgentId(raw.computer) && isAgentId(raw.agent) ? ok({ cmd: raw.cmd, team: raw.team, computer: raw.computer, agent: raw.agent }) : fail(`${raw.cmd} needs the team, the id of a computer and the id of the agent there`);
+    case "agent.answer":
+      if (!isAgentId(raw.id) || typeof raw.accept !== "boolean") return fail("agent.answer needs the id of an agent and accept, true or false");
+      if (raw.text !== undefined && !isText(raw.text)) return fail("agent.answer.text must be what to say");
+      return ok({ cmd: "agent.answer", id: raw.id, accept: raw.accept, ...(raw.text !== undefined ? { text: raw.text } : {}) });
+    case "team.tasks": case "team.feed": case "team.conversation":
+      return isTeamName(raw.team) ? ok({ cmd: raw.cmd, team: raw.team }) : fail(`${raw.cmd} needs the name of a team`);
+    case "team.say":
+      return isTeamName(raw.team) && isText(raw.text) ? ok({ cmd: "team.say", team: raw.team, text: raw.text }) : fail("team.say needs the name of a team and what to say");
+    case "team.task.add": case "team.task.update": return teamTask(raw);
+    case "memory.retire": case "memory.unretire":
+      if (!isId(raw.id)) return fail(`${raw.cmd} needs the id of a note`);
+      if (!isMemoryScope(raw.scope)) return fail(`${raw.cmd}.scope must be ${SCOPE_WORDS}`);
+      if (raw.cmd === "memory.retire") return ok({ cmd: "memory.retire", id: raw.id, scope: raw.scope });
+      return isNotesFile(raw.file) ? ok({ cmd: "memory.unretire", id: raw.id, scope: raw.scope, file: raw.file }) : fail("memory.unretire.file must be the notes file the list named");
+    case "memory.undo":
+      if (raw.id !== undefined && !isId(raw.id)) return fail("memory.undo.id must be the id of a note");
+      if (raw.at !== undefined && (raw.id === undefined || !Number.isSafeInteger(raw.at) || (raw.at as number) < 0)) return fail("memory.undo.at must be the time of a change to the note it names");
+      return ok({ cmd: "memory.undo", ...(raw.id !== undefined ? { id: raw.id } : {}), ...(raw.at !== undefined ? { at: raw.at as number } : {}) });
+    case "memory.restore":
+      if (!isId(raw.id)) return fail("memory.restore needs the id of a note");
+      return Number.isSafeInteger(raw.at) && (raw.at as number) >= 0 ? ok({ cmd: "memory.restore", id: raw.id, at: raw.at as number }) : fail("memory.restore.at must be the time the version was lost");
+    case "memory.importable": case "memory.export": return ok({ cmd: raw.cmd });
     case "memory.import":
       return typeof raw.from === "string" && /^[a-z0-9-]{1,40}$/.test(raw.from) ? ok({ cmd: "memory.import", from: raw.from }) : fail("memory.import.from must name a program to bring memory from");
-    case "memory.account": case "memory.account.on": case "memory.account.accept": return ok({ cmd: raw.cmd });
-    case "memory.account.allow":
-      return typeof raw.computer === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(raw.computer) ? ok({ cmd: "memory.account.allow", computer: raw.computer }) : fail("memory.account.allow needs the id of a computer");
+    case "memory.account": case "memory.account.restart": return ok({ cmd: raw.cmd });
+    case "memory.account.unlock":
+      if (typeof raw.id !== "string" || !RECORD_ID.test(raw.id)) return fail("memory.account.unlock needs the id of a cloud session's ask");
+      return typeof raw.code === "string" && READABLE_CODE.test(raw.code) ? ok({ cmd: "memory.account.unlock", id: raw.id, code: raw.code }) : fail("memory.account.unlock needs the code the person checked");
+    case "memory.cloud.unlock": return cloudUnlock(raw);
+    case "memory.cloud.records": return cloudRecords(raw);
+    case "memory.cloud.refused":
+      return typeof raw.id === "string" && RECORD_ID.test(raw.id) && typeof raw.reason === "string" && raw.reason.trim() && raw.reason.length <= REASON_MOST ? ok({ cmd: "memory.cloud.refused", id: raw.id, reason: raw.reason }) : fail("memory.cloud.refused needs the record and the reason");
     case "memory.extract":
       if (raw.mode !== undefined && raw.mode !== "off" && raw.mode !== "rules" && raw.mode !== "model") return fail("memory.extract.mode must be off, rules or model");
       return ok({ cmd: "memory.extract", ...(raw.mode ? { mode: raw.mode } : {}) });
@@ -491,13 +612,15 @@ function validateOne(raw: unknown): Result<Command> {
       if (typeof raw.enabled !== "boolean") return fail("plugin.toggle.enabled must be true or false");
       return ok({ cmd: "plugin.toggle", id: raw.id, enabled: raw.enabled });
     case "memory.pending":
-      if (raw.action !== undefined && raw.action !== "accept" && raw.action !== "reject") return fail("memory.pending.action must be accept or reject");
-      if (raw.action !== undefined && !isId(raw.id)) return fail("memory.pending needs an id to accept or reject");
+      if (raw.action !== undefined && raw.action !== "accept" && raw.action !== "reject" && raw.action !== "compare" && raw.action !== "stop") return fail("memory.pending.action must be accept, reject, compare or stop");
+      if (raw.action !== undefined && !isId(raw.id)) return fail("memory.pending needs an id to accept, reject, compare or stop");
       return ok({ cmd: "memory.pending", ...(raw.action ? { action: raw.action } : {}), ...(typeof raw.id === "string" ? { id: raw.id } : {}) });
     case "skill.review":
       if (raw.id !== undefined && !isId(raw.id)) return fail("skill.review.id must be an id");
-      if (raw.id !== undefined && typeof raw.accept !== "boolean") return fail("skill.review.accept must be true or false");
-      return ok({ cmd: "skill.review", ...(typeof raw.id === "string" ? { id: raw.id, accept: raw.accept as boolean } : {}) });
+      if (raw.compare !== undefined && (raw.compare !== true || raw.id === undefined)) return fail("skill.review.compare must be true, with an id");
+      if (raw.stop !== undefined && (raw.stop !== true || raw.id === undefined)) return fail("skill.review.stop must be true, with an id");
+      if (raw.id !== undefined && raw.compare === undefined && raw.stop === undefined && typeof raw.accept !== "boolean") return fail("skill.review.accept must be true or false");
+      return ok({ cmd: "skill.review", ...(typeof raw.id === "string" ? (raw.compare === true ? { id: raw.id, compare: true as const } : raw.stop === true ? { id: raw.id, stop: true as const } : { id: raw.id, accept: raw.accept as boolean }) : {}) });
     case "skill.rollback":
       if (raw.id !== undefined && !isId(raw.id)) return fail("skill.rollback.id must be an id");
       return ok({ cmd: "skill.rollback", ...(typeof raw.id === "string" ? { id: raw.id } : {}) });
@@ -533,6 +656,10 @@ function validateOne(raw: unknown): Result<Command> {
       if (raw.limit !== undefined && (typeof raw.limit !== "number" || !Number.isInteger(raw.limit) || raw.limit < 1 || raw.limit > 20)) return fail("schedule.runs.limit must be a whole number from 1 to 20");
       return ok({ cmd: "schedule.runs", id: raw.id, ...(raw.limit !== undefined ? { limit: raw.limit } : {}) });
     }
+    case "import.sources": return ok({ cmd: "import.sources" });
+    case "export":
+      if (!isId(raw.id)) return fail("export needs an id");
+      return (EXPORT_FORMATS as readonly unknown[]).includes(raw.format) ? ok({ cmd: "export", id: raw.id, format: raw.format as ExportFormat }) : fail(`export.format must be one of ${EXPORT_FORMATS.join(", ")}`);
     case "fork":
       if (!isId(raw.id)) return fail("fork needs an id");
       return ok({ cmd: "fork", id: raw.id });
@@ -549,6 +676,7 @@ function validateOne(raw: unknown): Result<Command> {
       if (raw.folder !== undefined && !isId(raw.folder)) return fail("new.folder must be an id");
       return ok({ cmd: "new", ...(typeof raw.folder === "string" ? { folder: raw.folder } : {}) });
     case "import": {
+      if (raw.from !== undefined) return typeof raw.from === "string" && /^[a-z0-9-]{1,40}$/.test(raw.from) && raw.ids === undefined ? ok({ cmd: "import", from: raw.from }) : fail("import.from must name a program to bring conversations from");
       if (raw.ids === undefined) return ok({ cmd: "import" });
       if (!Array.isArray(raw.ids) || raw.ids.length > 50 || raw.ids.some((x) => !isId(x))) return fail("import.ids must be up to 50 ids");
       return ok({ cmd: "import", ids: raw.ids as string[] });
@@ -584,7 +712,6 @@ function validateOne(raw: unknown): Result<Command> {
   }
 }
 
-/** `when` of a schedule command: one of the three forms, with the numbers checked. Or why not. */
 function whenOf(v: unknown): ScheduleWhen | string {
   const w = (typeof v === "object" && v !== null ? v : {}) as Record<string, unknown>;
   const time = (x: unknown): x is number => typeof x === "number" && Number.isFinite(x) && x >= 0;

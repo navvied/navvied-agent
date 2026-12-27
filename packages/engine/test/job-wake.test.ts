@@ -1,19 +1,28 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import type { ModelRequest } from "../src/types.ts";
-import { HOOK_MS, cleanupAll, prompt, rig, until, wait, type Step } from "./helpers.ts";
+import { HOOK_MS, cleanupAll, prompt, rig, until, wait, type Step, toldTo } from "./helpers.ts";
 
 afterAll(cleanupAll, HOOK_MS);
 const node = (code: string): string => `${JSON.stringify(process.execPath.replaceAll("\\", "/"))} -e ${JSON.stringify(code)}`;
 const lastUser = (req: ModelRequest): string => { const m = [...req.messages].reverse().find((x) => x.role === "user"); return typeof m?.content === "string" ? m.content : (m?.content ?? []).map((p) => (p.type === "text" ? p.text : "")).join(""); };
 const woken = (r: ReturnType<typeof rig>): string[] => r.of("user").map((u) => u.text).filter((t) => t.startsWith("[job"));
 
-/** The model starts one background command on the first message and says nothing more until it is woken. */
 const starts = (command: string, extra: Record<string, unknown> = {}) => (req: ModelRequest, n: number): Step => {
   if (req.messages.at(-1)?.role === "tool") return { text: "started" };
   return lastUser(req).startsWith("[job") ? { text: "saw it" } : n === 0 ? { calls: [{ name: "Bash", args: { command, run_in_background: true, ...extra } }] } : { text: "ok" };
 };
 
 describe("a command that ended wakes an idle conversation", () => {
+  test("past the most wakes in a row the person is told once that news waits, however many commands end after that", async () => {
+    const three = (n: number): Step => ({ calls: [1, 2, 3].map((k) => ({ name: "Bash", args: { command: node(`setTimeout(() => console.log('t${n}-${k}'), ${k * 80})`), run_in_background: true } })) });
+    const r = rig((req, n) => (req.messages.at(-1)?.role === "tool" ? { text: "started" } : three(n)), { wake: true, wakeGapMs: 0 });
+    await r.turn(prompt("go", { mode: "auto" }));
+    await r.when(() => r.of("notice").some((e) => e.msg.startsWith("Paused after")));
+    await wait(800);
+    expect(r.of("notice").filter((e) => e.msg.startsWith("Paused after"))).toHaveLength(1);
+    r.cleanup();
+  }, 30_000);
+
   test("the model is told what finished, with the end of its output, without anybody typing", async () => {
     const r = rig(starts(node("setTimeout(() => console.log('build ok'), 300)")), { wake: true });
     await r.turn(prompt("build it", { mode: "auto" }));
@@ -22,8 +31,7 @@ describe("a command that ended wakes an idle conversation", () => {
     expect(note).toMatch(/^\[job1 finished: exit 0, \d\.\d s; BashOutput job1 for the rest\]\nbuild ok$/);
     expect(lastUser(r.provider.requests.at(-1)!)).toBe(note!);
     expect(r.text()).toContain("saw it");
-    // The note was the news: the model is not told a second time in the request itself.
-    expect(r.provider.requests.at(-1)!.system).not.toContain("[job1 finished");
+    expect(JSON.stringify(r.provider.requests.at(-1)!.messages).split("[job1 finished")).toHaveLength(2);
     r.cleanup();
   }, 20_000);
 
@@ -34,7 +42,7 @@ describe("a command that ended wakes an idle conversation", () => {
     expect(r.of("done").length).toBe(1);
     expect(woken(r)).toEqual([]);
     await r.turn(prompt("and now?", { mode: "auto" }));
-    expect(r.provider.requests.at(-1)!.system).toContain("[job1 finished");
+    expect(toldTo(r.provider.requests.at(-1)!)).toContain("[job1 finished");
     r.cleanup();
   }, 20_000);
 
@@ -48,7 +56,7 @@ describe("a command that ended wakes an idle conversation", () => {
     await wait(500);
     expect(r.of("done").length).toBe(1);
     expect(woken(r)).toEqual([]);
-    expect(r.provider.requests.at(-1)!.system).toContain("[job1 finished: exit 0");
+    expect(toldTo(r.provider.requests.at(-1)!)).toContain("[job1 finished: exit 0");
     r.cleanup();
   }, 20_000);
 
@@ -65,7 +73,6 @@ describe("a command that ended wakes an idle conversation", () => {
   test("a turn that was cancelled is not followed by a wake: the news waits for the person", async () => {
     const r = rig((req, n) => (req.messages.at(-1)?.role === "tool" ? { text: "x", delayMs: 5000 } : n === 0 ? { calls: [{ name: "Bash", args: { command: node("console.log('quick')"), run_in_background: true } }] } : { text: "ok" }), { wake: true });
     r.send(prompt("go", { mode: "auto" }));
-    // The model's request is not an event of the engine, so this one is looked for.
     await until(() => r.provider.requests.length >= 2, 15_000);
     await r.when(() => r.of("job").some((e) => e.id === "job1" && e.status === "done"));
     r.send({ cmd: "cancel" });
@@ -73,7 +80,7 @@ describe("a command that ended wakes an idle conversation", () => {
     await wait(300);
     expect(woken(r)).toEqual([]);
     await r.turn(prompt("again", { mode: "auto" }));
-    expect(r.provider.requests.at(-1)!.system).toContain("[job1 finished: exit 0");
+    expect(toldTo(r.provider.requests.at(-1)!)).toContain("[job1 finished: exit 0");
     r.cleanup();
   }, 20_000);
 

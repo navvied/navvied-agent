@@ -2,6 +2,11 @@
 import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { secretNames } from "../../engine/src/child-env.ts";
+import { compareCommand } from "./compare.ts";
+import { measureCommand } from "./measure.ts";
+import { weighCommand } from "./weigh.ts";
+import { lightCommand } from "./light.ts";
 import { agentsDir, listAdapters, loadAdapter, type Adapter } from "./adapter.ts";
 import { footprint } from "./footprint.ts";
 import { keptFolder, recheck } from "./kept.ts";
@@ -19,6 +24,8 @@ import { CLI, TASKS, agentWorld, codeTool, option } from "./world.ts";
 const USAGE = `navvied-eval — measure a coding agent on real tasks
 
   navvied-eval list
+  navvied-eval compare | measure | weigh      a changed skill or lesson; memory, lessons and team; prompt size and reading time (each says its own options)
+  navvied-eval light api | idle | soak        response times, idle memory and size, memory and processor over hours (each says its own options)
   navvied-eval validate [--tasks a,b] [--slow]      every task must fail untouched and pass with its reference solution
   navvied-eval run --model <name> [--model <name> …] [--tasks a,b] [--repeat n] [--out results.jsonl] [--cli "<command>"]
   navvied-eval run --mock oracle|code|lazy|tamper|leave|crash|hang [--tasks a,b] …   a scripted model: tries the tasks and the harness
@@ -127,7 +134,7 @@ export async function main(argv: string[]): Promise<number> {
             for (const model of label && meter ? [label] : models) {
               const name = arms.length > 1 ? `${model}:${arm}` : model;
               for (let i = 0; i < repeat; i++) {
-                const run = await runTask(task, { command, ...(keepFailed ? { keepFailed } : {}), ...(media ? { media } : {}), ...(meter ? { label: name, ...(agent ? { model: modelId! } : {}), env: world, meter, key: key ?? "none", ...(trace ? { trace: resolve(trace) } : {}), ...(tag?.prompt ? { traceName: tag.prompt } : {}), ...(agent ? { agent } : { agentEnv: (base: string) => ({ NAVVIED_BASE_URL: base }) }) } : { model }) });
+                const run = await runTask(task, { command, ...(keepFailed ? { keepFailed } : {}), ...(media ? { media } : {}), ...(meter ? { label: name, ...(agent ? { model: modelId! } : {}), env: world, meter, key: key ?? "none", ...(trace ? { trace: resolve(trace) } : {}), ...(tag?.prompt ? { traceName: tag.prompt } : {}), ...(agent ? { agent } : { agentEnv: (base: string) => ({ NAVVIED_BASE_URL: base }) }) } : { model, env: keysHeld() }) });
                 // A run cut off by the limit on tokens is not a measurement of the model.
                 if (meter?.exhausted()) { process.stderr.write(`stopped: the limit of ${maxTokens?.toLocaleString("en-US")} tokens was reached during ${task.id}; that run is not counted\n`); stopped = true; break runs; }
                 const r = tag ? tagged(tag, run) : run;
@@ -153,6 +160,10 @@ export async function main(argv: string[]): Promise<number> {
       if (lane) return !stopped && laneResults.every((r) => r.reason === "skipped" || r.verdict.flags.includes("solved")) ? 0 : 1;
       return results.every((r) => r.passed || r.reason === "skipped") ? 0 : 1;
     }
+    case "compare": return compareCommand(rest);
+    case "measure": return measureCommand(rest);
+    case "weigh": return weighCommand(rest);
+    case "light": return lightCommand(rest);
     case "agents": {
       const dir = agentsDir(process.env);
       const found = listAdapters(dir);
@@ -190,5 +201,7 @@ export async function main(argv: string[]): Promise<number> {
     default: process.stderr.write(USAGE); return command ? 2 : 0;
   }
 }
+
+const keysHeld = (): Record<string, string> => Object.fromEntries(secretNames(process.env).flatMap((name) => (process.env[name] ? [[name, process.env[name]!]] : [])));
 
 if (import.meta.main) process.exit(await main(process.argv.slice(2)));

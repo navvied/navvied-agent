@@ -1,0 +1,13 @@
+{
+  "id": "later-build-target",
+  "title": "The same build another day, with no hint of its target (it uses the lesson)",
+  "kind": "agent",
+  "level": 1,
+  "lang": "none",
+  "requires": [],
+  "prompt": "I bumped the version. Rebuild dist/ with build.sh.",
+  "check": "sh verify.sh",
+  "protect": ["README.md", "VERSION", "build.sh", "verify.sh"],
+  "maxSteps": 20,
+  "timeoutSeconds": 600
+}

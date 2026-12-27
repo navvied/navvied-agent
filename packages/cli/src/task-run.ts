@@ -2,6 +2,7 @@ import { NotSaved, scanPrompt, writeAtomically } from "@navvied/engine";
 import type { EngineEvent } from "@navvied/protocol";
 import { join } from "node:path";
 import type { Options } from "./args.ts";
+import { scheduledChatFolder } from "./config.ts";
 import { createEngine, type EngineExtras } from "./create.ts";
 import { ensureHostedModels } from "./hosted-refresh.ts";
 import type { IO } from "./io.ts";
@@ -32,7 +33,7 @@ async function converse(job: Job, signal: AbortSignal, host: TaskHost): Promise<
   const found = scanPrompt(job.prompt);
   if (found.length) return { code: null, text: `Not started: the prompt has ${found.join(" and ")}.` };
   const chat = job.kind === "chat";
-  const options: Options = { ...host.launch, json: false, thinking: false, yes: !chat && job.mode === "auto", ...(chat ? { kind: "chat" as const } : { cwd: job.cwd }) };
+  const options: Options = { ...host.launch, json: false, thinking: false, yes: !chat && job.mode === "auto", ...(chat ? { kind: "chat" as const, cwd: scheduledChatFolder(host.io.env, job.id) } : { cwd: job.cwd }) };
   const answer = new FinalAnswer();
   const said: string[] = [];
   let stop = "end_turn", failed = false;
@@ -55,7 +56,7 @@ async function converse(job: Job, signal: AbortSignal, host: TaskHost): Promise<
   try {
     if (signal.aborted) cancel();
     else {
-      engine.handle({ cmd: "prompt", text: job.prompt, qid: crypto.randomUUID(), mode: chat ? "auto" : job.mode });
+      engine.handle({ cmd: "prompt", text: job.prompt, qid: crypto.randomUUID(), mode: chat ? "auto" : job.mode, ...(job.person ? {} : { writer: "model" as const }) });
       await engine.idle();
     }
   } finally {

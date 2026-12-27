@@ -7,6 +7,8 @@ import { doctorCommand } from "./commands/doctor.ts";
 import { acpCommand } from "./commands/acp.ts";
 import { guardCommand } from "./commands/guard.ts";
 import { scheduleCommand } from "./commands/schedule.ts";
+import { trustCommand } from "./commands/trust.ts";
+import { LOG_KEPT, keepEngineLog } from "./engine-log.ts";
 import { pluginCommand } from "./commands/plugin.ts";
 import { webCommand } from "./commands/web.ts";
 import { updateCommand } from "./commands/update.ts";
@@ -35,6 +37,8 @@ export async function main(argv: readonly string[], io: IO = processIO()): Promi
 
 async function carryOut(argv: readonly string[], io: IO): Promise<number> {
   if (argv[0] === "sandbox-run") return runSandboxHelper(argv.slice(1));
+  if (argv[0] === "compare-versions") return (await import("../../eval/src/unasked.ts")).compareVersionsCommand(argv.slice(1), selfArgv());
+  if (argv[0] === "compare-check") return (await import("../../eval/src/unasked.ts")).compareCheckCommand(argv[1]);
   if (argv[0] === "askpass") return askpassCommand(argv.slice(1).join(" "), io);
   if (process.platform === "win32") useSandboxHelper(selfArgv());
   const parsed = parseArgs(argv);
@@ -52,6 +56,7 @@ async function carryOut(argv: readonly string[], io: IO): Promise<number> {
     case "guard": return guardCommand(options, env);
     case "schedule": return scheduleCommand(prompt, options, env);
     case "plugin": return pluginCommand(prompt, options, env);
+    case "trust": return trustCommand(prompt, options, env);
     case "models": return modelsCommand(options, env);
     case "init": await ensureGuestModels(env, options); return chatCommand(prompt, { ...options, providers: true }, env);
     case "update": return updateCommand(prompt, env);
@@ -63,6 +68,7 @@ async function carryOut(argv: readonly string[], io: IO): Promise<number> {
     case "serve": if (options.a2a && !options.http) return serveA2aCommand(options, env);
       if (options.http) await ensureGuestModels(env, options); return options.http ? serveHttpCommand(options, env) : serveCommand(options, env);
     case "engine":
+      if (prompt === undefined && env.env[LOG_KEPT] !== "1") return keepEngineLog([...selfArgv(), ...argv], env.env);
       if (prompt === undefined) await ensureGuestModels(env, options);
       return engineCommand(prompt, options, env);
     case "web": return webCommand(options, env);

@@ -1,10 +1,11 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { SkillBook, keep, loadSkills } from "@navvied/engine";
 import { createHub } from "../src/commands/hub.ts";
-import { configPath, skillLedgerPath, skillTrustPath } from "../src/config.ts";
-import { SkillTrust, activeSkills, PluginState, projectSkillDirs } from "../src/plugins.ts";
+import { configPath, skillLedgerPath } from "../src/config.ts";
+import { activeSkills, PluginState, projectSkillDirs } from "../src/plugins.ts";
+import { projectTrustFor } from "../src/project-trust.ts";
 import { pluginStatePath } from "../src/config.ts";
 import { SKILL_FOLDERS } from "../src/presets.ts";
 import { fakeIO, remove, startMockModel, tempDir, until } from "./helpers.ts";
@@ -23,6 +24,7 @@ function open(config: object = { models: {} }) {
   const env = { HOME: state, XDG_STATE_HOME: state, XDG_CONFIG_HOME: state, NAVVIED_BASE_URL: mock.url, NAVVIED_MODEL: "mock-model", NAVVIED_WINDOW: "100000" };
   mkdirSync(dirname(configPath(env)), { recursive: true });
   writeFileSync(configPath(env), JSON.stringify(config));
+  projectTrustFor(env).trustFolder(work, true);
   const hub = createHub({ json: false, yes: false, thinking: false, cwd: work } as never, fakeIO({ env }).io, { watch: false });
   const got: Ev[] = [];
   hub.attach({ send: (line) => { got.push(JSON.parse(String(line))); } }, 0);
@@ -83,7 +85,7 @@ describe("skills that wait for the person, and the way back (skill.review, skill
     await until(() => o.got.some((e) => e.ev === "skill.review"));
     const waiting = (o.last("skill.review") as unknown as { items: { id: string; kind: string; findings?: string[] }[] }).items;
     expect(waiting).toMatchObject([{ id: "trust:notes", kind: "trust", findings: ["a download piped into a shell"] }]);
-    const trust = new SkillTrust(skillTrustPath(o.env));
+    const trust = projectTrustFor(o.env);
     const state = new PluginState(pluginStatePath(o.env));
     const dirsOf = { project: projectSkillDirs(o.work) };
     expect(activeSkills(state, dirsOf, trust)[0]!.trusted).toBe(false);
@@ -118,4 +120,39 @@ describe("where project skills are read from", () => {
     expect(loadSkills({ project: projectSkillDirs(root) }).find((s) => s.name === "same")!.description).toBe(`outer ${SKILL_FOLDERS.at(-1)}`);
     expect(SKILL_FOLDERS.at(-1)).toBe(".navvied/skills");
   });
+});
+
+describe("comparing a waiting lesson from the review, through the hub", () => {
+  test.skipIf(process.platform === "win32")("stop answers at once with the list the terminal waits for, and the hub's end waits until the comparison has stopped", async () => {
+    const marks = tempDir(); dirs.push(marks);
+    const script = join(marks, "compare.ts"), pidFile = join(marks, "pid");
+    writeFileSync(script, `import { writeFileSync } from "node:fs";\nconst child = Bun.spawn(["sleep", "300"]);\nwriteFileSync(${JSON.stringify(pidFile)}, String(child.pid));\nawait Bun.sleep(300_000);\n`);
+    const { work, hub, got, send, last } = open({ models: {}, skills: { compare: { command: [process.execPath, script], free: true } } });
+    const lesson = () => keep({ project: join(work, ".navvied", "memory.md") }, { action: "add", scope: "project", text: "The suite needs a clean tree.", kind: "lesson", evidence: "passed: bun test" }, { today: "2026-12-24", origin: "self", stage: true });
+    lesson();
+    const waitingId = async (): Promise<string> => { send({ cmd: "memory.pending" }); await until(() => got.some((e) => e.ev === "memory.pending")); return (last("memory.pending").items as { id: string }[])[0]!.id; };
+    const started = async (id: string): Promise<number> => {
+      rmSync(pidFile, { force: true });
+      send({ cmd: "memory.pending", action: "compare", id });
+      await until(() => existsSync(pidFile) && readFileSync(pidFile, "utf8").length > 0, 20_000);
+      return Number(readFileSync(pidFile, "utf8"));
+    };
+    const id = await waitingId();
+    const first = await started(id);
+    expect((last("memory.pending").items as { id: string; comparing?: true }[]).find((i) => i.id === id)?.comparing).toBe(true);
+    const before = got.length;
+    send({ cmd: "memory.pending", action: "stop", id });
+    expect(got.slice(before).map((e) => e.ev)).toEqual(["notice", "memory.pending"]);
+    await until(() => { try { process.kill(first, 0); return false; } catch { return true; } }, 20_000);
+    expect((last("memory.pending").items as { comparing?: true }[]).some((i) => i.comparing), "the list after Stop no longer says it is being compared").toBe(false);
+    await until(() => { const items = last("memory.pending").items as { id: string }[]; return items.length === 1 && items[0]!.id !== id; }, 20_000);
+    const secondId = (last("memory.pending").items as { id: string }[])[0]!.id;
+    const second = await started(secondId);
+    const stopping = hub.stop();
+    const whileStopping = got.length;
+    send({ cmd: "skill.review", id: "x1", compare: true });
+    expect(got.slice(whileStopping).map((e) => [e.ev, e.msg]), "nothing new is compared while the hub stops, and nothing is said").toEqual([]);
+    await stopping;
+    expect(() => process.kill(second, 0), "the comparison's programs are gone when the hub has stopped").toThrow();
+  }, 60_000);
 });

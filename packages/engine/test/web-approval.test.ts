@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { pages } from "../src/tools/web-cache.ts";
 import { web } from "../src/tools/web-guard.ts";
-import { systemPrompt } from "../src/prompt.ts";
+import { stepContext, tellsDate } from "../src/prompt.ts";
 import type { ModelRequest } from "../src/types.ts";
 import { cleanupAll, prompt, rig, until } from "./helpers.ts";
 
@@ -105,9 +105,11 @@ describe("the names a model uses", () => {
 });
 
 describe("the small prompt", () => {
-  test("carries the date only when a web tool is offered", () => {
-    const base = { cwd: "/w", platform: "linux", date: "2026-11-19", small: true };
-    expect(systemPrompt({ ...base, tools: ["Bash", "WebSearch"] }, "auto")).toContain("Date: 2026-11-19.");
-    expect(systemPrompt({ ...base, tools: ["Bash", "Read"] }, "auto")).not.toContain("2026-11-19");
+  test("is told the date only when a web tool is offered", () => {
+    expect(tellsDate(true, false, ["Bash", "WebSearch"])).toBe(true);
+    expect(tellsDate(true, false, ["Bash", "Read"])).toBe(false);
+    expect(tellsDate(false, false, ["Bash"])).toBe(true);
+    expect(tellsDate(true, true, ["Bash"])).toBe(true);
+    expect(stepContext({ date: "2026-11-19" }, true)).toContain("Date: 2026-11-19.");
   });
 });

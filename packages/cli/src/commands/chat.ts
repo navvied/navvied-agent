@@ -1,38 +1,49 @@
 import { showWarningsOn } from "../screen-warnings.ts";
-import { NotSaved, STATE_WORDS, expandCommand, findCommand } from "@navvied/engine";
+import { NotSaved, STATE_WORDS, homeFrom } from "@navvied/engine";
 import type { ToHub } from "../providers/link.ts";
 import { resolve } from "node:path";
-import { PERM_MODES, encodeQr, qrText, type AgentInfo, type CheckpointInfo, type EngineEvent, type PermMode, type TeamInfo } from "@navvied/protocol";
+import { PERM_MODES, encodeQr, qrText, agentTurn, type AgentAskInfo, type CheckpointInfo, type EngineEvent, type MemoryHeld, MEMORY_PAGE_MOST, type PermMode } from "@navvied/protocol";
 import type { Options } from "../args.ts";
 import { MODE_LABEL, renderBanner } from "../banner.ts";
-import { customCommands, PluginState, SkillTrust } from "../plugins.ts";
+import { customCommands, PluginState } from "../plugins.ts";
+import { projectTrustFor } from "../project-trust.ts";
 import { lookRefusal } from "../look.ts";
-import { accountPath, configPath, pluginStatePath, skillTrustPath, computerKeyPath, hostedModelsPath, isConfigured, loadConfig, updateStampPath } from "../config.ts";
+import { accountPath, configPath, personalFolder, pluginStatePath, computerKeyPath, hostedModelsPath, isConfigured, loadConfig, updateStampPath } from "../config.ts";
 import { DEFAULT_SERVER, readAccount } from "../account.ts";
 import { ensureHostedModels } from "../hosted-refresh.ts";
-import { savedComputerId } from "../computer-identity.ts";
+import { computerIdentity, savedComputerId } from "../computer-identity.ts";
 import { login, signOutScreen } from "../login-ui.ts";
 import { autoUpdate } from "./auto-update.ts";
 import { makeSuggest } from "../complete.ts";
 import { SLASH_COMMANDS } from "../slash.ts";
-import { askApproval, askPlan } from "../approval-ui.ts";
+import { slashTarget } from "../slash-line.ts";
+import { BackgroundNotices } from "../background-notices.ts";
+import { askAgentRequest, askApproval, askPlan, newRequests } from "../approval-ui.ts";
 import { answeredLines, askQuestions } from "../question-ui.ts";
 import { effortLabel, effortRows, modelRows } from "../model-ui.ts";
 import { openScreen } from "../open-screen.ts";
 import { Presenter } from "../presenter.ts";
 import { hubMenus } from "./hub-menus.ts";
 import { listComputers } from "../account-client.ts";
+import { agentLines, crewScreen, type CrewPort } from "../crew-screen.ts";
+import { awayPorts } from "../crew-ports.ts";
+import { Kit } from "../providers/kit.ts";
+import { talkToComputer } from "../relay-client.ts";
+import { relayUrlFor } from "../computer.ts";
 import { askToPair } from "./web.ts";
 import { showDevices } from "../devices-ui.ts";
 import { launchOf } from "../conversation.ts";
 import { EngineWindow } from "../engine-window.ts";
-import { ensureFile, memoryPathsFor, memoryRows } from "../memory-ui.ts";
+import { UNDO_REMEMBERED, memoryListed, rememberedText, undoRemembered } from "../memory-screen.ts";
+import { EXPORT_ROW, accountMemoryRows, writeExport } from "../memory-ui.ts";
 import { VERSION } from "../help.ts";
+import { COPY_WORDS } from "../copy-words.ts";
 import type { Dock, IO } from "../io.ts";
 import { expandMentions, extractAttachments, previewChips } from "../mentions.ts";
 import { Renderer, ago, paint } from "../render.ts";
 import { currentTheme, resolveTheme, setTheme } from "../theme.ts";
 import { EXIT } from "./run.ts";
+import { columnsOf } from "../tui/columns.ts";
 
 const NAMES_ITS_OWN_FILE = /^(Read|Wrote|Changed|Could not (read|write|change))\b/;
 
@@ -47,16 +58,6 @@ function stepsText(log: readonly { title: string; mark: string; ms?: number; inp
   }).join("\n\n");
 }
 
-const matchesThere = (code: string): string => `Code ${code}. Check it matches that computer.`;
-function sharedRows(a: Extract<EngineEvent, { ev: "memory.account" }>): { label: string; hint: string; cmd?: Record<string, string> }[] {
-  if (a.state === "off") return [{ label: "Share notes for you on all your computers", hint: "Locked so only your computers can read them.", cmd: { cmd: "memory.account.on" } }];
-  if (a.state === "waiting") return [{ label: "Waiting to be allowed on another computer", hint: a.code ? `This computer's code: ${a.code}` : "" }];
-  if (a.state === "offer") return [{ label: `Use the notes ${a.from?.name ?? "another computer"} shares`, hint: matchesThere(a.from?.code ?? ""), cmd: { cmd: "memory.account.accept" } }];
-  if (a.state === "on") return [{ label: "Shared on all your computers", hint: `${a.records ?? 0} notes for you` }, ...(a.asking ?? []).map((p) => ({ label: `Allow ${p.name}`, hint: matchesThere(p.code), cmd: { cmd: "memory.account.allow", computer: p.computer } }))];
-  return [];
-}
-
-const agentHint = (a: { team?: string; leader?: boolean; on: boolean; busy: boolean }): string => `${a.team ? `${a.leader ? "Leads" : "In"} ${a.team}, ` : ""}${a.on ? (a.busy ? "working" : "on") : "off"}`;
 
 export const CHAT_HELP = `Commands
 ${SLASH_COMMANDS.map((c) => `  ${`/${c.name}${c.args ? ` ${c.args}` : ""}`.padEnd(24)}${c.desc}`).join("\n")}
@@ -84,6 +85,7 @@ export async function chatCommand(initial: string | undefined, options: Options,
   let before: PermMode = mode === "plan" ? "auto" : mode;
   let busy = false;
   let approval: string | undefined;
+  const asksShown = new Set<string>();
   let proposed = false;
   let capsNow: Extract<EngineEvent, { ev: "caps" }> | undefined;
   let capsFor: string | undefined;
@@ -111,10 +113,13 @@ export async function chatCommand(initial: string | undefined, options: Options,
   let atRest = (): void => {};
   const heldBack: string[] = [];
   const sayBetweenReplies = (text: string): void => { if (busy) heldBack.push(text); else say(text); };
+  const notices = new BackgroundNotices();
   const emit = (e: EngineEvent): void => {
-    if ((e as { bg?: string }).bg !== undefined) {
-      if (e.ev === "done") say(`${paint(io.color, "cyan", "✓")} A conversation finished in the background. /resume opens it.`);
-      else if (e.ev === "approval" || e.ev === "question") say(`${paint(io.color, "yellow", "!")} A conversation in the background waits for your answer. /resume opens it.`);
+    notices.learn(e);
+    const bg = (e as { bg?: string }).bg;
+    if (bg !== undefined) {
+      const notice = notices.noticeOf(e, bg);
+      if (notice) say(`${notice.tone === "done" ? paint(io.color, "cyan", "✓") : paint(io.color, "yellow", "!")} ${notice.text}`);
       return;
     }
     if (e.ev === "session" || e.ev === "loaded") { busy = false; approval = undefined; conversation = e.id; }
@@ -144,7 +149,7 @@ export async function chatCommand(initial: string | undefined, options: Options,
     if (e.ev === "device.added") { warn(`${e.title}. ${e.said}`); return; }
     if (e.ev === "computer.notice") { warn(e.said); return; }
     if (e.ev === "look") { setTheme(resolveTheme({ theme: e.theme, accent: e.accent }, io.env)); dock?.refresh(); return; }
-    if (e.ev === "copy") say(paint(io.color, "dim", e.state === "made" ? "This conversation works in a copy of the project, because another conversation is working in this folder. /merge brings its changes into the folder; /discard deletes them." : e.state === "merged" ? `Merged into the folder: ${e.files?.join(", ") || "nothing had changed"}.` : e.state === "dropped" ? "The copy was discarded." : `Nothing was merged: ${e.files?.length ? `${e.files.join(", ")} changed in both places` : e.said ?? "the folder has changes that are in the way"}.`));
+    if (e.ev === "copy") say(paint(io.color, "dim", e.state === "made" ? COPY_WORDS.made : e.state === "merged" ? `Merged into the folder: ${e.files?.join(", ") || "nothing had changed"}.` : e.state === "dropped" ? "The copy was discarded." : `Nothing was merged: ${e.files?.length ? `${e.files.join(", ")} changed in both places` : e.said ?? "the folder has changes that are in the way"}.`));
     if (e.ev === "queued" && e.place !== undefined) say(paint(io.color, "dim", e.place > 1 ? `Waiting for its turn: ${e.place - 1} ahead.` : "Waiting for its turn. It starts when another conversation is done."));
     if (e.ev === "taken") busy = true;
     if (menus?.onEvent(e)) return;
@@ -154,6 +159,7 @@ export async function chatCommand(initial: string | undefined, options: Options,
       const before = capsNow;
       capsNow = e;
       modes = e.modes;
+      if (!before && e.agents && presenter && io.choose) command({ cmd: "agents.list" });
       const was = before?.models?.find((m) => m.current), now = e.models?.find((m) => m.current);
       const sameConversation = capsFor === conversation;
       capsFor = conversation;
@@ -172,12 +178,13 @@ export async function chatCommand(initial: string | undefined, options: Options,
     if (e.ev === "usage") { context = { ctx: e.ctx, win: e.win }; dock?.refresh(); }
     if (e.ev === "approval") { approval = e.id; if (presenter && io.choose) void answerApproval(e); }
     if (e.ev === "question" && presenter && io.choose) void answerQuestion(e);
+    if (e.ev === "agent.asks" && presenter && io.choose) for (const ask of newRequests(asksShown, e.items)) void answerAgentAsk(ask);
     if (e.ev === "plan_proposal") proposed = true;
     if (e.ev === "schedule.ran") say(`${e.code === 0 ? paint(io.color, "cyan", "✓") : paint(io.color, "yellow", "!")} ${STATE_WORDS.scheduledEnd(e.id, e.code, e.said)}${e.file ? `\n  ${paint(io.color, "dim", `kept in ${e.file}`)}` : ""}`);
     if (e.ev === "checkpoints") { listed = e.items; if (checkpointsAsked) { checkpointsAsked = false; void chooseCheckpoint(e.items); } }
     if (e.ev === "found" && searchAsked === e.query) { searchAsked = undefined; void chooseHit(e.query, e.items); }
     if (e.ev === "sessions" && listAsked) { listAsked = false; void menus?.conversations(e.items); }
-    if (e.ev === "loaded") { const steps = (e.from ?? 0) + (e.items?.filter((i) => i.k !== "summary").length ?? 0), shown = e.items?.filter((i) => i.k !== "summary") ?? []; say(`${paint(io.color, "cyan", "✓")} Opened ${e.items ? `a conversation of ${steps} step${steps === 1 ? "" : "s"}` : "a conversation"}. Your next message continues it.${shown.length ? `\n${shown.slice(-4).map((i) => paint(io.color, "dim", `  ${i.k === "user" ? "you" : i.k === "assistant" ? "navvied" : "tool"}: ${i.text.replace(/\s+/g, " ").slice(0, 100)}`)).join("\n")}` : ""}`); }
+    if (e.ev === "loaded") { const steps = (e.from ?? 0) + (e.items?.filter((i) => i.k !== "summary").length ?? 0), shown = e.items?.filter((i) => i.k !== "summary") ?? []; say(`${paint(io.color, "cyan", "✓")} Opened ${e.items ? `a conversation of ${steps} step${steps === 1 ? "" : "s"}` : "a conversation"}. Your next message continues it.${shown.length && !presenter ? `\n${shown.slice(-4).map((i) => { const turn = i.k === "user" ? agentTurn(i.text, i.from) : { text: i.text }; return paint(io.color, "dim", `  ${i.k === "user" ? turn.name ?? "you" : i.k === "assistant" ? "navvied" : "tool"}: ${turn.text.replace(/\s+/g, " ").slice(0, 100)}`); }).join("\n")}` : ""}`); }
     if (e.ev === "restore" && e.preview && e.changes.length) {
       restoring = e.id;
       if (presenter && io.choose) void confirmRestore(e);
@@ -259,7 +266,7 @@ export async function chatCommand(initial: string | undefined, options: Options,
     }, io.color, process.stderr.columns)}\n`);
   };
   const footer = (): string => {
-    const cols = process.stdout.columns ?? 80;
+    const cols = columnsOf(process.stdout);
     const plain = (t: string): number => [...t].length;
     const using = presenter?.usingApp;
     const paused = menus?.screenControl() === "person";
@@ -298,10 +305,15 @@ export async function chatCommand(initial: string | undefined, options: Options,
   }
 
   const answerApproval = async (e: Extract<EngineEvent, { ev: "approval" }>): Promise<void> => {
-    const answer = await askApproval(io, e, presenter?.pendingTool, current?.cwd ?? cwd, process.stdout.columns ?? 80);
+    const answer = await askApproval(io, e, presenter?.pendingTool, current?.cwd ?? cwd, columnsOf(process.stdout));
     approval = undefined;
     if (answer.pattern) say(`${paint(io.color, "cyan", "✓")} Will always allow "${answer.pattern}" from now on.`);
     command({ cmd: "approve", id: e.id, optionId: answer.optionId, ...(answer.pattern ? { pattern: answer.pattern } : {}), ...(answer.input !== undefined ? { input: answer.input } : {}) });
+  };
+
+  const answerAgentAsk = async (ask: AgentAskInfo): Promise<void> => {
+    const accept = await askAgentRequest(io, ask);
+    if (accept !== undefined) command({ cmd: "agent.answer", id: ask.id, accept });
   };
 
   const answerQuestion = async (e: Extract<EngineEvent, { ev: "question" }>): Promise<void> => {
@@ -333,6 +345,8 @@ export async function chatCommand(initial: string | undefined, options: Options,
     command({ cmd: "prompt", ...attach(text, current.cwd), qid, mode, ...(effortFlag ? { effort: effortFlag } : {}) });
   };
 
+  let trustAsked: string | undefined;
+  const trustFirst = async (): Promise<void> => { if (io.choose && options.kind !== "chat") trustAsked = await menus!.trustProject(trustAsked); };
   const setMode = (m: PermMode): void => { mode = m; if (m !== "plan") before = m; };
   let quit = false;
   const QUIT = Symbol("quit");
@@ -340,7 +354,11 @@ export async function chatCommand(initial: string | undefined, options: Options,
   const quitSignal = new Promise<typeof QUIT>((resolve) => { wake = resolve; });
   const requestQuit = (): void => { quit = true; wake(QUIT); };
   const slash = async (line: string): Promise<void> => {
-    const [name = "", arg = ""] = line.slice(1).trim().split(/\s+/, 2);
+    const target = slashTarget(line, () => customCommands(new PluginState(pluginStatePath(io.env)), projectTrustFor(io.env), personalFolder(io.env, options.config), current?.cwd ?? cwd));
+    if (target.to === "engine") { command(target.command); busy = true; working(); return; }
+    if (target.to === "prompt" && current) { send(target.text); return; }
+    if (target.to !== "screen") { say(target.to === "prompt" ? "add a model first: /providers" : `unknown command /${target.name} — try /help`); if (!busy) marker(); return; }
+    const { name, arg } = target;
     switch (name) {
       case "help": say(CHAT_HELP); break;
       case "exit": case "quit": requestQuit(); break;
@@ -351,8 +369,6 @@ export async function chatCommand(initial: string | undefined, options: Options,
       case "go":
         if (!proposed) { say("there is no plan to approve"); break; }
         setMode(before); send("The plan is approved. Implement it now."); return;
-      case "compact": command({ cmd: "compact" }); busy = true; working(); return;
-      case "init": command({ cmd: "init" }); busy = true; working(); return;
       case "checkpoints":
         if (io.choose) checkpointsAsked = true;
         command({ cmd: "checkpoints" });
@@ -389,7 +405,8 @@ export async function chatCommand(initial: string | undefined, options: Options,
       case "screen": menus?.screen(() => command({ cmd: "cancel" })); return;
       case "open": void openScreen(io, presenter?.files.list() ?? [], say).then(marker); return;
       case "artifacts": menus?.artifacts(); return;
-      case "import": menus?.import(); return;
+      case "import": void menus?.import(); return;
+      case "export": void menus?.export(conversation ?? null, arg, current?.cwd ?? cwd); return;
       case "move": case "copy": menus?.transfer(name as "move" | "copy", arg, conversation ?? null); return;
       case "search":
         if (!arg.trim()) say("usage: /search <words>   finds earlier conversations by what was said in them");
@@ -401,16 +418,12 @@ export async function chatCommand(initial: string | undefined, options: Options,
       case "web": void openPage(); return;
       case "effort": void chooseEffort(); return;
       case "remote": void pairDevice().catch(sayNotSaved); return;
-      case "memory": void manageMemory().catch(sayNotSaved); return;
+      case "memory":
+        if (arg.trim() === UNDO_REMEMBERED) { void undoRemembered(link, renderer.remembered).then((said) => { if (said) say(said); marker(); }); return; }
+        void manageMemory().catch(sayNotSaved); return;
       case "agents": void manageAgents().catch(sayNotSaved); return;
       case "devices": void manageDevices().catch(sayNotSaved); return;
       case "login": case "logout": void accountScreen(name === "logout").catch(sayNotSaved); return;
-      default: {
-        const file = configPath(io.env, options.config);
-        const custom = findCommand(customCommands(new PluginState(pluginStatePath(io.env)), new SkillTrust(skillTrustPath(io.env)), file, current?.cwd ?? cwd), name);
-        if (!custom) { say(`unknown command /${name} — try /help`); break; }
-        if (!current) say("add a model first: /providers"); else { send(expandCommand(custom, line.slice(1).trim().replace(/^\S+\s*/, ""))); return; }
-      }
     }
     if (!busy && !quit) marker();
   };
@@ -459,7 +472,7 @@ export async function chatCommand(initial: string | undefined, options: Options,
     const rows = modelRows(capsNow, current.entry, file.ok ? file.value : null);
     const answer = await io.choose("Which model do you want to use?", rows, Math.max(0, rows.findIndex((r) => r.action.kind === "current")), { numbered: false, ...(busy ? { notice: ["A task is running. A reply that is being written finishes first."] } : {}) });
     const action = typeof answer === "number" ? rows[answer]?.action : undefined;
-    if (!action || action.kind === "current") { marker(); return; }
+    if (!action || action.kind === "current" || action.kind === "unavailable") { marker(); return; }
     if (action.kind === "connect") return connect();
     if (action.kind === "switch") {
       switching = true;
@@ -524,69 +537,66 @@ export async function chatCommand(initial: string | undefined, options: Options,
     marker();
   };
 
+  const exportMemory = async (dir: string): Promise<void> => {
+    const got = await link.call("memory.export", { cmd: "memory.export" });
+    if (typeof got === "string") { warn(got); return; }
+    if (!got.files.length) { say("Nothing is remembered yet."); return; }
+    const folder = await io.text?.("Which folder?", "");
+    if (typeof folder === "string" && folder.trim()) say(`Saved in ${paint(io.color, "dim", writeExport(folder, got.files, { home: homeFrom(io.env), cwd: dir }))}`);
+  };
+
+  const everyNote = async (): Promise<MemoryHeld | string> => {
+    let held = await memoryListed(link, {}, undefined, MEMORY_PAGE_MOST);
+    while (typeof held !== "string" && held.more) held = await memoryListed(link, {}, held, MEMORY_PAGE_MOST);
+    return held;
+  };
+
   const manageMemory = async (): Promise<void> => {
     const dir = current?.cwd ?? cwd;
-    const paths = memoryPathsFor(dir, configPath(io.env, options.config));
-    const rows = memoryRows(paths, dir);
-    if (!io.choose) { say(rows.map((r) => `${r.label}: ${r.hint ?? ""}`).join("\n")); marker(); return; }
-    const head = [paint(io.color, "cyan", paint(io.color, "bold", "Memory")), paint(io.color, "dim", "navvied reads these at the start of every conversation.")];
+    if (!io.choose) { const got = await everyNote(); if (typeof got === "string") warn(got); else say(rememberedText(got.items) || "Nothing is remembered yet."); marker(); return; }
     for (let at = 0; ; ) {
       const mine = await menus?.memoryRows() ?? [];
+      const first = await memoryListed(link, {});
+      const exportable = typeof first !== "string" && first.exportable;
+      const shared = await link.call("memory.account", { cmd: "memory.account" });
+      const sharing = typeof shared === "string" ? [] : accountMemoryRows(shared);
       const found = await link.call("memory.importable", { cmd: "memory.importable" });
       const others = typeof found === "string" ? [] : found.items.map((o) => ({ label: `Bring in from ${o.name}`, hint: `${o.count} ${o.count === 1 ? "thing" : "things"} it remembers`, id: o.id }));
-      const shared = await link.call("memory.account", { cmd: "memory.account" });
-      const sharing = typeof shared === "string" ? [] : sharedRows(shared);
-      const picked = await io.choose("What should it remember?", [...mine, ...rows, ...others, ...sharing].map(({ label, hint }) => ({ label, ...(hint ? { hint } : {}) })), at, { heading: head });
+      const exporting = exportable ? [EXPORT_ROW] : [];
+      const picked = await io.choose("Memory", [...mine, ...exporting, ...sharing, ...others].map(({ label, hint }) => ({ label, ...(hint ? { hint } : {}) })), at);
       if (typeof picked !== "number") break;
       at = picked;
       if (picked < mine.length) { await mine[picked]!.run(); continue; }
-      const other = others[picked - mine.length - rows.length];
-      if (other) { command({ cmd: "memory.import", from: other.id }); break; }
-      const share = sharing[picked - mine.length - rows.length - others.length];
+      if (picked < mine.length + exporting.length) { await exportMemory(dir); break; }
+      const share = sharing[picked - mine.length - exporting.length];
       if (share) { if (share.cmd) command(share.cmd); break; }
-      const action = rows[picked - mine.length]?.action;
-      if (action?.kind === "open") { ensureFile(action.file, action.header); io.system.open(action.file); say(`Opened ${paint(io.color, "dim", action.file)}`); }
-      else if (action?.kind === "add") {
-        const note = await io.text?.("What should it remember?", "", { heading: head });
-        if (typeof note === "string" && note.trim()) {
-          command({ cmd: "memory.add", scope: "project", text: note });
-        }
-      }
+      const other = others[picked - mine.length - exporting.length - sharing.length];
+      if (other) command({ cmd: "memory.import", from: other.id });
       break;
     }
     marker();
   };
 
+  const thisComputer = (): string | undefined => savedComputerId(computerKeyPath(io.env));
+  const localPort = (): CrewPort => ({
+    ...(thisComputer() ? { id: thisComputer()! } : {}),
+    ask: (ev, ...cmds) => { for (const cmd of cmds.slice(0, -1)) command(cmd); return link.call(ev, cmds.at(-1)!); },
+    follow: (ev, cmd, on) => { const stop = link.watch((e) => { if (e.ev === ev) on(e as never); }); command(cmd); return stop; },
+  });
+  const crewPorts = async (): Promise<CrewPort[]> => {
+    const account = readAccount(accountPath(io.env, options.config));
+    if (!account) return [localPort()];
+    const here = thisComputer();
+    return [localPort(), ...await awayPorts({
+      computers: async () => (await listComputers(io.fetch, account)).filter((c) => c.id !== here),
+      talk: (computer, send, until, timeoutMs, signal) => talkToComputer({ url: io.env.NAVVIED_RELAY_URL ?? relayUrlFor(account.server), computer, identity: () => computerIdentity(computerKeyPath(io.env)), send, until, timeoutMs, ...(signal ? { signal } : {}) }),
+      pause: (ms) => new Promise((resolve) => { setTimeout(resolve, ms); }),
+    })];
+  };
+
   const manageAgents = async (): Promise<void> => {
-    const listed = async (cmd: object): Promise<Extract<EngineEvent, { ev: "agents" }> | undefined> => { const got = await link.call("agents", cmd); return typeof got === "string" ? (warn(got), undefined) : got; };
-    const head = [paint(io.color, "cyan", paint(io.color, "bold", "Agents"))];
-    let view = await listed({ cmd: "agents.list" });
-    if (!view) { marker(); return; }
-    if (!io.choose) { say(view.items.length ? view.items.map((a) => `${a.name}: ${agentHint(a)}`).join("\n") : "No agents yet."); marker(); return; }
-    for (let at = 0; view; ) {
-      const rows = [...view.items.map((a) => ({ label: a.name, hint: agentHint(a) })), ...view.teams.map((t) => ({ label: `Message the ${t.name} team`, hint: t.members.join(", ") })), { label: "Add an agent", hint: "A name and who it is." }, ...(menus ? [{ label: "Agents on other computers", hint: "Make a token, take access back." }] : [])];
-      const picked = await io.choose("Which agent?", rows, at, { heading: head });
-      if (typeof picked !== "number") break;
-      at = picked;
-      const agent: AgentInfo | undefined = view.items[picked], team: TeamInfo | undefined = view.teams[picked - view.items.length];
-      if (agent) {
-        const acts = [{ label: agent.on ? "Turn off" : "Turn on" }, { label: "Send a message" }, { label: "Remove" }];
-        const act = await io.choose(agent.name, acts, 0, { heading: [paint(io.color, "cyan", paint(io.color, "bold", agent.name)), paint(io.color, "dim", agent.soul.split("\n")[0]!)] });
-        if (act === 0) view = await listed({ cmd: agent.on ? "agent.stop" : "agent.wake", id: agent.id }) ?? view;
-        else if (act === 1) { const text = await io.text?.(`Message to ${agent.name}`, "", { heading: head }); if (typeof text === "string" && text.trim()) command({ cmd: "agent.message", to: agent.name, text }); }
-        else if (act === 2) view = await listed({ cmd: "agent.remove", id: agent.id }) ?? view;
-      } else if (team) {
-        const text = await io.text?.(`Message to the ${team.name} team`, "", { heading: head });
-        if (typeof text === "string" && text.trim()) command({ cmd: "agent.message", to: team.name, text });
-      } else if (picked === rows.length - 1 && menus) {
-        menus.agents();
-        break;
-      } else {
-        const name = await io.text?.("Name", "", { heading: head });
-        const soul = typeof name === "string" && name.trim() ? await io.text?.(`Who is ${name.trim()} and how does it work?`, "", { heading: head }) : undefined;
-        if (typeof name === "string" && typeof soul === "string" && soul.trim()) view = await listed({ cmd: "agent.save", name: name.trim(), soul: soul.trim() }) ?? view;
-      }
-    }
+    if (!io.choose) { const got = await localPort().ask("agents", { cmd: "agents.list" }); if (typeof got === "string") warn(got); else say(agentLines(got.items)); marker(); return; }
+    await crewScreen(new Kit(io, link, say, () => undefined), { ports: crewPorts, ...(menus ? { others: () => { menus!.agents(); } } : {}) });
     marker();
   };
 
@@ -628,7 +638,7 @@ export async function chatCommand(initial: string | undefined, options: Options,
     const result = await menus!.providers();
     if (result === "switched" && !current) await new Promise<void>((done) => { modelReady = done; });
     if (!had && current && dock) { dock.clear(); welcome(); }
-    if (current && pending !== undefined) { if (dock) io.stderr.write(`${promptMark}${pending}\n`); send(pending); return; }
+    if (current && pending !== undefined) { if (dock) io.stderr.write(`${promptMark}${pending}\n`); await trustFirst(); send(pending); return; }
     marker();
   };
 
@@ -669,12 +679,12 @@ export async function chatCommand(initial: string | undefined, options: Options,
       presenter?.queue(qid, line);
       command({ cmd: "prompt", ...(current ? attach(line, current.cwd) : { text: line }), qid, mode });
     }
-    else send(line);
+    else return trustFirst().then(() => send(line));
   };
 
   const echo = (line: string): string | undefined => (line.startsWith("/") || !current ? `${promptMark}${paint(io.color, "dim", line)}\n` : undefined);
   const input = io.lines({ suggest: makeSuggest(SLASH_COMMANDS, current?.cwd ?? cwd), chips: (text) => previewChips(text, current?.cwd ?? cwd), ...(presenter ? { echo } : {}) })[Symbol.asyncIterator]();
-  if (initial) { if (current) send(initial); else await connect(initial); }
+  if (initial) { if (current) { await trustFirst(); send(initial); } else await connect(initial); }
   else if ((!current || options.providers) && io.choose) await connect();
   else marker();
   while (!quit) {

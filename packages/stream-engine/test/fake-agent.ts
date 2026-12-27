@@ -1,9 +1,4 @@
 #!/usr/bin/env bun
-/**
- * A stand-in for an external agent that streams JSON lines. It behaves like one — nothing is printed until the first user
- * message, user messages are echoed back, a turn ends with a `result` — and obeys keywords in the message so tests can
- * drive every path. Each start appends its command line to $FAKE_ARGV_LOG.
- */
 import { appendFileSync } from "node:fs";
 import { connect, fromConfigFile, logServer, rpc, textOf, type FakeResult, type FakeStep } from "./fake-mcp-client.ts";
 
@@ -90,6 +85,13 @@ async function viaServer(steps: FakeStep[]) {
   result();
 }
 
+async function ownThenLent(command: string, steps: FakeStep[]) {
+  const { stopped } = await askHook("Bash", { command }, "o1");
+  out({ type: "assistant", message: { content: [{ type: "tool_use", id: "o1", name: "Bash", input: { command } }], usage } });
+  out({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "o1", is_error: stopped !== undefined, content: stopped ?? "ok" }] } });
+  await viaServer(steps);
+}
+
 function reply(text: string, content: Record<string, unknown>[]) {
   const t = text.toLowerCase();
   const asked = /run bash: (.+)/i.exec(text);
@@ -98,9 +100,23 @@ function reply(text: string, content: Record<string, unknown>[]) {
     out({ type: "assistant", message: { content: [{ type: "tool_use", id: "w1", name: "WebFetch", input: { url: "https://docs.example.com/p" } }], usage } });
     out({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "w1", content: page[1]! }] } });
   }
+  const own = /own bash: (.*?) then use navvied:/i.exec(text);
+  if (own) { void ownThenLent(own[1]!, JSON.parse(/use navvied: (\[.*\])/s.exec(text)![1]!) as FakeStep[]); return; }
   const lentSteps = /use navvied: (\[.*\])/s.exec(text);
   if (lentSteps) { void viaServer(JSON.parse(lentSteps[1]!) as FakeStep[]); return; }
   if (asked) { void viaHook(asked[1]!.trim(), `hook${Math.random().toString(36).slice(2, 8)}`); return; }
+  const looked = /^read file: (\S+)$/i.exec(text.trim());
+  if (looked) {
+    out({ type: "assistant", message: { content: [{ type: "tool_use", id: "r1", name: "Read", input: { file_path: looked[1] } }], usage } });
+    out({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "r1", content: "contents" }] } });
+    out({ type: "assistant", message: { content: [{ type: "text", text: "read it" }], usage } });
+    return result();
+  }
+  if (t === "squeeze") {
+    out({ type: "system", subtype: "compact_boundary", compact_metadata: { trigger: "auto", pre_tokens: 90_000 } });
+    out({ type: "assistant", message: { content: [{ type: "text", text: "squeezed" }], usage } });
+    return result();
+  }
   if (t.includes("die")) { process.stderr.write("boom: something broke\n"); process.exit(3); }
   if (t.includes("stubborn")) return; // never answers, ignores interrupts
   if (t.includes("slow")) { slowTimer = setTimeout(() => { out({ type: "assistant", message: { content: [{ type: "text", text: "finally" }], usage } }); result(); }, 3000); return; }
@@ -159,7 +175,8 @@ process.stdin.on("data", (chunk: string) => {
     if (!started) { started = true; process.stdout.write("WARNING: not json, must be ignored\n"); out({ type: "system", subtype: "init", session_id: sessionId }); }
     out({ type: "user", isReplay: true, uuid: msg.uuid, message: msg.message });
     const content: Record<string, unknown>[] = msg.message?.content ?? [];
-    reply(content.map((c) => String(c.text ?? "")).join(" "), content);
+    if (process.env.FAKE_INPUT_LOG) appendFileSync(process.env.FAKE_INPUT_LOG, `${JSON.stringify(content.filter((c) => c.type === "text").map((c) => String(c.text)))}\n`);
+    reply(String(content.filter((c) => c.type === "text").at(-1)?.text ?? ""), content);
   }
 });
 process.stdin.on("end", () => process.exit(0));

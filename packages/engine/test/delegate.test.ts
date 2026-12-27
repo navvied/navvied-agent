@@ -4,14 +4,19 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { HOOK_MS, cleanupAll, prompt, rig, until, wait } from "./helpers.ts";
+import { HOOK_MS, ScriptedProvider, cleanupAll, prompt, rig, until, wait } from "./helpers.ts";
+import { parseAgent, sandboxAbility, type ModelSwitch } from "../src/index.ts";
 import { isolate } from "../src/worktree.ts";
+import { pinRepository } from "../src/repository.ts";
 import type { ModelRequest } from "../src/types.ts";
 
 afterAll(cleanupAll, HOOK_MS);
 
 const isMain = (req: ModelRequest): boolean => req.tools.some((t) => t.name === "Agent");
 const tools = (req: ModelRequest): string[] => req.messages.filter((m) => m.role === "tool").map((m) => String(m.content));
+
+const MOST_HELPER_WAKES = 12;
+const MEMORY_BOUND = 256 * 1024 * 1024;
 
 describe("background helpers", () => {
   test("the call returns at once, and the result comes back as a message when the helper ends", async () => {
@@ -143,20 +148,34 @@ describe("a helper in a copy of the project", () => {
     execFileSync("git", ["add", "."], { cwd: dir, env: gitEnv() }); execFileSync("git", ["commit", "-qm", "sub"], { cwd: dir, env: gitEnv() });
     const link = join(mkdtempSync(join(tmpdir(), "navvied-link-")), "project");
     symlinkSync(dir, link, "dir");
-    const copy = await isolate(join(link, "sub"));
+    const copy = await isolate(pinRepository(join(link, "sub")), join(link, "sub"));
     if ("error" in copy) throw new Error(copy.error);
     expect(copy.dir.endsWith("sub")).toBe(true);
-    // The copy is a worktree (its top folder has a .git file); the project itself has a .git folder.
     expect(statSync(join(copy.dir, "..", ".git")).isFile()).toBe(true);
     expect(existsSync(join(copy.dir, "s.txt"))).toBe(true);
     await copy.finish();
   });
 
+  test.if(process.platform === "linux" && sandboxAbility().how === "bubblewrap")("a helper in a copy runs under the same sandbox rule as its parent: it commits in its copy, and the project's git settings stay read-only", async () => {
+    const dir = repo(), settings = readFileSync(join(dir, ".git", "config"), "utf8");
+    const command = `echo '[core]' >> "$(git rev-parse --git-common-dir)/con""fig"; echo b > b.txt && git add b.txt && git commit -qm helper-commit && touch left.txt && echo committed`;
+    const r = rig((req) => (isMain(req)
+      ? (tools(req).length ? { text: "ok" } : { calls: [{ name: "Agent", args: { prompt: "commit", agent: "committer" } }] })
+      : (tools(req).length ? { text: "done" } : { calls: [{ name: "Bash", args: { command } }] })), { agents: [{ ...writer, name: "committer", tools: ["Bash"], isolation: "worktree" as const }], cwd: dir, repository: pinRepository(dir)!, confinement: { repositories: () => [pinRepository(dir)!] }, noQuestions: true });
+    await r.turn(prompt("go", { mode: "auto" }));
+    const where = /worked in a copy of the project at (\S+)/.exec(tools(r.provider.requests.at(-1)!)[0]!)?.[1];
+    expect(where).toBeDefined();
+    expect(execFileSync("git", ["log", "-1", "--format=%s"], { cwd: where!, env: gitEnv() }).toString().trim()).toBe("helper-commit");
+    expect(readFileSync(join(dir, ".git", "config"), "utf8")).toBe(settings);
+    execFileSync("git", ["worktree", "remove", "--force", where!], { cwd: dir, env: gitEnv() });
+    r.cleanup();
+  }, 20_000);
+
   test("its changes land in the copy, which is kept and named; the project is untouched", async () => {
     const dir = repo();
     const r = rig((req) => (isMain(req)
       ? (tools(req).length ? { text: "ok" } : { calls: [{ name: "Agent", args: { prompt: "write", agent: "writer" } }] })
-      : (tools(req).length ? { text: "wrote it" } : { calls: [{ name: "Write", args: { file_path: "made.txt", content: "hello\n" } }] })), { agents: [isolated], cwd: dir });
+      : (tools(req).length ? { text: "wrote it" } : { calls: [{ name: "Write", args: { file_path: "made.txt", content: "hello\n" } }] })), { agents: [isolated], cwd: dir, repository: pinRepository(dir)! });
     await r.turn(prompt("go", { mode: "auto" }));
     const out = tools(r.provider.requests.at(-1)!)[0]!;
     const where = /worked in a copy of the project at (\S+)/.exec(out)?.[1];
@@ -169,7 +188,7 @@ describe("a helper in a copy of the project", () => {
 
   test("a copy nothing changed in is removed, and nothing is left in the project's list of worktrees", async () => {
     const dir = repo();
-    const r = rig((req) => (isMain(req) ? (tools(req).length ? { text: "ok" } : { calls: [{ name: "Agent", args: { prompt: "look", agent: "writer" } }] }) : { text: "nothing to change" }), { agents: [isolated], cwd: dir });
+    const r = rig((req) => (isMain(req) ? (tools(req).length ? { text: "ok" } : { calls: [{ name: "Agent", args: { prompt: "look", agent: "writer" } }] }) : { text: "nothing to change" }), { agents: [isolated], cwd: dir, repository: pinRepository(dir)! });
     await r.turn(prompt("go", { mode: "auto" }));
     expect(tools(r.provider.requests.at(-1)!)[0]).toBe("nothing to change");
     expect(execFileSync("git", ["worktree", "list"], { cwd: dir, env: gitEnv() }).toString().trim().split("\n")).toHaveLength(1);
@@ -183,4 +202,47 @@ describe("a helper in a copy of the project", () => {
     expect(r.provider.requests.filter((q) => !isMain(q))).toHaveLength(0);
     r.cleanup();
   });
+});
+
+describe("a helper's own model and effort", () => {
+  test("a helper defined with a model and an effort runs on that model at that effort; the conversation keeps its own", async () => {
+    const quick = new ScriptedProvider(() => ({ text: "the quick model looked" }));
+    const switcher: ModelSwitch = {
+      models: [{ id: "main", name: "Main" }, { id: "quick", name: "Quick" }], current: "main", efforts: ["low", "high"],
+      use: (id) => (id === "quick" ? { provider: quick, window: 100_000, efforts: ["low", "high"] } : { error: `There is no model "${id}".` }),
+    };
+    const scout = { name: "scout", description: "looks around", model: "quick", effort: "low" as const, prompt: "You look around." };
+    const r = rig((req) => (tools(req).length ? { text: `end: ${tools(req)[0]}` } : { calls: [{ name: "Agent", args: { prompt: "look", agent: "scout" } }] }), { agents: [scout], switcher });
+    await r.turn(prompt("go"));
+    expect(quick.requests.map((q) => q.effort)).toEqual(["low"]);
+    expect(r.provider.requests.every((q) => q.effort === undefined)).toBe(true);
+    expect(tools(r.provider.requests.at(-1)!)[0]).toContain("the quick model looked");
+    r.cleanup();
+  });
+
+  test("model and effort are read from a helper's definition", () => {
+    expect(parseAgent("---\ndescription: d\nmodel: quick\neffort: high\n---\nDo.", "s.md")).toMatchObject({ model: "quick", effort: "high" });
+    expect(parseAgent("---\ndescription: d\neffort: loud\n---\nDo.", "s.md")).not.toHaveProperty("effort");
+  });
+});
+
+describe("a background helper that ends at once", () => {
+  test("its answers carry the conversation on by itself only a bounded number of times; after that the answers wait, the person is told, and after the person's next message they come as turns of their own", async () => {
+    const before = process.memoryUsage().rss;
+    const r = rig((req) => (req.tools.some((t) => t.name === "Agent") && req.messages.at(-1)?.role !== "tool" && !JSON.stringify(req.messages.at(-1)).includes("now stop") ? { calls: [{ name: "Agent", args: { description: "again", prompt: "go", agent: "isolated", background: true } }] } : { text: "ok" }), { agents: [{ name: "isolated", description: "x", prompt: "x", tools: ["Write"], isolation: "worktree" }], mode: "auto" } as never);
+    try {
+      r.send(prompt("start", { mode: "auto" }));
+      await until(() => r.of("notice").some((e) => e.msg.startsWith("Paused after")));
+      await r.engine.idle();
+      const started = (): number => r.provider.requests.filter((q) => q.messages.at(-1)?.role === "tool").length;
+      const count = started();
+      expect(count).toBeLessThanOrEqual(MOST_HELPER_WAKES + 1);
+      expect(r.of("notice").find((e) => e.msg.startsWith("Paused after"))!.msg).toBe(`Paused after ${MOST_HELPER_WAKES} automatic turns. One answer waits.`);
+      r.send(prompt("now stop", { mode: "auto" }));
+      await r.engine.idle();
+      expect(r.provider.requests.some((q) => JSON.stringify(q.messages.at(-1)).includes("[Helper") && !JSON.stringify(q.messages.at(-1)).includes("now stop"))).toBe(true);
+      expect(JSON.stringify(r.provider.requests.find((q) => JSON.stringify(q.messages.at(-1)).includes("now stop"))!.messages.at(-1))).not.toContain("[Helper");
+      expect(process.memoryUsage().rss - before).toBeLessThan(MEMORY_BOUND);
+    } finally { r.cleanup(); }
+  }, 20_000);
 });

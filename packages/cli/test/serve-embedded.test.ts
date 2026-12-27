@@ -42,6 +42,13 @@ describe("serve --http without --web serves the built-in front-end", () => {
     expect((await own(`/manifest.webmanifest`)).headers.get("content-type")).toContain("application/manifest+json");
   });
 
+  test("a built-in chunk whose name carries its content hash is kept for a year; every other built-in file is asked for again", async () => {
+    const chunks = Object.keys(WEB_ASSETS).filter((path) => /-[a-z0-9]{8}\.js$/.test(path));
+    expect(chunks.length).toBeGreaterThan(0);
+    for (const path of chunks) expect((await own(path)).headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
+    for (const path of ["/", "/index.html", "/sw.js", "/main.js", "/styles.css"]) expect((await own(path)).headers.get("cache-control")).toBe("no-cache");
+  });
+
   test("every built-in file is reachable and typed", async () => {
     for (const path of Object.keys(WEB_ASSETS)) {
       const res = await own(path);

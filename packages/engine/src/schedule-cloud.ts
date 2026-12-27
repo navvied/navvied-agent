@@ -2,7 +2,7 @@ import type { ScheduleRunInfo } from "@navvied/protocol";
 import { runInfoOfCloud } from "./schedule-said.ts";
 import { askService } from "./tools/web-proxy.ts";
 import type { Timing } from "./schedule-when.ts";
-import type { ScheduleBackend, ScheduleInput, ScheduleJob, ScheduleRun, WebProxy } from "./types.ts";
+import type { Queued, ScheduleBackend, ScheduleInput, ScheduleJob, ScheduleRun, WebProxy } from "./types.ts";
 
 interface CloudJob { id: string; name: string; prompt: string; cron: string; tz: string; mode: "plan" | "auto"; enabled: boolean; next?: number; lastOutcome?: ScheduleJob["lastOutcome"]; lastAt?: number; runs?: { at: number; outcome: ScheduleRun["outcome"]; note?: string }[] }
 
@@ -30,8 +30,8 @@ export class CloudSchedule implements ScheduleBackend {
     this.#url = `${proxy.url.replace(/\/+$/, "").replace(/\/web$/, "")}/schedule`;
   }
 
-  async #ask(body: object): Promise<{ jobs?: CloudJob[]; job?: CloudJob; removed?: string } | string> {
-    const got = await askService<{ jobs?: CloudJob[]; job?: CloudJob; removed?: string }>(this.#url, this.proxy.token, body, AbortSignal.timeout(20_000), "cloud jobs service");
+  async #ask(body: object): Promise<{ jobs?: CloudJob[]; job?: CloudJob; removed?: string; queued?: boolean } | string> {
+    const got = await askService<{ jobs?: CloudJob[]; job?: CloudJob; removed?: string; queued?: boolean }>(this.#url, this.proxy.token, body, AbortSignal.timeout(20_000), "cloud jobs service");
     return got.ok ? got.value : got.message;
   }
 
@@ -62,9 +62,9 @@ export class CloudSchedule implements ScheduleBackend {
     return typeof got === "string" ? got : true;
   }
 
-  async run(id: string): Promise<true | string> {
+  async run(id: string): Promise<true | Queued | string> {
     const got = await this.#ask({ action: "run", id });
-    return typeof got === "string" ? got : true;
+    return typeof got === "string" ? got : got.queued === true ? { queued: true } : true;
   }
 
   async cancel(id: string): Promise<true | string> {

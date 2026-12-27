@@ -1,0 +1,61 @@
+import { afterAll, describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { MOST_NOTES_WATCHED, NotesWatch, holdNotes, onNotesTouched, watchNotes } from "../src/notes-watch.ts";
+import { until } from "./helpers.ts";
+
+const dirs: string[] = [];
+afterAll(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }); });
+const fileIn = (name: string): string => { const dir = mkdtempSync(join(tmpdir(), "navvied-watch-")); dirs.push(dir); mkdirSync(dir, { recursive: true }); const file = join(dir, name); writeFileSync(file, "# What navvied remembers\n"); return file; };
+
+describe("one watcher per open notes file", () => {
+  test("a change to a held file is told with its path, also when the file is replaced whole, and not for a file beside it", async () => {
+    const told: string[] = [], file = fileIn("memory.md");
+    const w = new NotesWatch(4, (f) => told.push(f));
+    w.hold([file]);
+    writeFileSync(join(file, "..", "memory.use.json"), "{}");
+    writeFileSync(`${file}.tmp`, "## A\n");
+    rmSync(file);
+    writeFileSync(file, "## A\n");
+    await until(() => told.length > 0);
+    expect(new Set(told)).toEqual(new Set([file]));
+    w.close();
+  });
+
+  test("at most the given number of files are watched: holding one more lets the oldest go", async () => {
+    const told: string[] = [], first = fileIn("memory.md"), second = fileIn("memory.md");
+    const w = new NotesWatch(1, (f) => told.push(f));
+    w.hold([first]);
+    w.hold([second]);
+    expect(w.watched()).toEqual([second]);
+    writeFileSync(first, "## Changed\n");
+    writeFileSync(second, "## Changed\n");
+    await until(() => told.includes(second));
+    expect(told.includes(first)).toBe(false);
+    w.close();
+    expect(w.watched()).toEqual([]);
+  });
+
+  test("holding a file again does not open a second watcher", () => {
+    const file = fileIn("memory.md"), w = new NotesWatch(4, () => undefined);
+    w.hold([file, file]);
+    w.hold([file]);
+    expect(w.watched()).toEqual([file]);
+    w.close();
+  });
+
+  test("a file held for good, as the proof checks and the account sync hold theirs, is still heard after many other files pushed the rest out, and pushing out is no warning", async () => {
+    const warnings: string[] = [], hear = (w: Error): void => { warnings.push(w.message); };
+    process.on("warning", hear);
+    const mine = fileIn("memory.md"), heard: string[] = [];
+    const release = holdNotes([mine]), stop = onNotesTouched((files) => { heard.push(...files); });
+    watchNotes(Array.from({ length: MOST_NOTES_WATCHED + 20 }, () => fileIn("memory.md")));
+    writeFileSync(mine, "## Edited by hand\n");
+    await until(() => heard.includes(mine));
+    stop();
+    release();
+    process.off("warning", hear);
+    expect(warnings.filter((w) => w.includes("more notes files"))).toEqual([]);
+  });
+});

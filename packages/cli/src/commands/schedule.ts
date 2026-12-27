@@ -40,7 +40,7 @@ export async function scheduleCommand(rest: string | undefined, options: Options
     const parts = first.startsWith("@") ? words.splice(0, 1) : words.splice(0, 5);
     const cron = parts.join(" ");
     if (typeof parseCron(cron) === "string") { io.stderr.write(`error: ${parseCron(cron) as string}\n`); return EXIT.usage; }
-    const made = store.add({ cron, prompt: words.join(" "), cwd: resolve(options.cwd ?? process.cwd()), ...(options.mode === "auto" ? { mode: "auto" as const } : {}) });
+    const made = store.add({ cron, prompt: words.join(" "), cwd: resolve(options.cwd ?? process.cwd()), ...(options.mode === "auto" ? { mode: "auto" as const } : {}) }, Date.now(), [], "person");
     if (typeof made === "string") { io.stderr.write(`error: ${made}\n`); return EXIT.usage; }
     say(`Scheduled ${made.id}: ${made.cron} (${made.mode}) in ${made.cwd}`);
     return EXIT.ok;

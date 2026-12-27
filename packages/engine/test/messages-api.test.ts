@@ -78,12 +78,12 @@ describe("streaming from the messages API", () => {
     const { got, on } = handlers();
     const reply = await provider().stream(request({ tools: [{ name: "Read", description: "Read a file", parameters: { type: "object", properties: {} } }] }), new AbortController().signal, on);
     expect(got.text).toBe("Hello");
-    expect(reply).toMatchObject({ content: "Hello", finish: "end_turn", calls: [], usage: { prompt: 30, completion: 7 } });
+    expect(reply).toMatchObject({ content: "Hello", finish: "end_turn", calls: [], usage: { prompt: 30, completion: 7, cacheRead: 5 } });
     const s = seen[0]!;
     expect(s.path).toBe("/v1/messages");
     expect(s.headers.get("x-api-key")).toBe("sk-test-key");
     expect(s.headers.get("anthropic-version")).toBe("2023-06-01");
-    expect(s.body).toMatchObject({ model: "test-model", stream: true, max_tokens: 8192, system: "be brief", messages: [{ role: "user", content: [{ type: "text", text: "hello" }] }], tools: [{ name: "Read", description: "Read a file", input_schema: { type: "object", properties: {} } }] });
+    expect(s.body).toMatchObject({ model: "test-model", stream: true, max_tokens: 8192, system: [{ type: "text", text: "be brief" }], messages: [{ role: "user", content: [{ type: "text", text: "hello" }] }], tools: [{ name: "Read", description: "Read a file", input_schema: { type: "object", properties: {} } }] });
   });
 
   test("a tool call arrives in pieces and is put together; the tool is announced as soon as it is named; reasoning is passed on", async () => {
@@ -130,6 +130,76 @@ describe("streaming from the messages API", () => {
     respond = () => sse([{ type: "message_stop" }]);
     await provider({ maxTokens: 1000 }).stream(request(), new AbortController().signal, handlers().on);
     expect(seen[0]!.body.max_tokens).toBe(1000);
+  });
+});
+
+describe("caching the part of the request that does not change", () => {
+  const tools = [{ name: "Read", description: "Read a file", parameters: { type: "object", properties: {} } }, { name: "Bash", description: "Run a command", parameters: { type: "object", properties: {} } }];
+  const first: Message[] = [
+    { role: "user", content: "read a.ts" },
+    { role: "assistant", toolCalls: [{ id: "t1", name: "Read", arguments: '{"file_path":"a.ts"}' }] },
+    { role: "tool", toolCallId: "t1", content: "A" },
+  ];
+  const second: Message[] = [...first, { role: "assistant", content: "It holds A." }, { role: "user", content: "and b.ts?" }];
+  const marked = (body: any): string[] => [
+    ...(body.tools ?? []).flatMap((t: any, i: number) => (t.cache_control ? [`tool ${i}`] : [])),
+    ...(Array.isArray(body.system) ? body.system : []).flatMap((b: any, i: number) => (b.cache_control ? [`system ${i}`] : [])),
+    ...body.messages.flatMap((m: any, i: number) => m.content.flatMap((b: any, j: number) => (b.cache_control ? [`message ${i}.${j}`] : []))),
+  ];
+  const unmarked = (body: any): any => JSON.parse(JSON.stringify(body, (key, value) => (key === "cache_control" ? undefined : value)));
+  const send = async (messages: Message[], over: Partial<ModelRequest> = {}): Promise<any> => {
+    respond = () => sse([{ type: "message_stop" }]);
+    seen = [];
+    await provider().stream(request({ messages, tools, ...over }), new AbortController().signal, handlers().on);
+    return seen[0]!.body;
+  };
+
+  test("the tools, the system text, the newest message and the user message before it carry a breakpoint, within the limit of four", async () => {
+    const body = await send(second);
+    expect(marked(body)).toEqual(["tool 1", "system 0", "message 2.0", "message 4.0"]);
+    for (const b of [body.tools[1], body.system[0], body.messages[2].content[0], body.messages[4].content[0]]) expect(b.cache_control).toEqual({ type: "ephemeral" });
+  });
+
+  test("the next turn puts a breakpoint exactly where the last one ended, so it reads what the last one wrote", async () => {
+    const before = await send(first);
+    const after = await send(second);
+    expect(marked(before)).toContain("message 2.0");
+    expect(marked(after)).toContain("message 2.0");
+    expect(JSON.stringify(unmarked(after).messages.slice(0, before.messages.length))).toBe(JSON.stringify(unmarked(before).messages));
+    expect(JSON.stringify(after.tools)).toBe(JSON.stringify(before.tools));
+    expect(JSON.stringify(after.system)).toBe(JSON.stringify(before.system));
+  });
+
+  test("the model is told exactly what it was told before: only the markers are added", async () => {
+    const body = await send(second);
+    expect(unmarked(body)).toMatchObject({ system: [{ type: "text", text: "be brief" }], messages: toMessagesWire(second), tools: tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.parameters })) });
+    expect(unmarked(body).system).toEqual([{ type: "text", text: "be brief" }]);
+  });
+
+  test("a first message alone, no tools and no system text still stay within the limit and mark nothing empty", async () => {
+    const body = await send([{ role: "user", content: "hello" }], { tools: [], system: "" });
+    expect(marked(body)).toEqual(["message 0.0"]);
+    expect(body.system).toBeUndefined();
+    expect(body.tools).toBeUndefined();
+  });
+
+  test("a sign-in that puts its own text first keeps the breakpoint on the system text, and the total stays within four", async () => {
+    respond = () => sse([{ type: "message_stop" }]);
+    seen = [];
+    const creds = { headers: async () => ({ authorization: "Bearer login" }), body: (b: Record<string, unknown>) => ({ ...b, system: [{ type: "text", text: "identity" }, ...(b.system as object[])] }) };
+    await provider({ credentials: creds }).stream(request({ messages: second, tools }), new AbortController().signal, handlers().on);
+    const body = seen[0]!.body;
+    expect(body.system).toEqual([{ type: "text", text: "identity" }, { type: "text", text: "be brief", cache_control: { type: "ephemeral" } }]);
+    expect(marked(body)).toHaveLength(4);
+  });
+
+  test("the tokens read from the cache and written to it are counted apart, and still in the size of the prompt", async () => {
+    respond = () => sse([
+      { type: "message_start", message: { usage: { input_tokens: 20, cache_read_input_tokens: 900, cache_creation_input_tokens: 80, output_tokens: 1 } } },
+      { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 4 } },
+    ]);
+    const reply = await provider().stream(request(), new AbortController().signal, handlers().on);
+    expect(reply.usage).toEqual({ prompt: 1000, completion: 4, cacheRead: 900, cacheWrite: 80 });
   });
 });
 

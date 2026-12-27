@@ -156,7 +156,7 @@ describe("serve --http", () => {
   test("every reply carries the x-navvied header, so a page can tell this server from any other", async () => {
     const { base, server } = await start({ allowOrigins: ["https://beta.example"] });
     for (const path of ["/", "/main.js", "/missing.js", "/api/info", `/api/info?token=${server.token}`]) {
-      expect((await fetch(`${base}${path}`)).headers.get("x-navvied")).toMatch(/^\d+\.\d+\.\d+/);
+      expect((await fetch(`${base}${path}`)).headers.get("x-navvied")).toMatch(/^\d+(?:\.\d+){2,3}$/);
     }
     const cross = await fetch(`${base}/api/info?token=${server.token}`, { headers: { origin: "https://beta.example" } });
     expect(cross.headers.get("access-control-expose-headers")).toBe("x-navvied");
@@ -185,14 +185,15 @@ describe("serve --http", () => {
     first.send(JSON.stringify({ cmd: "prompt", text: "hello", qid: "q-2", mode: "auto" }));
     await until(() => got.some((e) => e.ev === "done"));
     const lastSeen = (got[4] as { seq: number }).seq;
-    const last = (got.at(-1) as { seq: number }).seq;
     first.close();
+    const seen = got.slice(5).flatMap((e) => (e.seq === undefined ? [] : [e.seq]));
 
     const resumed = ws(`&since=${lastSeen}`);
     const missed = collect(resumed);
     await opened(resumed);
-    await until(() => missed.some((e) => e.seq === last));
-    expect(missed.filter((e) => e.seq !== undefined).map((e) => e.seq)).toEqual(got.slice(5).filter((e) => e.seq !== undefined).map((e) => e.seq));
+    const seqs = (): number[] => missed.flatMap((e) => (e.seq === undefined ? [] : [e.seq]));
+    await until(() => seen.every((n) => seqs().includes(n)));
+    expect(seqs()).toEqual(Array.from({ length: seqs().length }, (_, i) => lastSeen + 1 + i));
 
     const fresh = ws();
     const all = collect(fresh);
@@ -209,7 +210,7 @@ describe("serve --http", () => {
     const ga = collect(a), gb = collect(b);
     await Promise.all([opened(a), opened(b)]);
     a.send(JSON.stringify({ cmd: "prompt", text: "hello", qid: "q-3", mode: "auto" }));
-    await until(() => ga.some((e) => e.ev === "done") && gb.some((e) => e.ev === "done"));
+    await until(() => ga.some((e) => e.ev === "done") && gb.some((e) => e.ev === "done") && ga.at(-1)?.seq === gb.at(-1)?.seq);
     expect(gb.map((e) => e.seq)).toEqual(ga.map((e) => e.seq));
     a.close(); b.close();
   });

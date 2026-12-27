@@ -1,10 +1,6 @@
-/**
- * A server that turns text into vectors, as a stand-in for the one a person sets up for search by meaning (`start-web.ts embed-server.ts`).
- * Words that mean the same share a direction, as a real model's vectors do. It answers both shapes (`/v1/embeddings`, `/api/embed`) and
- * appends what it was asked to embed, one JSON line per request, to `.embed-log` in the workspace, so a check can see what was sent.
- */
 import { appendFileSync } from "node:fs";
 import { join } from "node:path";
+import { LOOPBACK_V4 } from "./loopback.ts";
 
 const CONCEPTS: Record<string, number> = {
   date: 0, dates: 0, format: 0, formatted: 0, timestamp: 0, timestamps: 0, iso: 0, "8601": 0,
@@ -25,6 +21,7 @@ const vectorOf = (text: string): number[] => {
 
 const log = join(process.env.BENCH_OUT ?? process.cwd(), ".embed-log");
 const server = Bun.serve({
+  hostname: LOOPBACK_V4,
   port: 0,
   async fetch(req) {
     const path = new URL(req.url).pathname;

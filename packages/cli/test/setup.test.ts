@@ -1,9 +1,10 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
+import * as fs from "node:fs";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { autoUpdate } from "../src/commands/auto-update.ts";
 import { VERSION } from "../src/help.ts";
-import { findLocalServers, reachable } from "../src/model-setup.ts";
+import { findLocalServers } from "../src/model-setup.ts";
 import { assetName, detectMachine, isInstalledProgram, progressLine, releaseBase, updateCommand, updateProgram, type UpdateProgress } from "../src/commands/update.ts";
 import { loadConfig } from "../src/config.ts";
 import { main } from "../src/main.ts";
@@ -43,17 +44,6 @@ describe("finding local model servers", () => {
   });
 });
 
-describe("reachable", () => {
-  test("sends the key and reports the outcome", async () => {
-    const seen = { auth: null as string | null };
-    const f = (async (_u: string, init?: RequestInit) => { seen.auth = new Headers(init?.headers).get("authorization"); return new Response("{}"); }) as unknown as typeof fetch;
-    expect(await reachable({ baseUrl: "http://h/v1", model: "m", apiKeyEnv: "K" }, { K: "tok" }, f)).toBe(true);
-    expect(seen.auth).toBe("Bearer tok");
-    expect(await reachable({ baseUrl: "http://h/v1", model: "m" }, {}, (async () => new Response("", { status: 401 })) as unknown as typeof fetch)).toBe(false);
-    expect(await reachable({ command: "x" }, {}, f)).toBe(false);
-  });
-});
-
 describe("navvied update", () => {
   let server: ReturnType<typeof Bun.serve>;
   let files: Record<string, string> = {};
@@ -65,15 +55,69 @@ describe("navvied update", () => {
   const target = (exe: string) => ({ base: `http://127.0.0.1:${server.port}/rel`, os: "linux" as const, arch: "x64" as const, variant: "" as const, exe, fetch });
   const installed = (text: string): string => { const exe = join(tmp(), "navvied"); writeFileSync(exe, text); chmodSync(exe, 0o755); return exe; };
 
+  const failingPlace = (exe: string) => { const real = fs.renameSync; return spyOn(fs, "renameSync").mockImplementation(((from: fs.PathLike, to: fs.PathLike) => { if (String(to) === exe && String(from).startsWith(`${exe}.new.`)) throw new Error("EXDEV: cross-device link not permitted"); real(from, to); }) as typeof fs.renameSync); };
+
+  test("when putting the new program in place fails, the staged copy is removed and the old program stays as it was", async () => {
+    const exe = installed("old build");
+    publish("new build");
+    const failing = failingPlace(exe);
+    try { await expect(updateProgram(target(exe))).rejects.toThrow("EXDEV"); } finally { failing.mockRestore(); }
+    expect(readdirSync(join(exe, "..")).sort()).toEqual(["navvied"]);
+    expect(readFileSync(exe, "utf8")).toBe("old build");
+    expect(await updateProgram(target(exe))).toBe("updated");
+    expect(readdirSync(join(exe, "..")).sort()).toEqual(["navvied"]);
+    expect(readFileSync(exe, "utf8")).toBe("new build");
+  });
+
+  test("on Windows, when the new program cannot be put in place after the running one was set aside, the running one is put back", async () => {
+    const exe = installed("old build");
+    files = { "/rel/navvied-windows-x64.exe": "new build", "/rel/SHA256SUMS": `${sha("new build")}  navvied-windows-x64.exe\n` };
+    const failing = failingPlace(exe);
+    try { await expect(updateProgram({ ...target(exe), os: "windows" })).rejects.toThrow("EXDEV"); } finally { failing.mockRestore(); }
+    expect(readdirSync(join(exe, "..")).sort()).toEqual(["navvied"]);
+    expect(readFileSync(exe, "utf8")).toBe("old build");
+  });
+
+  test("on Windows, when putting the running program back fails too, the first failure is the one reported and the second is warned", async () => {
+    const exe = installed("old build");
+    files = { "/rel/navvied-windows-x64.exe": "new build", "/rel/SHA256SUMS": `${sha("new build")}  navvied-windows-x64.exe\n` };
+    const real = fs.renameSync, warned: string[] = [];
+    const failing = spyOn(fs, "renameSync").mockImplementation(((from: fs.PathLike, to: fs.PathLike) => { if (String(to) === exe) throw new Error(String(from).includes(".new.") ? "EXDEV: cross-device link not permitted" : "EPERM: operation not permitted"); real(from, to); }) as typeof fs.renameSync);
+    const warning = spyOn(process, "emitWarning").mockImplementation(((w: string | Error) => { warned.push(String(w)); }) as typeof process.emitWarning);
+    try { await expect(updateProgram({ ...target(exe), os: "windows" })).rejects.toThrow("EXDEV"); } finally { failing.mockRestore(); warning.mockRestore(); }
+    expect(warned).toEqual(["The program set aside as navvied.old could not be put back as navvied: EPERM: operation not permitted"]);
+  });
+
   test("asked to stay current, it reads the release's version first and takes only a newer one", async () => {
     const exe = installed("this build");
-    files = { "/rel/navvied-linux-x64": "older", "/rel/SHA256SUMS": `${sha("older")}  navvied-linux-x64\n`, "/rel/latest.json": JSON.stringify({ version: "0.0.1" }) };
+    files = { "/rel/navvied-linux-x64": "older", "/rel/SHA256SUMS": `${sha("older")}  navvied-linux-x64\n`, "/rel/latest.json": JSON.stringify({ version: "0.0.1", release: "0.0.1" }) };
     expect(await updateProgram({ ...target(exe), current: "0.4.5" })).toBe("current");
     expect(readFileSync(exe, "utf8")).toBe("this build");
-    files["/rel/latest.json"] = JSON.stringify({ version: "0.4.6" });
+    files["/rel/latest.json"] = JSON.stringify({ version: "0.4.6", release: "0.4.6" });
     expect(await updateProgram({ ...target(exe), current: "0.4.5" })).toBe("updated");
     delete files["/rel/latest.json"];
     await expect(updateProgram({ ...target(installed("x")), current: "0.4.5" })).rejects.toThrow(/could not download .*latest.json \(404\)/);
+  });
+
+  test("a release named with four numbers is read from its own field, never from the desktop app's version", async () => {
+    const manifest = JSON.stringify({ version: "0.4.5+1", release: "0.4.5.1" });
+    const exe = installed("this build");
+    files = { "/rel/latest.json": manifest };
+    expect(await updateProgram({ ...target(exe), current: "0.4.5.1" })).toBe("current");
+    files = { "/rel/navvied-linux-x64": "0.4.5.1 build", "/rel/SHA256SUMS": `${sha("0.4.5.1 build")}  navvied-linux-x64\n`, "/rel/latest.json": manifest };
+    expect(await updateProgram({ ...target(exe), current: "0.4.5.2" })).toBe("current");
+    expect(await updateProgram({ ...target(exe), current: "0.4.5" })).toBe("updated");
+    expect(readFileSync(exe, "utf8")).toBe("0.4.5.1 build");
+    files["/rel/latest.json"] = JSON.stringify({ version: "0.4.5+2" });
+    await expect(updateProgram({ ...target(installed("x")), current: "0.4.5" })).rejects.toThrow(/latest\.json names no release/);
+  });
+
+  test("a 0.4.5 program, which updates by the checksum and the unversioned file name alone, still takes a four-number release", async () => {
+    const exe = installed("0.4.5 build");
+    files = { "/rel/navvied-linux-x64": "0.4.5.1 build", "/rel/SHA256SUMS": `${sha("0.4.5.1 build")}  navvied-linux-x64\n`, "/rel/latest.json": JSON.stringify({ version: "0.4.5+1", release: "0.4.5.1" }) };
+    expect(assetName({ os: "linux", arch: "x64", variant: "" })).toBe("navvied-linux-x64");
+    expect(await updateProgram(target(exe))).toBe("updated");
+    expect(readFileSync(exe, "utf8")).toBe("0.4.5.1 build");
   });
 
   test("replaces the program with the new release, verified, executable", async () => {
@@ -164,14 +208,31 @@ describe("navvied doctor", () => {
     return { config, env: { HOME: state, XDG_STATE_HOME: state, PATH: process.env.PATH ?? "", ...extra } };
   };
 
-  test("a reachable model server and a working machine: all good, exit 0", async () => {
-    const { config, env } = withConfig({ a: { baseUrl: "http://127.0.0.1:11434", api: "ollama", model: "m" } });
-    const f = fakeIO({ env, fetch: localFetch({ 11434: ["m"] }) });
-    expect(await main(["doctor", "--config", config], f.io)).toBe(0);
-    expect(f.err()).toMatch(/✓ config\s+.*\(1 model\)/);
-    expect(f.err()).toMatch(/✓ model\s+a: http:\/\/127.0.0.1:11434 answered/);
-    expect(f.err()).toMatch(/✓ git/);
-    expect(f.err()).toContain("All good.");
+  const service = (answer: (path: string) => Response) => Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (req) => answer(new URL(req.url).pathname) });
+  const listing = () => Response.json({ data: [{ id: "m" }] });
+  const said = (text: string) => Response.json({ choices: [{ message: { content: text } }] });
+
+  test("a model that answers a tiny request and a working machine: all good, exit 0", async () => {
+    const s = service((path) => (path.endsWith("/models") ? listing() : said("OK")));
+    try {
+      const { config, env } = withConfig({ a: { baseUrl: `http://127.0.0.1:${s.port}/v1`, model: "m", apiKey: "k" } });
+      const f = fakeIO({ env });
+      expect(await main(["doctor", "--config", config], f.io)).toBe(0);
+      expect(f.err()).toMatch(/✓ config\s+.*\(1 model\)/);
+      expect(f.err()).toMatch(new RegExp(`✓ model\\s+a: http://127.0.0.1:${s.port}/v1 answered`));
+      expect(f.err()).toMatch(/✓ git/);
+      expect(f.err()).toContain("All good.");
+    } finally { s.stop(true); }
+  });
+  test("a server that lists its models but refuses the key for a request is a problem, in the words a turn uses", async () => {
+    const s = service((path) => (path.endsWith("/models") ? listing() : new Response(JSON.stringify({ error: { message: "invalid api key" } }), { status: 401 })));
+    try {
+      const { config, env } = withConfig({ a: { baseUrl: `http://127.0.0.1:${s.port}/v1`, model: "m", apiKey: "wrong" } });
+      const f = fakeIO({ env });
+      expect(await main(["doctor", "--config", config], f.io)).toBe(1);
+      expect(f.err()).toContain("✗ model     a: The model did not accept the key it was given. Check it, or run /model to connect a different one.");
+      expect(f.err()).not.toContain("All good.");
+    } finally { s.stop(true); }
   });
   test("an Ollama entry on the old /v1 address is flagged: it keeps only 4096 tokens", async () => {
     const { config, env } = withConfig({ a: { baseUrl: "http://127.0.0.1:11434/v1", model: "m" } });
@@ -181,15 +242,29 @@ describe("navvied doctor", () => {
   });
   test("an unreachable server is a problem, exit 1", async () => {
     const { config, env } = withConfig({ a: { baseUrl: "http://127.0.0.1:9/v1", model: "m" } });
-    const f = fakeIO({ env, fetch: localFetch({}) });
+    const f = fakeIO({ env });
     expect(await main(["doctor", "--config", config], f.io)).toBe(1);
-    expect(f.err()).toMatch(/✗ model\s+a: .* did not answer/);
+    expect(f.err()).toContain("✗ model     a: Nothing answers at http://127.0.0.1:9. Start the model server, then send again.");
     expect(f.err()).toContain("1 problem found.");
   });
+  test("a signed-in agent program that answers the tiny request: all good, exit 0", async () => {
+    const { config, env } = withConfig({ s: { command: "bun", args: [join(import.meta.dir, "../../stream-engine/test/fake-agent.ts")] } });
+    const f = fakeIO({ env });
+    expect(await main(["doctor", "--config", config], f.io)).toBe(0);
+    expect(f.err()).toMatch(/✓ model\s+s: runs .*bun and answered/);
+    expect(f.err()).toContain("All good.");
+  });
+  test("an agent program whose sign-in has run out is a problem, with what it said", async () => {
+    const dir = tmp(), program = join(dir, "signed-out-program");
+    writeFileSync(program, "#!/bin/sh\necho 'Failed to authenticate: OAuth session expired and could not be refreshed' >&2\nexit 1\n");
+    chmodSync(program, 0o755);
+    const { config, env } = withConfig({ s: { command: program } });
+    const f = fakeIO({ env });
+    expect(await main(["doctor", "--config", config], f.io)).toBe(1);
+    expect(f.err()).toMatch(/✗ model\s+s: .*Failed to authenticate: OAuth session expired and could not be refreshed/);
+    expect(f.err()).not.toContain("All good.");
+  });
   test("an agent program is checked on the PATH", async () => {
-    const ok = withConfig({ s: { command: "bun" } });
-    const a = fakeIO({ env: ok.env });
-    expect(await main(["doctor", "--config", ok.config], a.io)).toBe(0);
     const missing = withConfig({ s: { command: "no-such-program-xyz" } });
     const b = fakeIO({ env: missing.env });
     expect(await main(["doctor", "--config", missing.config], b.io)).toBe(1);
@@ -229,7 +304,7 @@ describe("which build a machine needs", () => {
 describe("automatic updates", () => {
   const sha = (b: string) => new Bun.CryptoHasher("sha256").update(b).digest("hex");
   const machine = { os: "linux", arch: "x64", variant: "" } as const;
-  const release = (body: string, version = "99.0.0"): typeof fetch => (async (u: string | URL | Request) => String(u).endsWith("latest.json") ? Response.json({ version }) : String(u).endsWith("SHA256SUMS") ? new Response(`${sha(body)}  navvied-linux-x64\n`) : new Response(body)) as unknown as typeof fetch;
+  const release = (body: string, version = "99.0.0"): typeof fetch => (async (u: string | URL | Request) => String(u).endsWith("latest.json") ? Response.json({ version, release: version }) : String(u).endsWith("SHA256SUMS") ? new Response(`${sha(body)}  navvied-linux-x64\n`) : new Response(body)) as unknown as typeof fetch;
   const setupExe = (content: string) => { const d = tmp(); const exe = join(d, "navvied"); writeFileSync(exe, content); return { exe, stamp: join(d, "state", "update-check") }; };
 
   const T = 400 * 24 * 3600_000;
@@ -270,7 +345,7 @@ describe("updating the program, in plain sight", () => {
   const machine = { os: "linux", arch: "x64", variant: "" } as const;
   const program = (v: string) => `#!/bin/sh\necho "navvied ${v}"\n`;
   const streaming = (body: string): typeof fetch => (async (u: string | URL | Request) => {
-    if (String(u).endsWith("latest.json")) return Response.json({ version: /navvied (\S+)"/.exec(body)?.[1] ?? "99.0.0" });
+    if (String(u).endsWith("latest.json")) return Response.json({ release: /navvied (\S+)"/.exec(body)?.[1] ?? "99.0.0" });
     if (String(u).endsWith("SHA256SUMS")) return new Response(`${sha(body)}  navvied-linux-x64\n`);
     const bytes = new TextEncoder().encode(body), mid = Math.floor(bytes.length / 2);
     const stream = new ReadableStream({ start(c) { c.enqueue(bytes.slice(0, mid)); c.enqueue(bytes.slice(mid)); c.close(); } });
@@ -309,6 +384,14 @@ describe("updating the program, in plain sight", () => {
     expect(out).toMatch(/█+░*/);
     expect(out).toContain("Checking that the file is genuine");
     expect(out).toMatch(/Updated from \S+ to 9\.9\.9\. It starts the next time you run navvied\./);
+  });
+
+  test("the new version it names after updating keeps all four numbers of a four-number release", async () => {
+    if (process.platform === "win32") return;
+    const exe = installed(program("0.4.5"));
+    const f = fakeIO({ fetch: streaming(program("99.0.0.1")) });
+    expect(await updateCommand(undefined, f.io, exe, machine)).toBe(0);
+    expect(f.err()).toMatch(/Updated from \S+ to 99\.0\.0\.1\. It starts/);
   });
 
   test("without a terminal it prints the steps but no moving bar", async () => {

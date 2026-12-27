@@ -204,6 +204,9 @@ describe("the commands for notes and skills that wait for the person", () => {
     expect(parseCommand('{"cmd":"skill.review"}')).toEqual({ ok: true, value: { cmd: "skill.review" } });
     expect(parseCommand('{"cmd":"skill.review","id":"trust:x","accept":false}')).toEqual({ ok: true, value: { cmd: "skill.review", id: "trust:x", accept: false } });
     expect(parseCommand('{"cmd":"skill.review","id":"c1"}').ok).toBe(false);
+    expect(parseCommand('{"cmd":"skill.review","id":"c1","compare":true}')).toEqual({ ok: true, value: { cmd: "skill.review", id: "c1", compare: true } });
+    expect(parseCommand('{"cmd":"skill.review","compare":true}').ok).toBe(false);
+    expect(parseCommand('{"cmd":"memory.pending","action":"compare","id":"p1"}')).toEqual({ ok: true, value: { cmd: "memory.pending", action: "compare", id: "p1" } });
     expect(parseCommand('{"cmd":"skill.rollback"}')).toEqual({ ok: true, value: { cmd: "skill.rollback" } });
     expect(parseCommand('{"cmd":"skill.rollback","id":"c1"}')).toEqual({ ok: true, value: { cmd: "skill.rollback", id: "c1" } });
     expect(parseCommand('{"cmd":"skill.rollback","id":7}').ok).toBe(false);

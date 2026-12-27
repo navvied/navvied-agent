@@ -1,4 +1,4 @@
-import { signComputerRegistration, type Identity } from "@navvied/protocol";
+import { retryAfterMs, signComputerRegistration, type Identity } from "@navvied/protocol";
 import type { Account, HostedModels } from "./account.ts";
 
 export class AccountError extends Error {}
@@ -15,7 +15,7 @@ async function problem(res: Response): Promise<AccountError> {
   const body = await res.json().catch(() => undefined) as { error?: { message?: unknown } } | undefined;
   const message = typeof body?.error?.message === "string" ? body.error.message : undefined;
   if (res.status === 429) {
-    const wait = Number(res.headers.get("retry-after"));
+    const wait = (retryAfterMs(res.headers.get("retry-after")) ?? 0) / 1000;
     return new AccountError(`Too many tries. Wait ${wait > 60 ? `${Math.ceil(wait / 60)} minutes` : "a minute"} and try again.`);
   }
   return new AccountError(message ?? `The server answered ${res.status}. Try again in a moment.`);

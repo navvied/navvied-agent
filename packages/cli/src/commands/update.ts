@@ -5,7 +5,9 @@ import { VERSION } from "../help.ts";
 import { isOlder } from "../version-order.ts";
 import type { IO } from "../io.ts";
 import { paint } from "../render.ts";
+import { whyOf } from "../why.ts";
 import { EXIT } from "./run.ts";
+import { columnsOf } from "../tui/columns.ts";
 
 export const DEFAULT_RELEASE_URL = "https://github.com/navvied/navvied-agent/releases/latest/download";
 
@@ -18,12 +20,10 @@ export interface UpdateTarget extends Machine {
   current?: string;
 }
 
-/** The release file for a machine, named the same way the installers name it. */
 export const assetName = (m: Machine): string => `navvied-${m.os}-${m.arch}${m.variant ? `-${m.variant}` : ""}${m.os === "windows" ? ".exe" : ""}`;
 
 const listDir = (dir: string): string[] => { try { return readdirSync(dir); } catch { return []; } };
 
-/** What this machine needs: Windows, macOS or Linux; Apple/ARM or x64; musl libc; x64 without AVX2 (the baseline build). */
 export function detectMachine(platform: NodeJS.Platform = process.platform, arch: string = process.arch, cpuinfo?: string, libs?: string[]): Machine {
   const os = platform === "darwin" ? "darwin" : platform === "win32" ? "windows" : "linux";
   const cpu = arch === "arm64" ? "arm64" : "x64";
@@ -49,7 +49,6 @@ export type UpdateProgress =
   | { step: "verifying" }
   | { step: "installing" };
 
-/** Reads a response body while reporting how much has arrived. */
 async function download(res: Response, report: (received: number, total: number) => void): Promise<Uint8Array> {
   const total = Number(res.headers.get("content-length")) || 0;
   if (!res.body) return new Uint8Array(await res.arrayBuffer());
@@ -69,13 +68,12 @@ async function download(res: Response, report: (received: number, total: number)
   return bytes;
 }
 
-/** Replace the installed program with the release's, after checking its checksum. */
 const MANIFEST = "latest.json";
 
 async function releasedVersion(get: (name: string) => Promise<Response>): Promise<string> {
-  const said = await (await get(MANIFEST)).json().catch(() => undefined) as { version?: unknown } | undefined;
-  if (typeof said?.version !== "string") throw new Error(`${MANIFEST} names no version`);
-  return said.version;
+  const said = await (await get(MANIFEST)).json().catch(() => undefined) as { release?: unknown } | undefined;
+  if (typeof said?.release !== "string") throw new Error(`${MANIFEST} names no release`);
+  return said.release;
 }
 
 const newerThan = (released: string, current: string): boolean => isOlder(current, released);
@@ -104,18 +102,29 @@ export async function updateProgram(t: UpdateTarget, progress: (p: UpdateProgres
 function installStaged(t: { exe: string; os: string }, bytes: Uint8Array, expected: string): "updated" | "current" {
   if (sha256(readFileSync(t.exe)) === expected) return "current";
   const staged = `${t.exe}.new.${process.pid}`;
-  writeFileSync(staged, bytes);
-  chmodSync(staged, 0o755);
-  if (t.os === "windows") setRunningProgramAside(t.exe);
-  renameSync(staged, t.exe);
-  return "updated";
+  try {
+    writeFileSync(staged, bytes);
+    chmodSync(staged, 0o755);
+    const aside = t.os === "windows" ? setRunningProgramAside(t.exe) : undefined;
+    try { renameSync(staged, t.exe); } catch (error) {
+      if (aside) putBack(aside, t.exe);
+      throw error;
+    }
+    return "updated";
+  } finally { rmSync(staged, { force: true }); }
 }
 
-function setRunningProgramAside(exe: string): void {
+function putBack(aside: string, exe: string): void {
+  try { renameSync(aside, exe); } catch (error) { process.emitWarning(`The program set aside as ${basename(aside)} could not be put back as ${basename(exe)}: ${whyOf(error)}`); }
+}
+
+function setRunningProgramAside(exe: string): string {
   const old = `${exe}.old`;
   for (const name of readdirSync(dirname(exe))) if (name.startsWith(`${basename(exe)}.old.`)) removeIfFree(join(dirname(exe), name));
   removeIfFree(old);
-  renameSync(exe, existsSync(old) ? `${old}.${Date.now()}` : old);
+  const aside = existsSync(old) ? `${old}.${Date.now()}` : old;
+  renameSync(exe, aside);
+  return aside;
 }
 
 function removeIfFree(path: string): void {
@@ -126,7 +135,6 @@ const STILL_RUNNING: ReadonlySet<string> = new Set(["EBUSY", "EPERM", "EACCES", 
 
 const megabytes = (n: number): string => `${(n / 1_048_576).toFixed(n >= 10_485_760 ? 0 : 1)} MB`;
 
-/** `████████░░░░  52%   49 of 95 MB   12 MB/s`, sized to the terminal. */
 export function progressLine(received: number, total: number, seconds: number, width: number, color: (text: string) => string): string {
   const rate = seconds > 0.3 ? `   ${megabytes(received / seconds)}/s` : "";
   if (total <= 0) return `  ${megabytes(received)} downloaded${rate}`;
@@ -140,7 +148,7 @@ async function versionOf(exe: string): Promise<string | undefined> {
   try {
     const p = bunSpawn([exe, "--version"], { stdout: "pipe", stderr: "ignore" });
     const text = await new Response(p.stdout).text();
-    return /\d+\.\d+\.\d+/.exec(text)?.[0];
+    return /\d+(?:\.\d+){2,3}/.exec(text)?.[0];
   } catch { return undefined; }
 }
 
@@ -161,7 +169,7 @@ export async function updateCommand(version: string | undefined, io: IO, exe: st
         const now = Date.now();
         if (live && (now - last > 90 || p.received === p.total)) {
           last = now;
-          io.stderr.write(`\r\u001b[2K${progressLine(p.received, p.total, (now - started) / 1000, process.stderr.columns ?? 80, accent)}`);
+          io.stderr.write(`\r\u001b[2K${progressLine(p.received, p.total, (now - started) / 1000, columnsOf(process.stderr), accent)}`);
           drawn = true;
         }
       } else if (drawn) { io.stderr.write("\n"); drawn = false; }

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { computerIdOf, computerRegistrationSigned } from "@navvied/protocol";
 import { computerName, connectThisComputer, disconnectThisComputer, relayUrlFor } from "../src/computer.ts";
+import { MOST_RETRY_AFTER_MS } from "@navvied/protocol";
 import { computerEventOf, followComputer, type ComputerEvent } from "../src/computer-events.ts";
 import { computerIdentity, savedComputerId } from "../src/computer-identity.ts";
 import { ACCOUNT, fakeAccount } from "./fake-account.ts";
@@ -89,6 +90,12 @@ describe("following the account's devices", () => {
       account.refuseEvents(status);
       expect(await followComputer(account.send, ACCOUNT, new AbortController().signal, () => undefined)).toBe(end);
     }
+  });
+  test("a server that is full says how long to wait, and the wait is kept to, at most ten minutes, with none of its words carried to the screen", async () => {
+    const full = (seconds: string) => (async () => new Response(JSON.stringify({ error: { message: "This server follows as many windows and computers as it can. Try again in a minute.", type: "rate_limited" } }), { status: 429, headers: { "content-type": "application/json", "retry-after": seconds } })) as unknown as typeof fetch;
+    expect(await followComputer(full("60"), ACCOUNT, new AbortController().signal, () => undefined)).toEqual({ retryAfterMs: 60_000 });
+    expect(await followComputer(full("86400"), ACCOUNT, new AbortController().signal, () => undefined)).toEqual({ retryAfterMs: MOST_RETRY_AFTER_MS });
+    expect(await followComputer(full("soon"), ACCOUNT, new AbortController().signal, () => undefined)).toBe("ended");
   });
   test("a stream that says nothing at all, not even its ping, is given up on", async () => {
     const silent = (async (_: string, init: RequestInit) => new Response(new ReadableStream({ start(c) { init.signal!.addEventListener("abort", () => c.error(new Error("aborted"))); } }))) as unknown as typeof fetch;

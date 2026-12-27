@@ -7,7 +7,7 @@ const WAIT_FOR_A_LIVING_HOLDER_MS = 5_000;
 const NAMES_IGNORE_CASE: ReadonlySet<NodeJS.Platform> = new Set(["darwin", "win32"]);
 
 export class NotSaved extends Error {
-  constructor(readonly path: string, reason: string) {
+  constructor(readonly path: string, readonly reason: string) {
     super(STATE_WORDS.notSaved(basename(path), reason));
   }
 }
@@ -19,21 +19,31 @@ export const withoutPlaces = (error: unknown): string => {
 
 const filesHeld = new Set<string>();
 const foldersHeld = new Set<string>();
+const NOTHING_THERE: ReadonlySet<string> = new Set(["ENOENT", "ENOTDIR"]);
 
 function realOf(path: string): string {
-  try { return realpathSync.native(path); } catch {
+  try { return realpathSync.native(path); } catch (error) {
     const parent = dirname(path);
-    return parent === path ? path : join(realOf(parent), basename(path));
+    if (parent === path || !NOTHING_THERE.has((error as NodeJS.ErrnoException).code ?? "")) throw error;
+    return join(realOf(parent), basename(path));
   }
 }
 
 const asNamed = (path: string): string => (NAMES_IGNORE_CASE.has(process.platform) ? path.toLowerCase() : path);
 
+function guardOf(path: string): { real: string; folder: string; file: string } {
+  let real: string;
+  try { real = realOf(dirname(resolve(path))); } catch (error) {
+    throw new NotSaved(path, STATE_WORDS.folderNotLocked(withoutPlaces(error)));
+  }
+  const folder = asNamed(real);
+  return { real, folder, file: join(folder, asNamed(basename(path))) };
+}
+
 export function withFileLock<T>(path: string, change: () => T, o: { waitMs?: number } = {}): T {
-  const file = asNamed(realOf(resolve(path)));
+  const { real, folder, file } = guardOf(path);
   if (filesHeld.has(file)) throw new Error(`${path} is already being changed by this program, and a change made inside that one would be lost`);
-  const folder = dirname(file);
-  const lock = foldersHeld.has(folder) ? undefined : takeLock(path, folder, o.waitMs ?? WAIT_FOR_A_LIVING_HOLDER_MS);
+  const lock = foldersHeld.has(folder) ? undefined : takeLock(path, real, folder, o.waitMs ?? WAIT_FOR_A_LIVING_HOLDER_MS);
   filesHeld.add(file);
   foldersHeld.add(folder);
   try { return change(); } finally {
@@ -45,10 +55,10 @@ export function withFileLock<T>(path: string, change: () => T, o: { waitMs?: num
   }
 }
 
-function takeLock(path: string, folder: string, waitMs: number): FolderLock {
+function takeLock(path: string, real: string, folder: string, waitMs: number): FolderLock {
   let lock: FolderLock | undefined;
   try {
-    lock = systemLocks(realOf(dirname(resolve(path))), folder, waitMs);
+    lock = systemLocks(real, folder, waitMs);
   } catch (error) {
     throw new NotSaved(path, STATE_WORDS.folderNotLocked(withoutPlaces(error)));
   }

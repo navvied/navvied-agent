@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { ApprovalOption, EngineEvent } from "@navvied/protocol";
-import { askApproval, describeRequest } from "../src/approval-ui.ts";
+import { askAgentRequest, askApproval, describeRequest, newRequests } from "../src/approval-ui.ts";
 import type { Choice, Frame, IO } from "../src/io.ts";
 
 type Approval = Extract<EngineEvent, { ev: "approval" }>;
@@ -142,4 +142,25 @@ describe("what the request looks like", () => {
     expect(describeRequest({ name: "Bash", input: { command: "npm test" } }, "Run", "/work", false, 80)).toEqual({ heading: "It wants to run a command", lines: ["$ npm test"] });
     expect(describeRequest({ name: "Write", input: { file_path: "/work/a.ts" } }, "Write", "/work", false, 80)).toEqual({ heading: "It wants to write a file", lines: ["a.ts"] });
   });
+});
+
+describe("another agent's request", () => {
+  test("is one card with what it asks and Approve or Refuse; Esc leaves it waiting", async () => {
+    const plan = { id: "a2", from: "Mia", to: "you", kind: "plan" as const, text: "Change two buttons." };
+    const approve = fakeChoose(0);
+    expect(await askAgentRequest(approve.io, plan)).toBe(true);
+    expect(approve.asked[0]!.items.map((i) => i.label)).toEqual(["Approve", "Refuse"]);
+    expect(approve.asked[0]!.frame!.heading).toEqual(["Mia asks to approve a plan", "Change two buttons."]);
+    expect(await askAgentRequest(fakeChoose(1).io, { id: "a1", from: "Rio", to: "you", kind: "stop" })).toBe(false);
+    expect(await askAgentRequest(fakeChoose().io, plan)).toBeUndefined();
+  });
+});
+
+test("the conversation asks the person about each open request once, only those the person may answer, and again after it left and came back", () => {
+  const shown = new Set<string>();
+  const plan = { id: "a2", from: "Mia", to: "Rio", kind: "plan" as const }, theirs = { id: "a3", from: "Rio", to: "Ken", kind: "stop" as const }, mine = { id: "a1", from: "Rio", to: "you", kind: "stop" as const };
+  expect(newRequests(shown, [plan, theirs, mine])).toEqual([plan, mine]);
+  expect(newRequests(shown, [plan, theirs, mine])).toEqual([]);
+  expect(newRequests(shown, [mine])).toEqual([]);
+  expect(newRequests(shown, [plan, mine])).toEqual([plan]);
 });

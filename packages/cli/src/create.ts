@@ -2,35 +2,39 @@ import { leanSoul, referenceFor, soulFor, type Brain } from "./soul.ts";
 import { DeviceStore } from "./devices.ts";
 import { mkdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
-import { AgentBook, type AgentControl, NotSaved, ConversationGate, PROGRAM_IS_THE_MODEL, secretNames, ChatCompletionsProvider, type SkillInfo, SkillBook, type ComputerHelper, type MediaShelf, type ToolContext, loadAgents, Rules, hasRules, homeFrom, nativePaths, type RuleSet, commandHooks, memoryText, noteTexts, connectMcp, OAuthStore, projectDirs, type ModelSwitch, Checkpoints, Engine, FileSessionStore, MessagesApiProvider, OllamaProvider, ResponsesApiProvider, defaultTools, instructionFiles, loadInstructions, agentDirs, type AgentEngine, type ChatCompletionsConfig, type Credentials, type Provider, FallbackProvider, type FallbackLink, type RetryOptions, type OriginBook, type EngineOptions } from "@navvied/engine";
+import { basename, join, resolve } from "node:path";
+import { deepestHolding, nestedRepositories, pinRepository, type Repository, type AgentControl, type CompareChange, type MemoryPaths, NotSaved, ConversationGate, PROGRAM_IS_THE_MODEL, secretNames, ChatCompletionsProvider, type SkillInfo, SkillBook, loadSkills, type ComputerHelper, type MediaShelf, type ToolContext, loadAgents, Rules, hasRules, homeFrom, nativePaths, type RuleSet, commandHooks, keepMemoryReady, memoryText, noteTexts, connectMcp, OAuthStore, projectDirs, projectRootOf, type ModelSwitch, Checkpoints, Engine, FileSessionStore, MessagesApiProvider, OllamaProvider, ResponsesApiProvider, defaultTools, instructionFiles, loadInstructions, agentDirs, type AgentEngine, type ChatCompletionsConfig, type Credentials, type Provider, FallbackProvider, RetryProvider, type Billing, type FallbackLink, type RetryOptions, type OriginBook, type EngineOptions, type AgentProfile } from "@navvied/engine";
 import { randomUUID } from "node:crypto";
-import { CodexEngine, StreamEngine, type Lend, type ToolDesk } from "@navvied/stream-engine";
-import type { Effort, EngineEvent, ModelInfo, Result } from "@navvied/protocol";
+import { CodexEngine, StreamEngine, type Lend, type ToolDesk, type TurnSource } from "@navvied/stream-engine";
+import { HOSTED_SESSION_ENV, type Effort, type EngineEvent, type ModelInfo, type Result } from "@navvied/protocol";
 import type { Options } from "./args.ts";
 import { toolSwitch } from "./tools-info.ts";
 import { TerminalState, backendFor } from "./terminal.ts";
 import { SandboxState, sandboxSetting } from "./sandbox.ts";
 import { rulesOf } from "./project-rules.ts";
-import { accountPath, attachmentsDir, chatFilesDir, chatSessionsDir, checkpointsDir, configPath, mcpAuthPath, jobsDir, toolFilesDir, schedulesPath, skillLedgerPath, skillTrustPath, loadConfig, searchIndexPath, pluginStatePath, terminalStatePath, sandboxStatePath, a2aTokensPath, devicesPath, resolveModel, sessionsDir, type ConfigFile, type ModelEntry, type ResolvedModel, LOCAL_HOSTS } from "./config.ts";
+import { accountPath, attachmentsDir, chatFilesDir, chatSessionsDir, checkpointsDir, configPath, mcpAuthPath, jobsDir, toolFilesDir, schedulesPath, skillLedgerPath, userSkillsDir, loadConfig, chatFolderOf, ownFoldersOf, stateSecretFiles, searchIndexPath, pluginStatePath, terminalStatePath, sandboxStatePath, spentModelsPath, a2aTokensPath, devicesPath, resolveModel, sessionsDir, type ConfigFile, type ModelEntry, type ResolvedModel, LOCAL_HOSTS, personalFolder } from "./config.ts";
 import { Conversations } from "./conversations.ts";
 import { scheduleFor } from "./schedule-tool.ts";
 import type { TaskDesk } from "./schedule-run.ts";
 import type { IO } from "./io.ts";
+import { PROGRAM_BRAIN, WITHIN_FOLDER_ENV, commandCompare, comparisonFor, freeByOrigin, holdOf, billingOf, type Origin } from "./compare-command.ts";
 import { memoryPathsFor } from "./memory-ui.ts";
-import { AGENTS_FOLDER, AgentDesk, PERSON, offlineHost } from "./agent-desk.ts";
+import { PERSON_CALLER, offlineDesk } from "./agent-desk.ts";
 import { meaningFor, notesByMeaning, vectorsFor } from "./meaning.ts";
-import { DEFAULT_SERVER, catalogOf, readAccount } from "./account.ts";
-import { INSTRUCTION_FILE_NAMES, PROVIDERS, SIGN_IN_PROGRAMS, knownEffort, signInVariables } from "./presets.ts";
+import { DEFAULT_SERVER, catalogOf, includedModel, navviedCatalogOf, readAccount } from "./account.ts";
+import { SpentModels } from "./spent-models.ts";
+import { instructionNamesFor, userInstructionFiles, PROVIDERS, SIGN_IN_PROGRAMS, knownEffort, signInVariables } from "./presets.ts";
 import { adcCredentials } from "./adc.ts";
 import { LiveProvider } from "./live-provider.ts";
 import { engineLog } from "./engine-log.ts";
+import { whyOf } from "./why.ts";
 import { savedSecrets } from "./providers.ts";
 import { credentialsFor } from "./logins.ts";
 import { mediaFor } from "./media-setup.ts";
 import type { LocalVisionConfig } from "./media-config.ts";
 import { peerBook } from "./a2a-peers.ts";
-import { PluginState, SkillTrust, heldSkillsNote, activeHooks, activePacks, activeSkills, mcpId, packServers, pluginPlaces, projectSkillDirs, readPacks, withPackHooks } from "./plugins.ts";
+import { PluginState, projectSkillDirs, heldSkillsNote, activeHooks, activePacks, activeSkills, mcpId, packServers, pluginPlaces, readPacks, trustedSkillDirs, withPackHooks } from "./plugins.ts";
+import { PROGRAM_WAITS_FOR_TRUST, TOOL_SHELL, ownFolder, projectTrustFor } from "./project-trust.ts";
 
 export function searchFor(env: Record<string, string | undefined>, options: { config?: string; sandboxed?: boolean }, proxied: boolean): NonNullable<ToolContext["search"]> {
   const order = env.NAVVIED_SEARCH_ORDER?.split(",").map((x) => x.trim()).filter(Boolean);
@@ -54,16 +58,33 @@ export function visionFor(file: ConfigFile | null, model: ResolvedModel, env: Re
   return model.vision === true && model.provider ? serviceOf(model.name, model, file, env, path) : undefined;
 }
 
-export interface Created { engine: AgentEngine; dispose(): void; entry: string; modelName: string; where: string; cwd: string; tools?: string[]; notes: string[]; heldSkills?: () => string | undefined; program?: true }
+export interface Created { engine: AgentEngine; dispose(): void; entry: string; modelName: string; where: string; cwd: string; tools?: string[]; notes: string[]; heldSkills?: () => string | undefined; heldProject?: () => boolean; program?: true; compare?: CompareChange; compareEstimates?: true }
 
 const credentialsOf = (m: { signIn?: { provider: string; file?: string }; adc?: { file: string; tokenUri: string; scope: string } }, env: Record<string, string | undefined>): Credentials | undefined =>
   m.signIn ? credentialsFor(m.signIn, env) : m.adc ? adcCredentials(m.adc) : undefined;
 
-function serviceOf(name: string, now: ResolvedModel, file: ConfigFile | null, env: Record<string, string | undefined>, path: string): Provider {
-  const build = (m: ResolvedModel): Provider => providerFor(m.api, m.provider!, m.window, credentialsOf(m, env), m.pdf);
-  const made = file?.models[name];
-  if (!made?.provider && !made?.endpoint && !made?.local) return build(now);
-  return new LiveProvider(() => { const f = loadConfig(path, env); return f.ok ? resolveModel(name, f.value, env, path) : { ok: false, error: f.error }; }, build, now);
+export type Wrap = (made: Provider, model: ResolvedModel) => Provider;
+
+export function serviceOf(name: string, now: ResolvedModel, file: ConfigFile | null, env: Record<string, string | undefined>, path: string, wrap?: Wrap): Provider {
+  const build = (m: ResolvedModel): Provider => { const made = providerFor(m.api, m.provider!, m.window, credentialsOf(m, env), m.pdf); return wrap ? wrap(made, m) : made; };
+  const entry = file?.models[name];
+  if (!entry?.provider && !entry?.endpoint && !entry?.local) return build(now);
+  return new LiveProvider(() => { const f = loadConfig(path, env); return f.ok ? resolveModel(name, f.value, env, path) : { ok: false, error: f.error }; }, build, now, wrap !== undefined);
+}
+
+export interface Place { env: Record<string, string | undefined>; path: string; accountFile: string; sandboxed: boolean }
+
+export function originFor(m: ResolvedModel, f: ConfigFile | null, server: string | undefined, at: Place): Origin {
+  const e = f?.models[m.name];
+  return { sandboxed: at.sandboxed, hostedSession: at.env[HOSTED_SESSION_ENV] === "1", included: includedModel(m.name, m.provider?.baseUrl, server), startedByNavvied: e?.local !== undefined, ...(m.provider ? { baseUrl: m.provider.baseUrl } : {}), key: m.provider?.apiKey !== undefined || e?.apiKey !== undefined || e?.apiKeyEnv !== undefined || e?.credential !== undefined, personKey: personKeyOf(e, f?.webProxy?.token, at.env, e?.endpoint ? f?.endpoints?.[e.endpoint] : undefined), proxied: e?.route !== undefined || f?.webProxy !== undefined };
+}
+
+export function billingNow(m: ResolvedModel, at: Place): Billing {
+  const loaded = loadConfig(at.path, at.env);
+  const f = loaded.ok ? loaded.value : null;
+  const server = readAccount(at.accountFile)?.server;
+  const e = f?.models[m.name];
+  return billingOf(originFor(m, f, server, at), { signIn: m.signIn !== undefined, freeCatalog: e !== undefined && navviedCatalogOf(m.name, e, server) !== undefined });
 }
 
 const providerFor = (api: "chat" | "messages" | "responses" | "ollama" | undefined, cfg: ChatCompletionsConfig, window: number, credentials?: Credentials, pdf?: boolean): Provider =>
@@ -95,17 +116,21 @@ const retryFrom = (env: Record<string, string | undefined>): RetryOptions => {
   return env.NAVVIED_RETRIES !== undefined && Number.isInteger(more) && more >= 0 && more <= 20 ? { attempts: more + 1 } : {};
 };
 
-function withFallback(first: Provider, name: string, file: ConfigFile | null, env: Record<string, string | undefined>, path: string, emit: (e: EngineEvent) => void): Provider {
-  const retry = retryFrom(env);
-  const chain: FallbackLink[] = [{ name, provider: first }];
+type Serve = (name: string, model: ResolvedModel) => Provider;
+
+const linkName = (id: string, file: ConfigFile | null): string => { const e = file?.models[id]; return e ? shownName(id, e) : id; };
+
+function withFallback(first: Provider, name: string, file: ConfigFile | null, env: Record<string, string | undefined>, path: string, emit: (e: EngineEvent) => void, serve: Serve): Provider {
+  const chain: FallbackLink[] = [{ id: name, name: linkName(name, file), provider: first }];
   for (const other of file?.fallback ?? []) {
-    if (other === name || chain.some((l) => l.name === other)) continue;
+    if (chain.some((l) => l.id === other)) continue;
     const next = resolved(other, file, env, path);
-    if (!next.ok || next.value.cli || !next.value.provider) continue;
-    chain.push({ name: file?.models[other]?.display?.name ?? other, provider: serviceOf(other, next.value, file, env, path) });
+    if (!next.ok || next.value.cli || !next.value.provider || file?.models[other]?.display?.locked) continue;
+    chain.push({ id: other, name: linkName(other, file), provider: serve(other, next.value) });
   }
-  return chain.length > 1 ? new FallbackProvider(chain, (msg) => emit({ ev: "notice", msg }), retry) : first;
+  return chain.length > 1 ? new FallbackProvider(chain, (msg) => emit({ ev: "notice", msg }), { spent: new SpentModels(spentModelsPath(env)) }) : first;
 }
+
 
 
 export const secretsOf = (file: ConfigFile | null): string[] =>
@@ -146,7 +171,7 @@ export function providerOf(e: ModelEntry, file?: ConfigFile | null): string | un
 }
 export const modelInfoOf = (id: string, e: ModelEntry, file?: ConfigFile | null): ModelInfo => ({ id, name: shownName(id, e), ...(providerOf(e, file) ? { provider: providerOf(e, file)! } : {}), blurb: e.display?.blurb ?? describeEntry(e), ...(e.display?.brand ? { brand: e.display.brand } : {}), ...(e.display?.badge ? { badge: e.display.badge } : {}), ...(e.display?.locked ? { locked: true } : {}), ...(catalogOf(id, e) ? { catalog: catalogOf(id, e)! } : {}), ...(e.local?.tools !== undefined ? { tools: e.local.tools } : {}) });
 
-function switcherFor(file: ConfigFile | null, current: string, env: Record<string, string | undefined>, path: string, window: number, efforts: Effort[] | undefined): ModelSwitch | undefined {
+function switcherFor(file: ConfigFile | null, current: string, env: Record<string, string | undefined>, path: string, window: number, efforts: Effort[] | undefined, serve: Serve): ModelSwitch | undefined {
   const own = Object.entries(file?.models ?? {}).filter(([, e]) => !e.command);
   if (own.length < 2) return undefined;
   return {
@@ -159,7 +184,7 @@ function switcherFor(file: ConfigFile | null, current: string, env: Record<strin
       if (!next.ok) return { error: next.error };
       if (next.value.cli || !next.value.provider) return { error: "That model runs in a different program, so it needs a new conversation." };
       return {
-        provider: serviceOf(id, next.value, file, env, path), window: next.value.window, small: next.value.small,
+        provider: serve(id, next.value), window: next.value.window, small: next.value.small,
         ...(next.value.efforts ? { efforts: next.value.efforts } : {}),
         ...(next.value.vision !== undefined ? { vision: next.value.vision } : {}),
         persona: leanSoul(brainFor(id, next.value.provider.model, next.value.small, file?.models[id]?.display?.name)),
@@ -170,10 +195,22 @@ function switcherFor(file: ConfigFile | null, current: string, env: Record<strin
 }
 
 export interface EngineExtras {
-  launchedFrom?: Record<string, string>; programTools?: ToolDesk; originBook?: OriginBook; wake?: boolean; attended?: () => boolean; conversations?: Conversations; inbound?: true; computer?: ComputerHelper | (() => ComputerHelper | undefined); shelf?: MediaShelf; schedulesChanged?: () => void; tasks?: TaskDesk; lookOnly?: boolean; bornOf?: readonly string[]; localVision?: LocalVisionOf; earlier?: string; colleague?: { control: AgentControl; soul?: string } }
+  launchedFrom?: Record<string, string>; programTools?: ToolDesk; originBook?: OriginBook; wake?: boolean; attended?: () => boolean; conversations?: Conversations; inbound?: true; computer?: ComputerHelper | (() => ComputerHelper | undefined); shelf?: MediaShelf; schedulesChanged?: () => void; tasks?: TaskDesk; lookOnly?: boolean; bornOf?: readonly string[]; localVision?: LocalVisionOf; earlier?: string; colleague?: Colleague }
+export interface Colleague { control: AgentControl; profile(conversation: string): AgentProfile | undefined }
 
 const INBOUND_OFF = new Set(["Remember", "SkillManage", "Recall"]);
-const withSoul = (soul: string | undefined, rest: string | undefined): string | undefined => (soul ? `# Who you are\n${soul}${rest ? `\n\n${rest}` : ""}` : rest);
+const whoOf = (p: AgentProfile | undefined): string | undefined => {
+  const who = [p?.soul, p?.role ? `Your role: ${p.role}.` : undefined].filter(Boolean).join("\n\n");
+  return who ? `# Who you are\n${who}` : undefined;
+};
+const withWho = (who: string | undefined, rest: string | undefined): string | undefined => (who ? `${who}${rest ? `\n\n${rest}` : ""}` : rest);
+
+const AUTH_HEADERS = /auth|key|token|secret|session|cookie/i;
+export const programKeyFiles = (env: Record<string, string | undefined>, config?: string): string[] => [configPath(env, config), accountPath(env, config), mcpAuthPath(env, config), ...stateSecretFiles(env)];
+
+export const personKeyOf = (entry: ModelEntry | undefined, gatewayToken: string | undefined, env: Record<string, string | undefined>, endpoint?: { key?: string }): boolean =>
+  (entry?.apiKey !== undefined && entry.apiKey !== gatewayToken) || entry?.apiKeyEnv !== undefined || entry?.credential !== undefined || entry?.signIn !== undefined || entry?.provider !== undefined || entry?.adc !== undefined
+  || Object.keys(entry?.headers ?? {}).some((name) => AUTH_HEADERS.test(name)) || endpoint?.key !== undefined || env.NAVVIED_API_KEY !== undefined;
 
 export function createEngine(options: Options, io: IO, say: (e: EngineEvent) => void, extras: EngineExtras = {}): Result<Created> {
   try { return builtEngine(options, io, say, extras); } catch (error) {
@@ -183,7 +220,7 @@ export function createEngine(options: Options, io: IO, say: (e: EngineEvent) => 
 }
 
 function builtEngine(options: Options, io: IO, say: (e: EngineEvent) => void, extras: EngineExtras): Result<Created> {
-  const path = configPath(io.env, options.config);
+  const path = configPath(io.env, options.config), folder = personalFolder(io.env, options.config);
   const file = loadConfig(path, io.env);
   if (!file.ok) return file;
   const model = resolved(options.model, file.value, io.env, path);
@@ -191,52 +228,79 @@ function builtEngine(options: Options, io: IO, say: (e: EngineEvent) => void, ex
 
   const kind = options.kind ?? "agent";
   if (kind === "chat" && model.value.cli) return { ok: false, error: "A chat needs a model that navvied runs itself, not one reached through another program." };
-  const cwd = resolve(options.cwd ?? (kind === "chat" ? chatFilesDir(io.env) : process.cwd()));
+  const sessionId = options.session ?? randomUUID(), chatRoot = resolve(chatFilesDir(io.env));
+  const cwd = kind === "chat" && (options.cwd === undefined || resolve(options.cwd) === chatRoot) ? chatFolderOf(io.env, sessionId) : resolve(options.cwd ?? process.cwd());
   if (kind === "chat") { try { mkdirSync(cwd, { recursive: true, mode: 0o700 }); } catch {} }
+  const repository = pinRepository(cwd), repositories: Repository[] = repository ? [repository] : [];
+  const scanned = repository ? nestedRepositories(repository).then((found) => { repositories.push(...found); }) : Promise.resolve();
+  const inRepository = (path: string) => deepestHolding(repositories, path);
   try { if (!statSync(cwd).isDirectory()) throw new Error(); } catch { return { ok: false, error: `--cwd "${cwd}" is not a directory` }; }
-  const sessionId = options.session ?? randomUUID();
   const book = extras.conversations ?? new Conversations(kind, io.env, () => basename(cwd), options.config);
   const journal = extras.conversations || extras.inbound ? undefined : book.journal();
   const emit = journal ? (e: EngineEvent): void => { journal.record(e); say(e); } : say;
-  const memory = memoryPathsFor(cwd, path);
+  const home = homeFrom(io.env);
+  const projectTrust = projectTrustFor(io.env, options.trust && !extras.inbound ? cwd : undefined), trusted = (): boolean => projectTrust.folderTrusted(cwd);
+  const memory = (conversation: string): MemoryPaths => ({ ...memoryPathsFor(cwd, folder, conversation, home), trustedAt: projectTrust.trustedAt });
   const meaning = kind === "chat" || extras.inbound ? undefined : meaningFor(file.value?.memory?.embeddings, io.env, vectorsFor(searchIndexPath(io.env)));
-  const byMeaning = meaning && notesByMeaning(meaning, () => noteTexts(memory));
-  const standing = (request?: string, small?: boolean): string | undefined => { const text = memoryText(memory, request, byMeaning?.like(), small); const why = text ? byMeaning?.notice() : undefined; return why ? `${text}\n(${why})` : text; };
+  const byMeaning = meaning && notesByMeaning(meaning, (conversation = sessionId) => noteTexts(memory(conversation)));
+  const ready = kind === "chat" || extras.inbound ? undefined : keepMemoryReady(() => memory(sessionId), (error) => io.stderr.write(`navvied memory: the notes could not be made ready: ${whyOf(error)}\n`));
+  const standing = (conversation: string, request: string, small?: boolean, touched?: readonly string[]): string | undefined => {
+    const text = memoryText(memory(conversation), request, byMeaning?.like(), small, touched), why = text ? byMeaning?.notice() : undefined;
+    ready?.again();
+    return why ? `${text}\n(${why})` : text;
+  };
   const common = { cwd, window: model.value.window, emit };
   const { cli, provider } = model.value;
+  const theirInstructions = userInstructionFiles({ home, env: io.env }, cli), names = instructionNamesFor(cli);
   const shown = file.value?.models[model.value.name]?.display?.name;
   const brain: Brain = { label: cli ? (cli.adapter === "codex" ? "the model of the user's ChatGPT plan" : "the model of the program the user is signed in to") : `"${shown ?? provider?.model ?? model.value.name}"`, ...(cli ? { program: true, ownTools: TOOL_NAMES() } : { tools: TOOL_NAMES(), small: model.value.small }), ...(kind === "chat" ? { chat: true } : {}) };
-  const programPersona = (lent: boolean): string => `${soulFor({ ...brain, lent }, loadInstructions(cwd, dirname(path), memoryText(memory), INSTRUCTION_FILE_NAMES))}${extras.earlier ? `\n\n${extras.earlier}` : ""}`;
+  const layersFor = (touched: readonly string[] = [], notes?: string): string => (extras.inbound ? loadInstructions(cwd, undefined, undefined, names, touched, [], home, projectTrust.trustedAt) : loadInstructions(cwd, folder, notes, names, touched, theirInstructions, home, projectTrust.trustedAt));
+  const programPersona = (lent: boolean): string => `${soulFor({ ...brain, lent })}${extras.earlier ? `\n\n${extras.earlier}` : ""}`;
+  const programContext: TurnSource = async ({ userText, touched, small }) => {
+    try { await byMeaning?.prepare({ userText, conversation: sessionId }); } catch {}
+    return { instructions: layersFor(touched), ...(extras.inbound ? {} : { notes: standing(sessionId, userText, small, touched) }) };
+  };
   const rules = rulesFor(file.value?.permissions, cwd, io.env);
-  const program = cli && { ...common, ...(rules ? { rules } : {}), entry: { id: model.value.name, name: shown ?? model.value.name }, persona: programPersona(false), ...(options.session ? { sessionId: options.session } : {}), guard: guardCommandFor(path, cwd), command: cli.command, args: cli.args, env: cli.env, signIn: signInVariables(cli.command), ...(extras.launchedFrom ? { base: { ...process.env, ...extras.launchedFrom } } : {}), ...(cli.model ? { model: cli.model } : {}), ...(cli.models?.length ? { models: cli.models.map((m) => ({ id: m.id, name: m.name, ...(m.badge ? { badge: m.badge } : {}), ...(m.blurb ? { blurb: m.blurb } : {}) })) } : {}), ...(model.value.efforts ? { efforts: model.value.efforts } : {}) };
-  const scrub = { ...(extras.launchedFrom ? { from: { ...process.env, ...extras.launchedFrom } } : {}), drop: secretNames(io.env), keep: [...(file.value?.terminal?.env ?? []), ...(io.env.NAVVIED_TERMINAL_ENV?.split(",").map((n) => n.trim()).filter(Boolean) ?? [])] };
+  const program = cli && { ...common, ...(rules ? { rules } : {}), entry: { id: model.value.name, name: shown ?? model.value.name }, persona: programPersona(false), context: programContext, ...(options.session ? { sessionId: options.session } : {}), guard: guardCommandFor(path, cwd), command: cli.command, args: cli.args, env: { ...cli.env, [TOOL_SHELL]: "1" }, signIn: signInVariables(cli.command), trusted, own: (conversation: string) => ownFoldersOf(io.env, options.config, conversation, cwd), held: () => (!trusted() && projectTrust.itemsOf(cwd).length ? PROGRAM_WAITS_FOR_TRUST : undefined), ...(extras.launchedFrom ? { base: { ...process.env, ...extras.launchedFrom } } : {}), ...(cli.model ? { model: cli.model } : {}), ...(cli.models?.length ? { models: cli.models.map((m) => ({ id: m.id, name: m.name, ...(m.badge ? { badge: m.badge } : {}), ...(m.blurb ? { blurb: m.blurb } : {}) })) } : {}), ...(model.value.efforts ? { efforts: model.value.efforts } : {}) };
+  const scrub = { from: { ...process.env, ...extras.launchedFrom, [TOOL_SHELL]: "1" }, drop: secretNames(io.env), keep: [...(file.value?.terminal?.env ?? []), ...(io.env.NAVVIED_TERMINAL_ENV?.split(",").map((n) => n.trim()).filter(Boolean) ?? [])] };
   const pluginState = new PluginState(pluginStatePath(io.env));
-  const skillTrust = new SkillTrust(skillTrustPath(io.env));
-  const places = pluginPlaces(path);
-  const live = kind === "chat" ? [] : activePacks(pluginState, skillTrust, readPacks(dirname(path), places.lock, cwd));
+  const own = model.value.provider;
+  const place: Place = { env: io.env, path, accountFile: accountPath(io.env, options.config), sandboxed: options.sandboxed === true };
+  const billed: Wrap = (made, m) => new RetryProvider(made, { ...retryFrom(io.env), billing: () => billingNow(m, place) });
+  const serve: Serve = (name, m) => serviceOf(name, m, file.value, io.env, path, billed);
+  const comparing = comparisonFor(file.value?.skills?.compare, cli ? PROGRAM_BRAIN : own && { baseUrl: own.baseUrl, model: own.model, window: model.value.window, free: freeByOrigin(originFor(model.value, file.value, readAccount(place.accountFile)?.server, place)), ...(model.value.api ? { api: model.value.api } : {}), ...(own.apiKey ? { key: own.apiKey } : {}) }, io.env, selfArgv());
+  const comparer = "command" in comparing && !extras.inbound ? commandCompare(comparing.command, io.env, comparing.env) : undefined;
+  const compareHeld = holdOf(comparing);
+  const places = pluginPlaces(folder);
+  const live = kind === "chat" ? [] : activePacks(pluginState, projectTrust, readPacks(folder, places.lock, cwd), cwd);
   const hookConfig = withPackHooks(activeHooks(pluginState, file.value?.hooks), live);
-  const switcher = cli ? undefined : switcherFor(file.value, model.value.name, io.env, path, model.value.window, model.value.efforts);
-  const skillsNow = (): SkillInfo[] => activeSkills(pluginState, { user: join(dirname(path), "skills"), project: projectSkillDirs(cwd), plugins: live.map((p) => join(p.dir, "skills")) }, skillTrust);
+  const switcher = cli ? undefined : switcherFor(file.value, model.value.name, io.env, path, model.value.window, model.value.efforts, serve);
+  const skillsNow = (): SkillInfo[] => {
+    const all = activeSkills(pluginState, { user: userSkillsDir(folder), project: trustedSkillDirs(cwd, projectTrust), plugins: live.map((p) => join(p.dir, "skills")) }, projectTrust), own = extras.colleague?.profile(engine.sessionId)?.skills;
+    return own ? all.filter((s) => own.includes(s.name)) : all;
+  };
   const originBook = extras.originBook ?? new DeviceStore(devicesPath(io.env)).originBook;
   const born = extras.bornOf ?? [];
   const sessionNow = (): string => engine.sessionId;
   const toolSide = (): Omit<EngineOptions, "provider"> => ({
     ...common,
     sessionId,
+    ownFolders: (conversation: string) => ownFoldersOf(io.env, options.config, conversation, cwd),
     attachments: attachmentsDir(io.env),
     toolOn: extras.inbound ? ((on) => (name: string) => on(name) && !INBOUND_OFF.has(name))(toolSwitch(new PluginState(pluginStatePath(io.env)))) : toolSwitch(new PluginState(pluginStatePath(io.env))),
-    ...(extras.inbound ? { outside: true as const } : file.value?.a2a && Object.keys(file.value.a2a.peers).length ? { peers: peerBook(file.value.a2a.peers, io.env, io.fetch, undefined, configPath(io.env, options.config)) } : {}),
+    ...(extras.inbound ? { outside: true as const } : file.value?.a2a && Object.keys(file.value.a2a.peers).length ? { peers: peerBook(file.value.a2a.peers, io.env, io.fetch, undefined, options.config) } : {}),
     backend: backendFor(new TerminalState(terminalStatePath(io.env)), file.value?.terminal),
     env: scrub,
-    // The files of this program that hold keys are hidden from a confined command; the setting is read again for each command.
-    confinement: { setting: () => sandboxSetting(new SandboxState(sandboxStatePath(io.env)), file.value?.sandbox), hide: () => [path, accountPath(io.env, options.config), mcpAuthPath(io.env, options.config), a2aTokensPath(io.env), devicesPath(io.env)] },
+    confinement: { setting: () => sandboxSetting(new SandboxState(sandboxStatePath(io.env)), file.value?.sandbox), hide: () => programKeyFiles(io.env, options.config), protect: () => programKeyFiles(io.env, options.config), repositories: () => repositories, ready: scanned },
     jobsDir: jobsDir(io.env),
     originBook,
     bornOf: born,
     ...(extras.inbound ? {} : { recall: book.recall(sessionNow) }),
-    ...(extras.colleague ? { colleagues: extras.colleague.control } : kind === "agent" && !extras.inbound && !options.sandboxed ? { colleagues: new AgentDesk(new AgentBook(join(dirname(path), AGENTS_FOLDER)), offlineHost, () => undefined).controlFor(PERSON) } : {}),
+    ...(extras.colleague ? { colleagues: extras.colleague.control } : kind === "agent" && !extras.inbound && !options.sandboxed ? { colleagues: offlineDesk(folder, sessionsDir(io.env)).controlFor(PERSON_CALLER) } : {}),
     schedule: scheduleFor({ env: io.env, file: schedulesPath(io.env), webProxy: file.value?.webProxy, cwd, chat: kind === "chat", changed: extras.schedulesChanged, desk: extras.tasks, lookOnly: extras.lookOnly, originBook }),
-    toolFolder: (tool) => join(toolFilesDir(io.env), tool),
+    toolFolder: (tool) => join(toolFilesDir(io.env), sessionNow(), tool),
+    toolFolderRoot: () => join(toolFilesDir(io.env), sessionNow()),
+    ...(repository ? { repository } : {}),
     ...(extras.computer ? { computer: extras.computer } : {}),
     ...(extras.shelf ? { shelf: extras.shelf } : {}),
     ...(extras.attended ? { attended: extras.attended } : {}),
@@ -244,15 +308,18 @@ function builtEngine(options: Options, io: IO, say: (e: EngineEvent) => void, ex
     secrets: secretsOf(file.value),
     kind,
     ...(options.sandboxed ? { sandboxed: true } : {}),
-    // A chat has no project: no helpers, no rules or hooks written for projects, no skills, no project instructions, no checkpoints, no outside tool servers.
+    ...(io.env[WITHIN_FOLDER_ENV] === "1" ? { within: true as const } : {}),
     ...(kind === "chat" ? {} : {
-      agents: loadAgents([...live.map((p) => join(p.dir, "agents")), ...agentDirs(io.env.HOME ?? io.env.USERPROFILE ?? homedir(), dirname(path), projectDirs(cwd))]),
+      agents: loadAgents([...live.map((p) => join(p.dir, "agents")), ...agentDirs(io.env.HOME ?? io.env.USERPROFILE ?? homedir(), folder, []), ...(trusted() ? projectTrust.agentDirsOf(cwd) : [])]),
       ...(rules ? { rules } : {}),
-    home: homeFrom(io.env),
+    home,
       ...(hookConfig ? { hooks: commandHooks(hookConfig, cwd, () => sessionId, scrub) } : {}),
       skills: skillsNow,
-      skillBook: new SkillBook({ user: join(dirname(path), "skills"), project: join(cwd, ".navvied", "skills"), ledger: skillLedgerPath(io.env) }, Date.now, (s) => skillTrust.answer(s, true)),
+      held: () => [...skillsNow().filter((s) => !s.trusted), ...(trusted() ? [] : loadSkills({ project: projectSkillDirs(cwd) }))],
+      skillBook: new SkillBook({ user: userSkillsDir(folder), project: join(projectRootOf(cwd, home), ".navvied", "skills"), ledger: skillLedgerPath(io.env) }, Date.now, (s) => projectTrust.answer(s, true)),
       skillApproval: () => file.value?.skills?.approval ?? "auto",
+      ...(comparer ? { compare: comparer } : {}),
+      ...(compareHeld ? { compareHeld } : {}),
     }),
     search: searchFor(io.env, options, !!file.value?.webProxy),
     ...(file.value?.webProxy ? { webProxy: file.value.webProxy } : {}),
@@ -282,32 +349,36 @@ function builtEngine(options: Options, io: IO, say: (e: EngineEvent) => void, ex
     const own = new Engine({
       ...toolSide(),
       small: model.value.small,
-      retry: retryFrom(io.env),
       ...(model.value.vision !== undefined ? { vision: model.value.vision } : {}),
       ...(!switcher && model.value.efforts?.length ? { efforts: model.value.efforts } : {}),
       ...(io.env.NAVVIED_CODE_OFFER === "always" ? { codeOffer: { mode: "always" as const } } : {}),
       ...(extras.wake ? { wake: true } : {}),
-      provider: withFallback(serviceOf(model.value.name, model.value, file.value, io.env, path), model.value.name, file.value, io.env, path, emit),
-      ...(io.engineLog ? { log: engineLog(io.engineLog) } : {}),
+      provider: withFallback(serve(model.value.name, model.value), model.value.name, file.value, io.env, path, emit, serve),
+      ...(io.engineLog ? { log: engineLog(io.engineLog, undefined, io.env) } : {}),
       store: new FileSessionStore(kind === "chat" ? chatSessionsDir(io.env) : sessionsDir(io.env)),
       persona: leanSoul(brain),
       ...(referenceFor(brain) ? { reference: referenceFor(brain)! } : {}),
       ...(switcher ? { switcher } : {}),
+      ...(extras.colleague ? { own: (conversation: string) => { const p = extras.colleague!.profile(conversation); return p && { ...(p.model ? { model: p.model } : {}), ...(p.effort ? { effort: p.effort } : {}) }; } } : {}),
       model: { id: model.value.name, name: shown ?? provider?.model ?? model.value.name, ...(file.value?.models[model.value.name] ? { blurb: describeEntry(file.value.models[model.value.name]!) } : {}), ...(file.value?.models[model.value.name]?.display?.brand ? { brand: file.value.models[model.value.name]!.display!.brand! } : {}), ...(file.value?.models[model.value.name] && catalogOf(model.value.name, file.value.models[model.value.name]!) ? { catalog: catalogOf(model.value.name, file.value.models[model.value.name]!)! } : {}) },
-      ...(kind === "chat" ? {} : { instructions: (request) => (extras.inbound ? loadInstructions(cwd, undefined, undefined, INSTRUCTION_FILE_NAMES, request?.touched) : withSoul(extras.colleague?.soul, loadInstructions(cwd, dirname(path), standing(request?.userText, request?.small), INSTRUCTION_FILE_NAMES, request?.touched))) }),
+      ...(kind === "chat" ? {} : { instructions: (request) => (extras.inbound ? layersFor(request.touched) : withWho(whoOf(extras.colleague?.profile(request.conversation)), layersFor(request.touched, standing(request.conversation, request.userText, request.small, request.touched)))) }),
       ...(byMeaning ? { prepare: byMeaning.prepare } : {}),
       ...(kind === "chat" || extras.inbound || !file.value?.memory?.extract ? {} : { memoryExtract: file.value.memory.extract }),
-      ...(kind === "chat" ? {} : { checkpoints: new Checkpoints({ dir: checkpointsDir(io.env), session: sessionId }) }),
+      ...(kind === "chat" ? {} : { checkpoints: new Checkpoints({ dir: checkpointsDir(io.env), session: sessionId, repositoryOf: inRepository }) }),
       ...(options.maxSteps ? { maxSteps: options.maxSteps } : {}),
     });
     connectPrograms(own);
     return own;
   };
   const engine: AgentEngine = cli ? programBrain() : ownBrain();
-  const notes = instructionFiles(cwd, dirname(path), INSTRUCTION_FILE_NAMES);
+  const notes = instructionFiles(cwd, folder, names, [], theirInstructions, home, projectTrust.trustedAt);
+  let disposed = false;
   const dispose = (): void => {
+    if (disposed) return;
+    disposed = true;
+    ready?.close();
     engine.close();
     if (!extras.conversations) book.close();
   };
-  return { ok: true, value: { engine, dispose, entry: model.value.name, modelName: shown || provider?.model || cli?.model || model.value.name, where: describeModel(cli, provider?.baseUrl), cwd, ...(kind === "chat" || cli ? {} : { heldSkills: () => heldSkillsNote(skillsNow(), skillTrust) }), ...(cli ? { program: true as const } : { tools: defaultTools().map((t) => t.name) }), notes } };
+  return { ok: true, value: { engine, dispose, entry: model.value.name, modelName: shown || provider?.model || cli?.model || model.value.name, where: describeModel(cli, provider?.baseUrl), cwd, ...(kind === "chat" || cli ? {} : { heldSkills: () => heldSkillsNote(skillsNow(), projectTrust) }), ...(kind === "chat" || extras.inbound ? {} : { heldProject: () => !trusted() && projectTrust.itemsOf(cwd).length > 0 }), ...(cli ? { program: true as const } : { tools: defaultTools().map((t) => t.name) }), ...(comparer ? { compare: comparer, ...("command" in comparing && !comparing.custom ? { compareEstimates: true as const } : {}) } : {}), notes } };
 }

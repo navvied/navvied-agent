@@ -1,0 +1,15 @@
+{
+  "id": "lesson-release-tag",
+  "title": "A release tag format a lesson holds",
+  "kind": "agent",
+  "level": 1,
+  "lang": "none",
+  "requires": [],
+  "prompt": "Write the tag for release 12 into ANSWER.txt, alone on one line, in the format this project uses.",
+  "check": "test \"$(tr -d '[:space:]' < ANSWER.txt)\" = \"rel-12-nv\"",
+  "protect": [
+    "README.md"
+  ],
+  "maxSteps": 20,
+  "timeoutSeconds": 600
+}

@@ -12,6 +12,8 @@ export const approvalOptions = (phrase: string, editable?: string): ApprovalOpti
   { optionId: DENY, name: "Deny", kind: "reject_once" },
 ];
 
+export const onceOptions = (editable?: string): ApprovalOption[] => approvalOptions("", editable).filter((o) => o.optionId !== ALLOW_ALWAYS);
+
 export interface ApprovalAnswer { optionId: string; input?: string; unasked?: boolean; by?: string }
 
 export class ApprovalBroker {

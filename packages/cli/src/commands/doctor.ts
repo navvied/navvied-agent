@@ -3,7 +3,8 @@ import { mkdirSync } from "node:fs";
 import type { Options } from "../args.ts";
 import { configPath, loadConfig, resolveModel, sessionsDir } from "../config.ts";
 import type { IO } from "../io.ts";
-import { reachable } from "../model-setup.ts";
+import { serviceOf } from "../create.ts";
+import { probeProgram, probeService } from "../model-probe.ts";
 import { EXIT } from "./run.ts";
 
 export async function doctorCommand(options: Options, io: IO): Promise<number> {
@@ -23,11 +24,12 @@ export async function doctorCommand(options: Options, io: IO): Promise<number> {
   if (!model.ok) line(false, "model", model.error);
   else if (model.value.cli) {
     const found = Bun.which(model.value.cli.command, { PATH: io.env.PATH ?? "" });
-    line(Boolean(found), "model", found ? `${model.value.name}: runs ${found}` : `${model.value.name}: "${model.value.cli.command}" is not on your PATH`);
+    const probe = found ? await probeProgram(options, io) : undefined;
+    line(probe?.ok === true, "model", !found ? `${model.value.name}: "${model.value.cli.command}" is not on your PATH` : probe?.ok ? `${model.value.name}: runs ${found} and answered` : `${model.value.name}: ${probe?.ok === false ? probe.said : ""}`);
   } else {
     const p = model.value.provider!;
-    const ok = await reachable({ baseUrl: p.baseUrl, ...(model.value.api ? { api: model.value.api } : {}), model: p.model, ...(p.apiKey ? { apiKey: p.apiKey } : {}) }, io.env, io.fetch);
-    line(ok, "model", ok ? `${model.value.name}: ${p.baseUrl} answered` : `${model.value.name}: ${p.baseUrl} did not answer (is it running, and is the key right?)`);
+    const probe = await probeService(serviceOf(model.value.name, model.value, file.value, io.env, path));
+    line(probe.ok, "model", probe.ok ? `${model.value.name}: ${p.baseUrl} answered` : `${model.value.name}: ${probe.said}`);
     if (model.value.api !== "ollama" && /:11434(\/|$)/.test(p.baseUrl)) line(false, "memory", "Ollama keeps only 4096 tokens of a conversation through this address, and drops the rest without saying so. Open navvied, type /model, and choose the model again.");
   }
 

@@ -1,14 +1,29 @@
 import { readFileSync } from "node:fs";
 import { jsonIn, validateJson } from "@navvied/engine";
-import { EventEncoder, type EngineEvent } from "@navvied/protocol";
+import { EventEncoder, type Command, type EngineEvent } from "@navvied/protocol";
 import type { Options } from "../args.ts";
+import { personalFolder, pluginStatePath } from "../config.ts";
 import { openConversation, type Conversation, type OpenConversation } from "../conversation.ts";
 import { ensureHostedModels } from "../hosted-refresh.ts";
 import type { IO } from "../io.ts";
+import { customCommands, PluginState } from "../plugins.ts";
+import { RUN_UNTRUSTED, TOOL_SHELL, TRUSTED_BY_YOU_ONLY, projectTrustFor } from "../project-trust.ts";
 import { Renderer } from "../render.ts";
+import { slashTarget } from "../slash-line.ts";
 import { FinalAnswer, answerWithNobodyThere } from "../unattended.ts";
 
 export const EXIT = { ok: 0, failed: 1, usage: 2, cancelled: 130 } as const;
+
+type Asked = { command: Command } | { text: string } | { refused: string };
+
+function askedBy(task: string, options: Options, io: IO): Asked {
+  if (!task.startsWith("/")) return { text: task };
+  const target = slashTarget(task, () => customCommands(new PluginState(pluginStatePath(io.env)), projectTrustFor(io.env, options.trust ? options.cwd ?? process.cwd() : undefined), personalFolder(io.env, options.config), options.cwd ?? process.cwd()));
+  if (target.to === "engine") return { command: target.command };
+  if (target.to === "prompt") return { text: target.text };
+  if (target.to === "screen") return { refused: `/${target.name} needs the terminal app: run navvied and type it there.` };
+  return { text: task };
+}
 
 async function readAll(stdin: AsyncIterable<string>): Promise<string> {
   let text = "";
@@ -17,9 +32,11 @@ async function readAll(stdin: AsyncIterable<string>): Promise<string> {
 }
 
 export async function runCommand(prompt: string | undefined, options: Options, io: IO, open: OpenConversation = openConversation): Promise<number> {
-  // The task is the argument, or (when piped) standard input: `echo "fix it" | navvied run`.
   const task = (prompt ?? (io.interactive ? "" : await readAll(io.stdin))).trim();
   if (!task) { io.stderr.write('error: no task given. Usage: navvied run "fix the failing test"\n'); return EXIT.usage; }
+  if (options.trust && io.env[TOOL_SHELL]) { io.stderr.write(`error: ${TRUSTED_BY_YOU_ONLY}\n`); return EXIT.usage; }
+  const asked = askedBy(task, options, io);
+  if ("refused" in asked) { io.stderr.write(`error: ${asked.refused}\n`); return EXIT.usage; }
 
   let schema: unknown;
   if (options.schema) {
@@ -47,6 +64,7 @@ export async function runCommand(prompt: string | undefined, options: Options, i
   const opened = await open(options, io, emit);
   if (!opened.ok) { io.stderr.write(`error: ${opened.error}\n`); return EXIT.usage; }
   const engine = conversation = opened.value;
+  if (engine.untrusted) io.stderr.write(`${RUN_UNTRUSTED}\n`);
 
   let interrupts = 0;
   let force!: () => void;
@@ -57,10 +75,16 @@ export async function runCommand(prompt: string | undefined, options: Options, i
     engine.handle({ cmd: "prompt", text, qid: crypto.randomUUID(), mode: options.mode ?? "auto", ...(options.effort ? { effort: options.effort } : {}) });
     await Promise.race([engine.idle(), forced]);
   };
-  await ask(schema === undefined ? task : `${task}\n\nWhen you are done, answer with only a JSON value that matches this JSON Schema, and nothing else:\n${JSON.stringify(schema)}`);
+  const begin = async (): Promise<void> => {
+    if ("text" in asked) return ask(schema === undefined ? asked.text : `${asked.text}\n\nWhen you are done, answer with only a JSON value that matches this JSON Schema, and nothing else:\n${JSON.stringify(schema)}`);
+    engine.handle({ cmd: "mode", mode: options.mode ?? "auto" });
+    if (options.effort) engine.handle({ cmd: "effort", level: options.effort });
+    engine.handle(asked.command);
+    await Promise.race([engine.idle(), forced]);
+  };
+  await begin();
   let schemaFailed = false;
   if (schema !== undefined && !failed && interrupts === 0) {
-    // One chance to put it right: say exactly what was wrong.
     for (let attempt = 0; attempt < 2; attempt++) {
       const found = jsonIn(answer.text);
       const problems = found.ok ? validateJson(found.value, schema) : [found.error];

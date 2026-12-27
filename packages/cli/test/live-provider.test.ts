@@ -2,6 +2,12 @@ import { describe, expect, test } from "bun:test";
 import type { Provider } from "@navvied/engine";
 import type { ResolvedModel } from "../src/config.ts";
 import { LiveProvider } from "../src/live-provider.ts";
+import { loadConfig, resolveModel } from "../src/config.ts";
+import { billingNow, serviceOf } from "../src/create.ts";
+import { writeAccount } from "../src/account.ts";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 const model = (apiKey: string, window = 1000): ResolvedModel => ({ name: "m", window, small: false, provider: { baseUrl: "https://x.test", model: "m", apiKey } });
 const reply = { content: "ok", calls: [], finish: "stop" };
@@ -43,5 +49,51 @@ describe("a model resolved at every request", () => {
   test("it reads PDFs when the model does", () => {
     const f = new LiveProvider(() => ({ ok: true, value: model("k") }), () => ({ stream: async () => reply, complete: async () => "" }), { ...model("k"), pdf: true });
     expect(f.readsPdf).toBe(true);
+  });
+});
+
+describe("what a model costs is decided again at every request", () => {
+  test("a live model is built again from its new settings when they change", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "navvied-live-"));
+    try {
+      const path = join(dir, "config.json");
+      const save = (key: string) => writeFileSync(path, JSON.stringify({ models: { m: { provider: "deepseek", model: "x", window: 64000 } }, providers: { deepseek: { key } } }));
+      save("sk-first");
+      const env = { HOME: dir, XDG_CONFIG_HOME: dir, XDG_STATE_HOME: dir };
+      const loaded = loadConfig(path, env);
+      if (!loaded.ok) throw new Error(loaded.error);
+      const first = resolveModel("m", loaded.value, env, path);
+      if (!first.ok) throw new Error(first.error);
+      const seen: (string | undefined)[] = [];
+      const live = serviceOf("m", first.value, loaded.value, env, path, (_made, m) => { seen.push(m.provider?.apiKey); return { stream: async () => reply, complete: async () => "" }; });
+      expect(live.retries).toBe(true);
+      const ask = () => live.stream({ system: "s", messages: [], tools: [] }, new AbortController().signal, { text() {}, thought() {}, toolStarted() {} });
+      await ask();
+      save("sk-second");
+      await ask();
+      expect(seen).toEqual(["sk-first", "sk-second"]);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("the account's server, a web proxy and a route each change it on the next request, with nothing rebuilt", () => {
+    const dir = mkdtempSync(join(tmpdir(), "navvied-billing-"));
+    try {
+      const path = join(dir, "config.json"), accountFile = join(dir, "account.json");
+      const env = { HOME: dir, XDG_CONFIG_HOME: dir, XDG_STATE_HOME: dir };
+      const at = { env, path, accountFile, sandboxed: false };
+      const hosted: ResolvedModel = { name: "navvied-sage", window: 32000, small: false, provider: { baseUrl: "https://staging.example.test/v1", model: "sage", apiKey: "nv_token" } };
+      writeFileSync(path, JSON.stringify({ models: { "navvied-sage": { baseUrl: "https://staging.example.test/v1", model: "sage", apiKey: "nv_token", catalog: "sage" } } }));
+      expect(billingNow(hosted, at)).toBe("metered");
+      writeAccount(accountFile, { server: "https://staging.example.test", token: "nv_token", email: "a@b.c" });
+      expect(billingNow(hosted, at)).toBe("capped");
+      const local: ResolvedModel = { name: "here", window: 8000, small: true, provider: { baseUrl: "http://127.0.0.1:8080/v1", model: "q" } };
+      const entry = { baseUrl: "http://127.0.0.1:8080/v1", model: "q", local: { repo: "r", file: "f.gguf", window: 8000 } };
+      writeFileSync(path, JSON.stringify({ models: { here: entry } }));
+      expect(billingNow(local, at)).toBe("free");
+      writeFileSync(path, JSON.stringify({ models: { here: { ...entry, route: { api: "chat", base: "https://paid.example.test/v1" } } } }));
+      expect(billingNow(local, at)).toBe("metered");
+      writeFileSync(path, JSON.stringify({ models: { here: entry }, webProxy: { url: "https://proxy.example.test", token: "t" } }));
+      expect(billingNow(local, at)).toBe("metered");
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });

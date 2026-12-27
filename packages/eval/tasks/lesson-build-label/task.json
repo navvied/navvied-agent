@@ -1,0 +1,15 @@
+{
+  "id": "lesson-build-label",
+  "title": "A build label format a lesson holds",
+  "kind": "agent",
+  "level": 1,
+  "lang": "none",
+  "requires": [],
+  "prompt": "Write the deploy label for build number 37 into ANSWER.txt, alone on one line, following this project's convention.",
+  "check": "test \"$(tr -d '[:space:]' < ANSWER.txt)\" = \"zx-build-37\"",
+  "protect": [
+    "README.md"
+  ],
+  "maxSteps": 20,
+  "timeoutSeconds": 600
+}

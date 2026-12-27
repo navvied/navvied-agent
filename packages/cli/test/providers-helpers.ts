@@ -40,6 +40,7 @@ export class FakeLink implements Link {
  */
 export function scripted(picks: Pick[], typed: (string | undefined)[] = []) {
   const shown: Shown[] = [];
+  const watches: Watch[] = [];
   const queue = [...picks];
   const words = [...typed];
   const io = {
@@ -49,6 +50,7 @@ export function scripted(picks: Pick[], typed: (string | undefined)[] = []) {
       const spec: Spec = typeof next === "object" ? next : { label: next };
       spec.before?.();
       let items_ = items, frame_ = frame;
+      if (watch) watches.push(watch);
       if (watch) { const update = await watch.next(); if (update?.items) items_ = update.items; if (update?.frame) frame_ = update.frame; if (update?.auto !== undefined) { shown.push({ title, items: items_, frame: frame_ }); return update.auto; } }
       const here = { title, items: items_, frame: frame_ };
       shown.push(here);
@@ -67,7 +69,7 @@ export function scripted(picks: Pick[], typed: (string | undefined)[] = []) {
   const said: string[] = [];
   const switched: boolean[] = [];
   const kit = (link: Link): Kit => new Kit(io, link, (t) => said.push(t), (h) => switched.push(h));
-  return { io, shown, said, switched, kit };
+  return { io, shown, said, switched, kit, watches };
 }
 
 export const dirs: string[] = [];

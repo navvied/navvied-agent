@@ -1,4 +1,4 @@
-import type { EngineEvent } from "@navvied/protocol";
+import { isModelStep, startsAnswerAgain, type EngineEvent } from "@navvied/protocol";
 import type { Conversation } from "./conversation.ts";
 
 export class FinalAnswer {
@@ -8,13 +8,19 @@ export class FinalAnswer {
   take(e: EngineEvent): void {
     if (e.ev === "text") { if (this.#turnOver) this.text = ""; this.#turnOver = false; this.text += e.text; }
     if (e.ev === "done") this.#turnOver = true;
-    if (e.ev === "tool" && e.status === "running") this.text = "";
+    if (startsAnswerAgain(e)) this.text = "";
   }
 }
+
+export const lastAnswer = (turn: readonly EngineEvent[]): string => {
+  const after = turn.length - [...turn].reverse().findIndex(isModelStep);
+  return turn.slice(turn.some(isModelStep) ? after : 0).flatMap((e) => (e.ev === "text" ? [e.text] : [])).join("").trim();
+};
 
 export function answerWithNobodyThere(engine: Pick<Conversation, "handle">, e: EngineEvent, o: { yes: boolean; answers: string[][] }): "denied" | undefined {
   if (e.ev === "question") engine.handle({ cmd: "answer", id: e.id, answers: e.questions.map(() => o.answers.shift() ?? []) });
   if (e.ev !== "approval") return undefined;
-  engine.handle({ cmd: "approve", id: e.id, ...(o.yes ? { optionId: "allow" } : { optionId: "deny", unasked: true }) });
-  return o.yes ? undefined : "denied";
+  const yes = o.yes && e.settings !== true && e.personOnly !== true;
+  engine.handle({ cmd: "approve", id: e.id, ...(yes ? { optionId: "allow" } : { optionId: "deny", unasked: true }) });
+  return yes ? undefined : "denied";
 }

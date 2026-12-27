@@ -6,3 +6,5 @@ export const INIT_REQUEST = [
   "Use only what the project itself shows: its files, scripts, configuration and any instructions already written for agents. Keep it short and factual.",
   `If ${INSTRUCTION_FILE} exists, improve it and keep what people wrote there.`,
 ].join(" ");
+
+export const INIT_NEEDS_A_PROJECT = `A chat has no project folder. Start a conversation in a folder to write ${INSTRUCTION_FILE}.`;

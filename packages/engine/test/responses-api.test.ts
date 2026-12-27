@@ -108,6 +108,55 @@ describe("a streamed answer", () => {
   });
 });
 
+describe("caching the part of the request that does not change", () => {
+  const done = () => sse([{ type: "response.completed", response: { usage: {} } }]);
+  const send = async (over: Partial<ModelRequest>): Promise<any> => {
+    respond = done;
+    await provider().stream(request(over), new AbortController().signal, handlers().on);
+    return seen.at(-1)!.body;
+  };
+
+  test("every request of one conversation carries the same cache key, and another conversation another key", async () => {
+    seen = [];
+    const one = await send({ conversation: "session-1" });
+    const again = await send({ conversation: "session-1", messages: [{ role: "user", content: "hello" }, { role: "assistant", content: "hi" }, { role: "user", content: "more" }] });
+    const other = await send({ conversation: "session-2" });
+    expect(typeof one.prompt_cache_key).toBe("string");
+    expect(one.prompt_cache_key.length).toBeGreaterThan(0);
+    expect(one.prompt_cache_key.length).toBeLessThanOrEqual(64);
+    expect(again.prompt_cache_key).toBe(one.prompt_cache_key);
+    expect(other.prompt_cache_key).not.toBe(one.prompt_cache_key);
+  });
+
+  test("the key does not carry the conversation's own name, however long it is", async () => {
+    seen = [];
+    const long = "x".repeat(500);
+    const body = await send({ conversation: long });
+    expect(body.prompt_cache_key).not.toContain("xxxx");
+    expect(body.prompt_cache_key.length).toBeLessThanOrEqual(64);
+  });
+
+  test("a request outside any conversation sends no key", async () => {
+    seen = [];
+    expect(await send({})).not.toHaveProperty("prompt_cache_key");
+  });
+
+  test("the instructions, the tools and the earlier items are the same bytes on the next turn", async () => {
+    seen = [];
+    const tools = [{ name: "Read", description: "reads", parameters: { type: "object", properties: {} } }];
+    const first: Message[] = [{ role: "user", content: "read a" }, { role: "assistant", toolCalls: [{ id: "c1", name: "Read", arguments: '{"file_path":"a"}' }] }, { role: "tool", toolCallId: "c1", content: "A" }];
+    const before = await send({ conversation: "s", tools, messages: first });
+    const after = await send({ conversation: "s", tools, messages: [...first, { role: "assistant", content: "A it is" }, { role: "user", content: "and b" }] });
+    expect(JSON.stringify([after.instructions, after.tools, after.input.slice(0, before.input.length)])).toBe(JSON.stringify([before.instructions, before.tools, before.input]));
+  });
+
+  test("the tokens read from the cache are counted, and still in the size of the prompt", async () => {
+    respond = () => sse([{ type: "response.completed", response: { status: "completed", usage: { input_tokens: 1000, input_tokens_details: { cached_tokens: 896 }, output_tokens: 5 } } }]);
+    const reply = await provider().stream(request(), new AbortController().signal, handlers().on);
+    expect(reply.usage).toEqual({ prompt: 1000, completion: 5, cacheRead: 896 });
+  });
+});
+
 describe("a short answer without streaming", () => {
   test("joins the text of the message items, and refuses an empty answer", async () => {
     respond = () => new Response(JSON.stringify({ output: [{ type: "reasoning" }, { type: "message", content: [{ type: "output_text", text: "A summary" }, { type: "output_text", text: "." }] }] }));

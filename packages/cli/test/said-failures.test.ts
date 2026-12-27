@@ -106,11 +106,23 @@ describe("an agent's token file is never one of navvied's own files, whoever nam
     const link = join(env.HOME!, "innocent.token");
     const files = own(env);
     symlinkSync(accountPath(env), link);
-    for (const [, tokenFile] of [...files, ["a link", link] as const]) expect(addPeer({ env, config: configPath(env) }, { name: "x", url: "https://agent.example", tokenFile })).toEqual({ ok: false, error: OWN_TOKEN_FILE_SAID });
+    for (const [, tokenFile] of [...files, ["a link", link] as const]) expect(addPeer({ env }, { name: "x", url: "https://agent.example", tokenFile })).toEqual({ ok: false, error: OWN_TOKEN_FILE_SAID });
     expect(readFileSync(configPath(env), "utf8")).not.toContain("agent.example");
     const apart = join(tempDir(), "agent.token");
     writeFileSync(apart, "fine");
-    expect(addPeer({ env, config: configPath(env) }, { name: "x", url: "https://agent.example", tokenFile: apart })).toEqual({ ok: true, value: null });
+    expect(addPeer({ env }, { name: "x", url: "https://agent.example", tokenFile: apart })).toEqual({ ok: true, value: null });
+  });
+
+  test("with settings kept elsewhere, a token file in that folder is the person's own and is refused, by hand too", async () => {
+    const env = here(), folder = tempDir(), flag = join(folder, "settings.json"), tokenFile = join(folder, "agent.token");
+    writeFileSync(flag, JSON.stringify({ models: {} }));
+    writeFileSync(tokenFile, "secret");
+    expect(addPeer({ env, flag }, { name: "x", url: "https://agent.example", tokenFile })).toEqual({ ok: false, error: OWN_TOKEN_FILE_SAID });
+    expect(readFileSync(flag, "utf8")).not.toContain("agent.example");
+    let sent = 0;
+    const book = peerBook({ x: { url: "https://agent.example", tokenFile } }, env, (async () => { sent++; return Response.json({}); }) as unknown as typeof fetch, undefined, flag);
+    await expect(book.ask("x", "hello", undefined as never, new AbortController().signal)).rejects.toThrow();
+    expect(sent).toBe(0);
   });
 
   test("an agent written into the configuration by hand with such a file is never sent anything", async () => {

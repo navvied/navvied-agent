@@ -1,6 +1,7 @@
 import type { Message, ModelReply, ModelRequest, Part, Provider, StreamHandlers, ToolCall } from "../types.ts";
 import { sseData } from "./sse.ts";
-import { ProviderError } from "./provider-error.ts";
+import { cacheCounts } from "./cache-usage.ts";
+import { EmptyAnswer, ProviderError } from "./provider-error.ts";
 import { fetchModel, hostOf, type ModelWait, retryAfterMs } from "./net.ts";
 import type { Credentials } from "../signin.ts";
 
@@ -25,6 +26,20 @@ export function toWire(m: Message): Record<string, unknown> {
   return out;
 }
 
+type WireContent = string | Record<string, unknown>[] | null;
+const asParts = (c: WireContent): Record<string, unknown>[] => (c === null ? [] : typeof c === "string" ? (c ? [{ type: "text", text: c }] : []) : c);
+const joined = (a: WireContent, b: WireContent): WireContent => (typeof a === "string" && typeof b === "string" ? [a, b].filter(Boolean).join("\n\n") : [...asParts(a), ...asParts(b)]);
+
+function alternating(wire: Record<string, unknown>[]): Record<string, unknown>[] {
+  const out: Record<string, unknown>[] = [];
+  for (const m of wire) {
+    const last = out.at(-1);
+    if (last?.role === "user" && m.role === "user") out[out.length - 1] = { ...last, content: joined(last.content as WireContent, m.content as WireContent) };
+    else out.push(m);
+  }
+  return out;
+}
+
 export class ChatCompletionsProvider implements Provider {
   constructor(private readonly cfg: ChatCompletionsConfig, private readonly credentials?: Credentials) {}
 
@@ -37,7 +52,7 @@ export class ChatCompletionsProvider implements Provider {
   async stream(req: ModelRequest, signal: AbortSignal, on: StreamHandlers): Promise<ModelReply> {
     const body: Record<string, unknown> = {
       model: this.cfg.model, stream: true, stream_options: { include_usage: true },
-      messages: [{ role: "system", content: req.system }, ...req.messages.map(toWire)],
+      messages: [{ role: "system", content: req.system }, ...alternating(req.messages.map(toWire))],
     };
     if (req.tools.length) body.tools = req.tools.map((t) => ({ type: "function", function: { name: t.name, description: t.description, parameters: t.parameters } }));
     if (req.effort && this.cfg.reasoning !== "none") { if (this.cfg.effortField === "reasoning") body.reasoning = { effort: req.effort }; else body.reasoning_effort = req.effort; }
@@ -55,7 +70,7 @@ export class ChatCompletionsProvider implements Provider {
     for await (const data of sseData(res.body)) {
       let json: any;
       try { json = JSON.parse(data); } catch { continue; }
-      if (json.usage) reply.usage = { prompt: json.usage.prompt_tokens ?? 0, completion: json.usage.completion_tokens ?? 0 };
+      if (json.usage) reply.usage = { prompt: json.usage.prompt_tokens ?? 0, completion: json.usage.completion_tokens ?? 0, ...cacheCounts(json.usage.prompt_tokens_details?.cached_tokens ?? json.usage.prompt_cache_hit_tokens) };
       const choice = json.choices?.[0];
       if (!choice) continue;
       const delta = choice.delta ?? {};
@@ -85,7 +100,7 @@ export class ChatCompletionsProvider implements Provider {
     if (!res.ok) throw new ProviderError(`the model endpoint answered ${res.status}`, res.status, retryAfterMs(res));
     const json: any = await res.json();
     const text = json?.choices?.[0]?.message?.content;
-    if (typeof text !== "string" || !text.trim()) throw new ProviderError("the model returned an empty answer");
+    if (typeof text !== "string" || !text.trim()) throw new EmptyAnswer();
     return text;
   }
 }

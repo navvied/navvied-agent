@@ -3,7 +3,7 @@ import type { Kit } from "./providers/kit.ts";
 import { BAD_CRON, BAD_DATE, BAD_DAY, BAD_EVERY, BAD_TIME, DATES, EVERIES, MONTHDAYS, TIMES, WEEKDAYS, WHENS, whenWords, firstWhen, parseDay, parseEvery, parseTime, scheduleOf, subSteps, validDate, whenOf, type When } from "@navvied/protocol";
 
 export const SCHEDULE_FOOT = "Tasks run only while navvied is running.";
-const MODES = [{ label: "Only read and plan", hint: "It changes nothing." }, { label: "Can change files", hint: "Your permission rules still apply." }];
+const MODES = [{ label: "Only read and plan" }, { label: "Can change files" }];
 const clock = (h: number, m: number): string => `${h}:${String(m).padStart(2, "0")}`;
 
 function day(ms: number, now: number): string {

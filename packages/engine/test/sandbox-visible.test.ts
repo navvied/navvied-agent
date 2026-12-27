@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DEFAULT_SANDBOX, Sandbox, sandboxAbility } from "../src/index.ts";
 import { HOOK_MS, hook, removeTree } from "../../protocol/test/support/cleanup.ts";
+import { withFilterFd } from "./filter-fd.ts";
 
 const base = mkdtempSync(join(tmpdir(), "navvied-visible-"));
 const project = join(base, "project");
@@ -18,7 +19,7 @@ const works = process.platform === "linux" && sandboxAbility().how === "bubblewr
 function confined(command: string): { code: number | null; out: string } {
   const launch = sandbox.confine(["bash", "-c", command], { root: project, cwd: project, detached: true });
   if (!launch.confined) throw new Error(`not confined: ${launch.line}`);
-  const r = spawnSync(launch.argv[0]!, launch.argv.slice(1), { cwd: project, encoding: "utf8", env: { ...process.env, HOME: base } });
+  const r = withFilterFd(launch, (stdio) => spawnSync(launch.argv[0]!, launch.argv.slice(1), { cwd: project, encoding: "utf8", env: { ...process.env, HOME: base }, stdio }));
   return { code: r.status, out: `${r.stdout}${r.stderr}` };
 }
 

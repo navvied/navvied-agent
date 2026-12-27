@@ -1,4 +1,5 @@
 import { readdirSync, readFileSync } from "node:fs";
+import { bunSpawnSync } from "../../engine/src/process-start.ts";
 
 export interface Process { pid: number; ppid: number; rssKb: number; /** The highest the system has seen it use, where it says. */ peakKb?: number }
 
@@ -18,7 +19,7 @@ export function processes(): Process[] | undefined {
     return out;
   }
   if (process.platform === "win32") return undefined;
-  const r = Bun.spawnSync(["ps", "-Ao", "pid=,ppid=,rss="], { stdout: "pipe", stderr: "ignore" });
+  const r = bunSpawnSync(["ps", "-Ao", "pid=,ppid=,rss="], { stdout: "pipe", stderr: "ignore" });
   if (r.exitCode !== 0) return undefined;
   return r.stdout.toString().trim().split("\n").flatMap((line) => {
     const [pid, ppid, rss] = line.trim().split(/\s+/).map(Number);
@@ -33,7 +34,7 @@ function highWaterKb(pid: number): number | undefined {
   if (process.platform !== "linux") {
     // No high-water mark: the process is looked at as often as is cheap (one `ps` for one process).
     if (process.platform === "win32") return undefined;
-    const r = Bun.spawnSync(["ps", "-o", "rss=", "-p", String(pid)], { stdout: "pipe", stderr: "ignore" });
+    const r = bunSpawnSync(["ps", "-o", "rss=", "-p", String(pid)], { stdout: "pipe", stderr: "ignore" });
     const kb = Number(r.stdout.toString().trim());
     return r.exitCode === 0 && Number.isFinite(kb) ? kb : undefined;
   }

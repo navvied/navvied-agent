@@ -1,16 +1,13 @@
-/**
- * An engine that drives the Codex command-line program the user has already signed in to. Each message is one run of
- * `codex exec --json`; the conversation continues by resuming its thread. The login belongs to that program, and this
- * adapter never sees or stores a token.
- */
 import { StepClock } from "./step-clock.ts";
 import type { ChildProcess } from "node:child_process";
 import { ChildEnv, spawn, OriginBook, OriginWatch, ConversationGate, joinedOrigins, originsOf } from "@navvied/engine";
 import { LineSplitter, RecentIds, type Command, type Effort, type EngineEvent, type ModelInfo, type PermMode, type PromptCommand } from "@navvied/protocol";
 import { killTree, launch, usesProcessGroups, type AgentEngine } from "@navvied/engine";
-import { CodexTranslator, friendlyFailure } from "./codex-translate.ts";
+import { CodexTranslator, changedFiles, friendlyFailure } from "./codex-translate.ts";
+import { ProgramSteps, turnNotEnded } from "./program-steps.ts";
 import { DEFAULT_MODEL } from "./stream-engine.ts";
 import { Lending, TOOL_CALL_MS, type Lend, type Lent } from "./lending.ts";
+import { TurnContext, type TurnSource } from "./turn-context.ts";
 
 export interface CodexEngineOptions {
   originBook?: OriginBook;
@@ -21,24 +18,24 @@ export interface CodexEngineOptions {
   cwd: string;
   window: number;
   emit: (event: EngineEvent) => void;
-  /** Continue this thread instead of starting a new one. */
   sessionId?: string;
   env?: Record<string, string>;
   signIn?: readonly string[];
   base?: NodeJS.ProcessEnv;
-  /** The models a person can switch to; `id` is what the program is given after -m. */
   models?: ModelInfo[];
-  /** The reasoning effort levels the program accepts. */
   efforts?: Effort[];
-  /** Who the agent is. Said once, at the start of a new thread, because the thread remembers it. */
   persona?: string;
-  /** The entry of the configuration this engine was made for: with no list of models, it is the one model every window is told is in use. */
   entry?: { id: string; name: string };
   gate?: ConversationGate;
   lend?: Lend;
+  context?: TurnSource;
+  trusted?: () => boolean;
+  held?: () => string | undefined;
 }
 
 export const CODEX_BEARER = "NAVVIED_MCP_BEARER";
+
+const PART_BREAK = "\n\n---\n\n";
 
 function codexServer(lent: Lent): string[] {
   const set = (key: string, value: string | number): string[] => ["-c", `mcp_servers.${lent.server}.${key}=${JSON.stringify(value)}`];
@@ -47,11 +44,10 @@ function codexServer(lent: Lent): string[] {
 
 const SANDBOX: Record<PermMode, string> = { auto: "workspace-write", plan: "read-only", ask: "workspace-write", edits: "workspace-write", bypass: "danger-full-access" };
 
-/** The command line for one message. The prompt itself is sent on standard input, whatever its length or quotes. */
-export function codexArgv(o: { command: string; args?: string[]; model?: string; effort?: Effort; mode: PermMode; thread?: string; lent?: Lent }): string[] {
+export function codexArgv(o: { command: string; args?: string[]; model?: string; effort?: Effort; mode: PermMode; thread?: string; lent?: Lent; trusted?: boolean }): string[] {
   return [
     o.command, ...(o.args ?? []), "exec", ...(o.thread ? ["resume", o.thread] : []),
-    "--json", "--skip-git-repo-check", "-c", `sandbox_mode="${SANDBOX[o.mode]}"`, ...(o.model ? ["-m", o.model] : []), ...(o.effort ? ["-c", `model_reasoning_effort="${o.effort}"`] : []), ...(o.lent ? codexServer(o.lent) : []), "-",
+    "--json", "--skip-git-repo-check", "-c", `sandbox_mode="${SANDBOX[o.mode]}"`, ...(o.model ? ["-m", o.model] : []), ...(o.effort ? ["-c", `model_reasoning_effort="${o.effort}"`] : []), ...(o.lent ? codexServer(o.lent) : []), ...(o.trusted ? [] : ["-c", "project_doc_max_bytes=0"]), "-",
   ];
 }
 
@@ -66,6 +62,8 @@ export class CodexEngine implements AgentEngine {
   readonly #watch: OriginWatch;
   readonly #gate: ConversationGate;
   readonly #lending: Lending;
+  readonly #context: TurnContext;
+  readonly #steps = new ProgramSteps(() => this.#lending.tools, (name, input) => { const files = changedFiles(name, input); return files.length ? files.map((file_path) => ({ name, args: { file_path } })) : [{ name, args: input }]; });
   readonly #waiters: (() => void)[] = [];
   #tr: CodexTranslator;
   #child: ChildProcess | undefined;
@@ -83,6 +81,7 @@ export class CodexEngine implements AgentEngine {
     this.#gate = opts.gate ?? new ConversationGate(this.#book);
     this.#lending = new Lending(opts.lend, () => this.#refusal());
     this.#model = opts.model;
+    this.#context = new TurnContext(opts.context, opts.cwd, opts.window);
     this.#tr = new CodexTranslator(opts.window);
     this.#tr.threadId = opts.sessionId ?? "";
     if (opts.sessionId) this.#emit({ ev: "session", id: opts.sessionId });
@@ -137,7 +136,6 @@ export class CodexEngine implements AgentEngine {
   #useModel(id: string): void {
     if (!this.#o.models?.length) { this.#emit({ ev: "error", msg: "This engine has only one model." }); return; }
     if (!this.#o.models.some((m) => m.id === id)) { this.#emit({ ev: "error", msg: `There is no model "${id}".` }); return; }
-    // Chosen at once; a turn that is being answered finishes with the model it started with, and the next message uses the new one.
     this.#model = id === DEFAULT_MODEL ? undefined : id;
     this.#announce();
   }
@@ -206,9 +204,9 @@ export class CodexEngine implements AgentEngine {
   #halt(): void {
     this.#gate.approvals.denyAll();
     this.#lending.tools?.handle({ cmd: "cancel" });
-    if (!this.#busy || !this.#child) return;
+    if (!this.#busy) return;
     this.#cancelled = true;
-    killTree(this.#child);
+    if (this.#child) killTree(this.#child);
   }
 
   #run({ cmd, origins }: Asked): void {
@@ -216,13 +214,23 @@ export class CodexEngine implements AgentEngine {
     this.#busy = true;
     this.#cancelled = false;
     if (cmd.qid) {
-      this.#emit({ ev: "user", qid: cmd.qid, text: cmd.text, ...(cmd.images?.length ? { images: cmd.images.length } : {}) });
+      this.#emit({ ev: "user", qid: cmd.qid, text: cmd.text, ...(cmd.images?.length ? { images: cmd.images.length } : {}), ...(cmd.from ? { from: cmd.from } : {}) });
       this.#emit({ ev: "taken", qid: cmd.qid });
     }
+    const held = this.#o.held?.();
+    if (held) { this.#emit({ ev: "error", msg: held }); this.#finish("error"); return; }
+    this.#lending.tools?.programHeard(cmd.text, origins, cmd);
+    void this.#context.whole(cmd.text).then((context) => {
+      if (this.#closed) return;
+      if (this.#cancelled) { this.#finish("cancelled"); return; }
+      this.#spawn(cmd, context);
+    });
+  }
+
+  #spawn(cmd: PromptCommand, context: string | undefined): void {
     const lent = this.#lending.open();
-    this.#lending.tools?.programHeard(cmd.text, origins);
     const persona = this.#lending.persona(this.#o.persona);
-    const argv = codexArgv({ ...(lent ? { lent } : {}), command: this.#o.command, ...(this.#o.args ? { args: this.#o.args } : {}), ...(this.#model ? { model: this.#model } : {}), ...(this.#effort ? { effort: this.#effort } : {}), mode: this.#mode, ...(this.#tr.threadId ? { thread: this.#tr.threadId } : {}) });
+    const argv = codexArgv({ ...(lent ? { lent } : {}), trusted: this.#o.trusted?.() === true, command: this.#o.command, ...(this.#o.args ? { args: this.#o.args } : {}), ...(this.#model ? { model: this.#model } : {}), ...(this.#effort ? { effort: this.#effort } : {}), mode: this.#mode, ...(this.#tr.threadId ? { thread: this.#tr.threadId } : {}) });
     let child: ChildProcess;
     try {
       const [program, ...args] = launch(argv);
@@ -244,16 +252,19 @@ export class CodexEngine implements AgentEngine {
       for (const e of this.#tr.feed(json)) {
         if (!started) { started = true; this.#emit({ ev: "phase", name: "" }); }
         if (e.ev === "done") { ended = true; this.#finish(e.stop, e); continue; }
-        if (e.ev !== "tool" || !this.#lending.shownByNavvied(e.name)) this.#emit(e);
+        if (e.ev === "tool" && e.input !== undefined) this.#touched(e.name, e.input);
+        if (e.ev === "tool" && this.#lending.shownByNavvied(e.name)) continue;
+        this.#steps.seen(e);
+        this.#emit(e);
       }
     };
     child.stdout?.setEncoding("utf8");
-    child.stdout?.on("data", (chunk: string) => { try { for (const line of splitter.push(chunk)) feed(line); } catch { /* an over-long line: skip it */ } });
+    child.stdout?.on("data", (chunk: string) => { try { for (const line of splitter.push(chunk)) feed(line); } catch {  } });
     child.stdout?.on("end", () => { for (const line of splitter.flush()) feed(line); });
     child.stderr?.setEncoding("utf8");
     child.stderr?.on("data", (chunk: string) => { stderr = (stderr + chunk).slice(-2000); });
     child.stdin?.on("error", () => undefined);
-    child.stdin?.end(`${persona && !this.#tr.threadId ? `${persona}\n\n---\n\n` : ""}${cmd.text}\n`);
+    child.stdin?.end(`${persona && !this.#tr.threadId ? `${persona}${PART_BREAK}` : ""}${context ? `${context}${PART_BREAK}` : ""}${cmd.text}\n`);
     child.on("error", (e) => {
       if (ended) return;
       ended = true;
@@ -271,9 +282,22 @@ export class CodexEngine implements AgentEngine {
     });
   }
 
+  #touched(name: string, input: unknown): void {
+    this.#context.touch(name, input);
+    for (const path of changedFiles(name, input)) this.#context.touchFile(path);
+  }
+
   #finish(stop: string, event?: Extract<EngineEvent, { ev: "done" }>): void {
     this.#lending.close();
-    this.#lending.tools?.programTurnEnded();
+    this.#steps.clear();
+    void this.#endHostTurn(stop === "end_turn" && !this.#cancelled).then(() => this.#finished(this.#cancelled ? "cancelled" : stop, this.#cancelled ? undefined : event));
+  }
+
+  async #endHostTurn(finished: boolean): Promise<void> {
+    try { await this.#lending.tools?.programTurnEnded(finished); } catch (error) { process.emitWarning(turnNotEnded(error)); }
+  }
+
+  #finished(stop: string, event?: Extract<EngineEvent, { ev: "done" }>): void {
     this.#emit(event ?? { ev: "done", stop });
     this.#busy = false;
     this.#atWork = [];

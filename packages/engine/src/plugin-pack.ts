@@ -1,30 +1,19 @@
-/**
- * Plugin packages: a folder with `navvied-plugin.json` that brings skills, helpers (agents), commands, hooks and tool servers.
- *
- *   my-plugin/
- *     navvied-plugin.json   name, version, description, and everything it brings
- *     skills/<name>/SKILL.md
- *     agents/<name>.md
- *     commands/<name>.md    a custom slash command; `$ARGUMENTS` and `$1`..`$9` are filled in
- *
- * Installing copies the folder into the person's plugin folder and records a fingerprint of its files (sha-256) in a lock file;
- * nothing in it is run. The fingerprint is checked again every time the plugin is loaded. A plugin is read as hostile text:
- * sizes are limited, links and paths that leave the folder are refused, and what the manifest says it brings must be exactly what is in the folder.
- */
+import { gitAwayLater } from "./repository.ts";
 import { lockedChange, readState, writeAtomically } from "./state-file.ts";
 import { isSaved, isText, mapOf, shaped } from "./state-shape.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
-import { ChildEnv, spawn, spawnSync } from "./process-start.ts";
+import { spawnSync } from "./process-start.ts";
 import { gunzipSync } from "node:zlib";
 import { forbidden, scanCommand } from "./command-scan.ts";
 import { isZip, unzipTo } from "./zip-unpack.ts";
-import { gitEnv } from "./git-env.ts";
 import { HOOK_EVENTS, type HookCommand, type HookConfig, type HookEvent } from "./hooks.ts";
 import type { McpServerConfig } from "./mcp.ts";
 import { parseFrontmatter } from "./skills.ts";
 import { scanText } from "./text-scan.ts";
+
+const CLONE_WAIT_MS = 120_000;
 
 export const MANIFEST = "navvied-plugin.json";
 export const LIMITS = { manifest: 64 * 1024, file: 5 * 1024 * 1024, total: 20 * 1024 * 1024, files: 2000, depth: 12, archive: 20 * 1024 * 1024, unpacked: 64 * 1024 * 1024, listed: 100, command: 30_000 } as const;
@@ -33,13 +22,9 @@ const NAME = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const NOFOLLOW = constants.O_NOFOLLOW ?? 0;
 
 export interface Run {
-  /** What runs: `PreToolUse (Bash)`, or `tool server files`. */
   what: string;
-  /** The command line or the address. */
   command: string;
-  /** Where it comes from: `plugin:name`. */
   source: string;
-  /** What reading the command found (deletes, sends, secret reads, administrator rights, run without looking), in words; missing when nothing. */
   findings?: string[];
 }
 
@@ -49,18 +34,14 @@ export interface Pack {
   description: string;
   dir: string;
   source: "user" | "project";
-  /** sha-256 of the files, as recorded at install for the person's own plugins. */
   hash: string;
-  /** Why it cannot be used, in words; a plugin with a problem brings nothing. */
   problem?: string;
   skills: string[];
   agents: string[];
   commands: string[];
   hooks: HookConfig;
   mcp: Record<string, McpServerConfig>;
-  /** Every command it would run, each with its source. */
   runs: Run[];
-  /** What the scan of the text it hands to the model found (instructions to ignore rules, hidden characters, secret-reading commands), in words, each with the file. */
   findings: string[];
 }
 
@@ -79,10 +60,8 @@ function readLimited(path: string, max: number): Buffer {
   } finally { closeSync(fd); }
 }
 
-/** One regular file of a plugin: its path with forward slashes, and its text. */
 export interface Entry { rel: string; data: Buffer; mode: number }
 
-/** Reads a folder as a hostile tree: no links, nothing but regular files, within the limits. `.git` is not part of a plugin. */
 export function readTree(root: string): { entries: Entry[] } | { error: string } {
   const entries: Entry[] = [];
   let total = 0;
@@ -110,7 +89,6 @@ export function readTree(root: string): { entries: Entry[] } | { error: string }
   return error ? { error } : { entries };
 }
 
-/** sha-256 over the sorted file paths and the sha-256 of each file's content. */
 export const treeHash = (entries: readonly Entry[]): string => {
   const h = createHash("sha256");
   for (const e of [...entries].sort((a, b) => (a.rel < b.rel ? -1 : 1))) h.update(`${e.rel}\0${sha(e.data)}\n`);
@@ -181,7 +159,6 @@ const runsOf = (name: string, hooks: HookConfig, mcp: Record<string, McpServerCo
   ];
 };
 
-/** Reads and checks a plugin that is on disk. The folder is read once; what is checked is what is hashed. */
 export function readPack(dir: string, source: Pack["source"]): Pack {
   const empty = (problem: string, name = basename(dir)): Pack => ({ name, version: "", description: "", dir, source, hash: "", problem, skills: [], agents: [], commands: [], hooks: {}, mcp: {}, runs: [], findings: [] });
   const tree = readTree(dir);
@@ -234,7 +211,6 @@ export class PluginLock {
   delete(name: string): void { lockedChange(this.file, () => { const all = this.read(); if (name in all) { delete all[name]; this.#write(all); } }); }
 }
 
-/** The plugins in the person's folder (each must match the lock) and in the project folders (each waits for the person's say-so). */
 export function loadPacks(dirs: { user?: string; lock?: PluginLock; project?: string[] }): Pack[] {
   const byName = new Map<string, Pack>();
   const each = (root: string, source: Pack["source"], check?: (p: Pack) => string | undefined): void => {
@@ -262,7 +238,6 @@ export const packDirs = (cwdDirs: readonly string[]): string[] => cwdDirs.map((d
 
 export interface PackCommand { name: string; description: string; hint: string; body: string; plugin: string }
 
-/** The custom slash commands of the plugins given (the caller passes only those that are on and accepted). `name` is how it is typed: `/name`, and `/plugin:name` always works too. */
 export function packCommands(packs: readonly Pack[]): PackCommand[] {
   const out: PackCommand[] = [];
   for (const pack of packs) {
@@ -273,13 +248,12 @@ export function packCommands(packs: readonly Pack[]): PackCommand[] {
         const { meta, body } = parseFrontmatter(text);
         const one = (v: unknown): string => (typeof v === "string" ? v : "");
         out.push({ name, description: (one(meta.description) || body.trim().split(/\r?\n/)[0]?.replace(/^#+\s*/, "") || name).slice(0, 200), hint: one(meta["argument-hint"]).slice(0, 80), body: body.trim().slice(0, LIMITS.command), plugin: pack.name });
-      } catch { /* a command that cannot be read is not offered */ }
+      } catch { }
     }
   }
   return out;
 }
 
-/** The text a command stands for, with the person's words filled in. The first plugin to bring a name owns the short form; every command can be reached as `plugin:name`. */
 export function findCommand(commands: readonly PackCommand[], typed: string): PackCommand | undefined {
   return commands.find((c) => `${c.plugin}:${c.name}` === typed) ?? commands.find((c) => c.name === typed);
 }
@@ -292,14 +266,10 @@ export function expandCommand(command: PackCommand, args: string): string {
 }
 
 export interface InstallOptions {
-  /** A folder, a `.tar.gz`/`.tgz`/`.tar`/`.zip` file or address, or a git address (`https://…/x.git`, `git@host:x.git`, with `#ref` for a branch or tag). */
   from: string;
-  /** The folder the person's plugins are in. */
   root: string;
   lock: PluginLock;
-  /** The sha-256 the person expects (at least 12 hex digits): a plugin with other files is refused. */
   expectHash?: string;
-  /** Replace a plugin of the same name that is already installed. */
   replace?: boolean;
   fetch?: typeof fetch;
 }
@@ -355,17 +325,10 @@ function clone(address: string, into: string): Promise<string | undefined> {
   const at = address.lastIndexOf("#");
   const url = at > 0 ? address.slice(0, at) : address, ref = at > 0 ? address.slice(at + 1) : "";
   if (url.startsWith("-") || ref.startsWith("-")) return Promise.resolve("that is not an address");
-  return new Promise((done) => {
-    const child = spawn("git", ["clone", "--quiet", "--depth", "1", "--no-tags", ...(ref ? ["--branch", ref] : []), "--", url, into], { env: ChildEnv.scrubbed(gitEnv()).with({ GIT_TERMINAL_PROMPT: "0", GIT_ALLOW_PROTOCOL: "https:ssh:git:file" }), stdio: ["ignore", "ignore", "pipe"], windowsHide: true });
-    let err = "";
-    child.stderr?.on("data", (d: Buffer) => { err = (err + d).slice(-500); });
-    const timer = setTimeout(() => child.kill(), 120_000);
-    child.on("error", () => { clearTimeout(timer); done("git could not be started"); });
-    child.on("close", (code) => { clearTimeout(timer); done(code === 0 ? undefined : `git could not fetch it${err.trim() ? `: ${err.trim().split("\n").at(-1)}` : ""}`); });
-  });
+  return gitAwayLater(["clone", "--quiet", "--depth", "1", "--no-tags", ...(ref ? ["--branch", ref] : []), "--", url, into], { env: { GIT_ALLOW_PROTOCOL: "https:ssh:git:file" }, timeoutMs: CLONE_WAIT_MS })
+    .then((r) => (r.ok ? undefined : `git could not fetch it${r.said ? `: ${r.said.split("\n").at(-1)}` : ""}`));
 }
 
-/** Writes the entries read from an untrusted tree into a fresh folder of ours, which is then what is checked and kept. */
 function writeTree(entries: readonly Entry[], into: string): void {
   for (const e of entries) {
     const path = join(into, ...e.rel.split("/"));
@@ -376,17 +339,11 @@ function writeTree(entries: readonly Entry[], into: string): void {
 
 export type Staged = { ok: true; pack: Pack; staged: string; work: string } | { ok: false; error: string };
 
-/** A source as the lock file keeps it: a local path is made absolute so it still means the same thing from another folder. */
 export function recordedSource(from: string): string {
   const text = from.trim();
   return existsSync(text) ? resolve(text) : plainSource(text);
 }
 
-/**
- * Gets the files of a plugin from a folder, an archive or a git address (never running anything), reads them once as hostile input and
- * checks the manifest and the fingerprint the person expects. Nothing is put in the person's folder: the caller keeps `work` until it has
- * moved `staged` in with `swapIn` or has thrown it away with `discard`.
- */
 export async function stagePlugin(o: { from: string; root: string; expectHash?: string; fetch?: typeof fetch }): Promise<Staged> {
   mkdirSync(o.root, { recursive: true });
   const work = scratch(o.root);
@@ -408,7 +365,6 @@ export async function stagePlugin(o: { from: string; root: string; expectHash?: 
     problem = await clone(from, raw);
   } else return fail("that is not a folder, an archive or a git address");
   if (problem) return fail(problem);
-  // The tree may have a single top folder (an archive made from one): that folder is the plugin.
   let top = raw;
   const only = readdirSync(raw).filter((n) => n !== ".git");
   if (!existsSync(join(raw, MANIFEST)) && only.length === 1 && lstatSync(join(raw, only[0]!)).isDirectory()) top = join(raw, only[0]!);
@@ -421,7 +377,6 @@ export async function stagePlugin(o: { from: string; root: string; expectHash?: 
   return { ok: true, pack, staged, work };
 }
 
-/** Whether a fingerprint the person gave (at least 12 hex digits) is the start of the real one. */
 export function matchesFingerprint(hash: string, given: string): boolean {
   const want = given.trim().toLowerCase();
   return want.length >= 12 && /^[0-9a-f]+$/.test(want) && hash.startsWith(want);
@@ -429,14 +384,12 @@ export function matchesFingerprint(hash: string, given: string): boolean {
 
 export const discard = (s: { work: string }): void => rmSync(s.work, { recursive: true, force: true });
 
-/** Puts the staged folder in place of the one that is there; the old one is only removed with the scratch folder, and comes back if the move fails. */
 export function swapIn(s: { staged: string; work: string }, target: string): void {
   const backup = join(s.work, "previous"), had = existsSync(target);
   if (had) renameSync(target, backup);
   try { renameSync(s.staged, target); } catch (e) { if (had) renameSync(backup, target); throw e; }
 }
 
-/** Installs a plugin: stages it, moves it in and records the fingerprint. It is off until the person switches it on. */
 export async function installPlugin(o: InstallOptions): Promise<InstallResult> {
   const got = await stagePlugin(o);
   if (!got.ok) return got;
@@ -449,7 +402,6 @@ export async function installPlugin(o: InstallOptions): Promise<InstallResult> {
   return { ok: true, pack: { ...pack, dir: target } };
 }
 
-/** Removes an installed plugin and its lock entry. */
 export function removePlugin(root: string, lock: PluginLock, name: string): boolean {
   if (!NAME.test(name)) return false;
   const dir = join(root, name);

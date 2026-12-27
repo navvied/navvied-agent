@@ -1,47 +1,35 @@
-import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { BROWSER_PROFILES, SECRET_DIRS, SECRET_FILES, isSecretPath } from "../secret-stores.ts";
 
-/** What the person chose: whether commands are confined, and whether a confined command may use the network. */
 export interface Setting { on: boolean; network: boolean }
 export const DEFAULT_SETTING: Setting = { on: true, network: true };
 
-/** What a confined command may write, and what it cannot see. Every path is real (links followed) and exists. */
-export interface Plan { writable: string[]; hiddenDirs: string[]; hiddenFiles: string[] }
+export type RebuiltEntry = { path: string; as: "rw" | "ro" } | { path: string; as: "link"; target: string } | { path: string; as: "empty"; source: string };
+export interface Rebuilt { dir: string; entries: RebuiltEntry[] }
+export interface Plan { writable: string[]; readOnly: string[]; masked: string[]; anchored: string[]; shown: string[]; reopened: string[]; rebuilt: Rebuilt[]; guarded: string[]; hiddenDirs: string[]; hiddenFiles: string[] }
 
 export interface PlanInput {
-  /** The project folder. */
   root: string;
   home: string;
-  /** The system's temporary folders. */
+  cacheHome?: string;
   tmp: readonly string[];
-  /** Folders the program itself writes and a command may too (a conversation's attachments). */
   extra?: readonly string[];
-  /** Files and folders of the program itself that hold keys. */
   hide?: readonly string[];
+  protect?: readonly string[];
+  readOnly?: readonly string[];
+  masked?: readonly string[];
+  shown?: readonly string[];
+  guarded?: readonly string[];
+  rebuilt?: readonly Rebuilt[];
 }
 
-/** The folders programs keep what they download in: a command that installs something writes there, and failing would stop most of the work. */
 const CACHES = [".cache", ".npm", ".bun", ".cargo", ".gradle", ".m2", ".nuget", ".deno", ".yarn", ".pnpm-store", ".local/share/pnpm", "go/pkg", "Library/Caches", "AppData/Local/npm-cache"];
 
 const real = (p: string): string | undefined => { try { return realpathSync.native(p); } catch { return undefined; } };
 
 export const within = (root: string, path: string): boolean => { const r = relative(root, path); return r === "" || (!r.startsWith("..") && !isAbsolute(r)); };
 
-/** Where a project that is a linked worktree keeps its git data: outside the folder, and a commit writes there. */
-function gitDirs(root: string): string[] {
-  const dot = join(root, ".git");
-  try {
-    if (!lstatSync(dot).isFile()) return [];
-    const line = /^gitdir:\s*(.+)$/m.exec(readFileSync(dot, "utf8"))?.[1]?.trim();
-    if (!line) return [];
-    const dir = resolve(root, line);
-    const common = (() => { try { return resolve(dir, readFileSync(join(dir, "commondir"), "utf8").trim()); } catch { return undefined; } })();
-    return [dir, ...(common ? [common] : [])];
-  } catch { return []; }
-}
-
-/** The `.env` files of the folders above the project: a project's own are its own, the others are someone else's keys. */
 function envFilesAbove(root: string, home: string): string[] {
   const found: string[] = [];
   const dirs = new Set<string>([home]);
@@ -60,27 +48,37 @@ export function planFor(i: PlanInput): Plan {
   const writable = new Set<string>();
   const add = (p: string | undefined): void => { const r = p && real(p); if (r && r !== "/" && r !== dirname(r)) writable.add(r); };
   add(root);
-  for (const g of gitDirs(root)) add(g);
   for (const t of i.tmp) add(t);
-  for (const c of CACHES) add(join(home, c));
+  for (const c of CACHES) add(join(i.cacheHome ?? home, c));
   for (const e of i.extra ?? []) add(e);
-  // A folder inside another one that may be written is already covered.
   const writeRoots = [...writable].filter((w) => ![...writable].some((o) => o !== w && within(o, w)));
 
   const dirs = new Set<string>(), files = new Set<string>();
-  const hide = (path: string): void => {
+  const hide = (path: string, evenInRoot = false): void => {
     const r = real(path);
-    if (!r || within(r, root)) return;
-    try { (lstatSync(r).isDirectory() ? dirs : files).add(r); } catch { /* it went away */ }
+    if (!r || (!evenInRoot && within(r, root))) return;
+    try { (lstatSync(r).isDirectory() ? dirs : files).add(r); } catch { }
   };
   for (const name of [...SECRET_DIRS, ...BROWSER_PROFILES]) if (existsSync(join(home, name))) hide(join(home, name));
   for (const name of SECRET_FILES) if (existsSync(join(home, name))) hide(join(home, name));
   for (const f of envFilesAbove(root, home)) hide(f);
   for (const h of i.hide ?? []) hide(h);
-  return { writable: writeRoots, hiddenDirs: [...dirs], hiddenFiles: [...files] };
+  for (const p of i.protect ?? []) hide(p, true);
+  const readOnly = [...new Set([...(i.readOnly ?? [])].flatMap((d) => real(d) ?? []))], masked = [...new Set((i.masked ?? []).flatMap((d) => real(d) ?? []))];
+  const locked = [...readOnly, ...masked], inMasked = (p: string): boolean => masked.some((m) => within(m, p));
+  const reopened = [...writable].filter((w) => locked.some((d) => w !== d && within(d, w)));
+  const anchored = [...new Set(locked.flatMap((d) => foldersBetween(writeRoots.find((w) => w !== d && within(w, d)), d)))].filter((a) => !locked.includes(a));
+  const shown = [...new Set((i.shown ?? []).flatMap((d) => real(d) ?? []))].filter(inMasked);
+  return { writable: writeRoots, readOnly, masked, anchored, shown, reopened, rebuilt: [...(i.rebuilt ?? [])], guarded: [...new Set(i.guarded ?? [])], hiddenDirs: [...dirs].filter((d) => !inMasked(d)), hiddenFiles: [...files].filter((f) => !inMasked(f)) };
 }
 
-/** A path as it is on the disk: the nearest folder that exists, followed through its links, with the rest kept. */
+const foldersBetween = (top: string | undefined, dir: string): string[] => {
+  const out: string[] = [];
+  if (top === undefined) return out;
+  for (let at = dirname(dir); at !== top && within(top, at); at = dirname(at)) out.unshift(at);
+  return out;
+};
+
 export function settle(path: string): string {
   let rest = "";
   let head = resolve(path);
@@ -88,5 +86,9 @@ export function settle(path: string): string {
   return join(real(head) ?? head, rest);
 }
 
-export const allowsWrite = (plan: Plan, path: string): boolean => { const p = settle(path); return plan.writable.some((w) => within(w, p)) && !isHidden(plan, p); };
-export const isHidden = (plan: Plan, path: string): boolean => { const p = settle(path); return plan.hiddenDirs.some((d) => within(d, p)) || plan.hiddenFiles.includes(p); };
+const rebuiltAllows = (plan: Plan, p: string): boolean | undefined => {
+  const dir = plan.rebuilt.find((r) => within(r.dir, p));
+  return dir && dir.entries.some((e) => e.as === "rw" && within(e.path, p));
+};
+export const allowsWrite = (plan: Plan, path: string): boolean => { const p = settle(path); return (rebuiltAllows(plan, p) ?? ((plan.writable.some((w) => within(w, p)) && ![...plan.readOnly, ...plan.masked, ...plan.guarded].some((d) => within(d, p))) || plan.reopened.some((w) => within(w, p)))) && !isHidden(plan, p); };
+export const isHidden = (plan: Plan, path: string): boolean => { const p = settle(path); return plan.hiddenDirs.some((d) => within(d, p)) || plan.hiddenFiles.includes(p) || (plan.masked.some((m) => within(m, p)) && ![...plan.reopened, ...plan.shown].some((w) => within(w, p))); };

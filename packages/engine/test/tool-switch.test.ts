@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { cleanupAll, prompt, rig } from "./helpers.ts";
+import { cleanupAll, prompt, rig, toldTo } from "./helpers.ts";
 
 afterAll(async () => { await cleanupAll(); });
 
@@ -11,7 +11,7 @@ describe("a tool the person switched off", () => {
     const first = r.provider.requests[0]!;
     expect(first.tools.map((t) => t.name)).not.toContain("Glob");
     expect(first.tools.map((t) => t.name)).toContain("Read");
-    expect(first.system).not.toMatch(/by name:[^.]*\bGlob\b/);
+    expect(toldTo(first)).not.toMatch(/by name:[^.]*\bGlob\b/);
     const result = r.provider.requests[1]!.messages.at(-1)!;
     expect(JSON.stringify(result)).toContain("the tool Glob is turned off by the person");
     r.cleanup();

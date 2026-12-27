@@ -79,7 +79,8 @@ describe("changing a command before allowing it", () => {
   test("a command offers Edit with its text; what the person typed is what runs, and the step shows it", async () => {
     const { r, card } = await answer("echo original", { optionId: "edit", input: "echo changed" });
     expect(card.options.find((o) => o.optionId === "edit")).toMatchObject({ kind: "allow_once", editable: { value: "echo original" } });
-    expect(toolEvents(r).filter((e) => e.input !== undefined).map((e) => (e.input as { command: string }).command)).toEqual(["echo original", "echo changed"]);
+    expect(toolEvents(r).filter((e) => e.input !== undefined).map((e) => (e.input as { command: string }).command)).toEqual(["echo original", "echo changed", "echo changed"]);
+    expect(toolEvents(r).at(-1)).toMatchObject({ status: "done", input: { command: "echo changed" } });
     expect(toolEvents(r).at(-1)!.output).toContain("changed");
     r.cleanup();
   });

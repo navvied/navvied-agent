@@ -4,9 +4,8 @@ import { dirname } from "node:path";
 import { writeAccount } from "../src/account.ts";
 import { accountPath, configPath, hostedModelsPath, sessionsDir } from "../src/config.ts";
 import { main } from "../src/main.ts";
-import { fakeIO, remove, stopEngines, tempDir } from "./helpers.ts";
+import { fakeIO, remove, stopEngines, tempDir, withoutProgramNotes } from "./helpers.ts";
 
-/** What the scripted model does with one request: what it says, or the tool calls it makes. */
 type Reply = { text?: string; calls?: { name: string; args: unknown }[]; delayMs?: number };
 interface Seen { tools: string[]; last: string; role: string }
 
@@ -21,7 +20,7 @@ beforeAll(() => {
     if (new URL(req.url).pathname === "/v1/models") { listings++; return Response.json(listing); }
     if (req.method !== "POST" || new URL(req.url).pathname.startsWith("/api/")) return new Response("", { status: 404 });
     const body = (await req.json()) as { messages: { role: string; content: unknown }[]; tools?: { function: { name: string } }[] };
-    const last = body.messages.at(-1)!;
+    const last = withoutProgramNotes(body.messages).at(-1)!;
     const reply = script({ tools: (body.tools ?? []).map((t) => t.function.name), last: String(last.content ?? ""), role: last.role });
     if (reply.delayMs) await Bun.sleep(reply.delayMs);
     const n = asked++;
@@ -33,7 +32,6 @@ beforeAll(() => {
 });
 afterAll(async () => { await stopEngines(); server.stop(true); dirs.forEach(remove); });
 
-/** A computer of its own: `navvied run` is the real command, the model is the scripted server. */
 function computer(o: { signedIn?: boolean } = {}) {
   const home = tempDir(), work = tempDir();
   dirs.push(home, work);
@@ -90,5 +88,32 @@ describe("navvied run, with the same wiring as every front-end", () => {
     expect(r.code).toBe(0);
     expect(listings).toBeGreaterThanOrEqual(1);
     expect(await Bun.file(hostedModelsPath(c.env)).exists()).toBe(true);
+  });
+});
+
+describe("navvied run takes the terminal's slash commands through the same command path", () => {
+  test("/init runs the init command, never the words as a task", async () => {
+    const heard: string[] = [];
+    script = (s) => { heard.push(s.last); return { text: "written" }; };
+    const r = await computer().run("/init");
+    expect(r.code).toBe(0);
+    expect(heard[0]).toContain("write NAVVIED.md at its root");
+    expect(heard).not.toContain("/init");
+  });
+
+  test("a command that needs the terminal's screen is refused with what to do, and no model is asked", async () => {
+    const before = asked;
+    const r = await computer().run("/resume");
+    expect(r.code).toBe(2);
+    expect(r.err).toContain("/resume needs the terminal app: run navvied and type it there.");
+    expect(asked).toBe(before);
+  });
+
+  test("a task that begins with a path stays a task", async () => {
+    const heard: string[] = [];
+    script = (s) => { heard.push(s.last); return { text: "looked" }; };
+    const r = await computer().run("/tmp/build.log shows an error, explain it");
+    expect(r.code).toBe(0);
+    expect(heard[0]).toBe("/tmp/build.log shows an error, explain it");
   });
 });

@@ -9,7 +9,7 @@ import { sweep, track } from "./orphans.ts";
 import { readRecord } from "./job-record.ts";
 import { isFlag, isNumber, isText, listOf, optional, shaped } from "./state-shape.ts";
 import { spawnPty } from "./pty.ts";
-import { releaseChild, withGuardStdio } from "./sandbox/handshake.ts";
+import { handChild, handStdio, type Hand } from "./sandbox/handshake.ts";
 import { Redactor } from "./redact.ts";
 import { QUIET_ENV, cleanOutput } from "./tools/util.ts";
 
@@ -91,17 +91,17 @@ export class Jobs {
   #path = (id: string, ext: string): string => join(this.#dir(), `${this.o.session ?? "x"}-${id}.${ext}`);
   #env = (extra?: Record<string, string>): ChildEnv => (this.o.env?.() ?? ChildEnv.scrubbed()).with({ ...QUIET_ENV, ...extra });
 
-  start(argv: string[], cwd: string, title: string, env?: Record<string, string>, interactive = false, notify?: string, guarded = false): JobView {
+  start(argv: string[], cwd: string, title: string, env?: Record<string, string>, interactive = false, notify?: string, hand?: Hand): JobView {
     const id = `job${this.#next++}`;
     const job = this.#make(id, title, interactive, "", false, notify);
     if (interactive) {
       let exited = (): void => {};
       job.gone = new Promise<void>((resolve) => { exited = resolve; });
-      const pty = spawnPty(argv, { cwd, env: this.#env({ ...env, TERM: "xterm-256color", COLUMNS: "100", LINES: "30" }), onData: (text) => this.#feed(job, text), onExit: (code) => { exited(); this.#end(job, code); }, guarded });
+      const pty = spawnPty(argv, { cwd, env: this.#env({ ...env, TERM: "xterm-256color", COLUMNS: "100", LINES: "30" }), onData: (text) => this.#feed(job, text), onExit: (code) => { exited(); this.#end(job, code); }, ...(hand ? { hand } : {}) });
       if (pty) job.proc = { pid: pty.pid, quit: () => pty.kill("SIGTERM"), kill: () => pty.kill("SIGKILL"), write: (t) => pty.write(t), end: () => pty.write("\x04") };
-      else { exited(); this.#spawnPiped(job, (guarded ? undefined : inTerminal(argv)) ?? argv, cwd, env, guarded); }
+      else { exited(); this.#spawnPiped(job, (hand ? undefined : inTerminal(argv)) ?? argv, cwd, env, hand); }
       void job.gone.then(this.track(job.proc.pid));
-    } else this.#spawnToFile(job, argv, cwd, env);
+    } else this.#spawnToFile(job, argv, cwd, env, hand);
     return this.#announce(job);
   }
 
@@ -116,7 +116,7 @@ export class Jobs {
   adoptLeft(child: ChildProcess, code: number | null, title: string, printed: string): JobView {
     const job = this.#make(`job${this.#next++}`, title, false, printed, true);
     const pid = child.pid;
-    const to = (signal: NodeJS.Signals): void => { try { process.kill(-pid!, signal); } catch { /* already gone */ } };
+    const to = (signal: NodeJS.Signals): void => { try { process.kill(-pid!, signal); } catch { } };
     job.proc = { pid, quit: () => to("SIGTERM"), kill: () => to("SIGKILL") };
     const collect = (d: Buffer): void => this.#feed(job, d.toString("utf8"));
     child.stdout?.on("data", collect);
@@ -153,12 +153,13 @@ export class Jobs {
     return view(job);
   }
 
-  #spawnToFile(job: Job, argv: string[], cwd: string, env?: Record<string, string>): void {
+  #spawnToFile(job: Job, argv: string[], cwd: string, env?: Record<string, string>, hand?: Hand): void {
     const [cmd, ...args] = argv;
     job.file = this.#path(job.id, "log");
     const out = openSync(job.file, "w", 0o600);
     let child: ChildProcess;
-    try { child = spawn(cmd ?? "", args, { cwd, env: this.#env(env), detached: usesProcessGroups(), windowsHide: true, stdio: ["ignore", out, out] }); } finally { closeSync(out); }
+    try { child = spawn(cmd ?? "", args, { cwd, env: this.#env(env), detached: usesProcessGroups(), windowsHide: true, stdio: handStdio(["ignore", out, out], hand) }); } finally { closeSync(out); }
+    handChild(child, hand);
     job.fd = openSync(job.file, "r");
     job.timer = setInterval(() => this.#pump(job), PUMP_MS);
     job.timer.unref?.();
@@ -167,10 +168,10 @@ export class Jobs {
     if (child.pid !== undefined && start !== undefined && this.o.session && this.o.dir) this.#save(job, { pid: child.pid, start, argv });
   }
 
-  #spawnPiped(job: Job, argv: string[], cwd: string, env?: Record<string, string>, guarded = false): void {
+  #spawnPiped(job: Job, argv: string[], cwd: string, env?: Record<string, string>, hand?: Hand): void {
     const [cmd, ...args] = argv;
-    const child = spawn(cmd ?? "", args, { cwd, env: this.#env(env), detached: usesProcessGroups(), windowsHide: true, stdio: withGuardStdio(["pipe", "pipe", "pipe"], guarded) });
-    if (guarded) releaseChild(child);
+    const child = spawn(cmd ?? "", args, { cwd, env: this.#env(env), detached: usesProcessGroups(), windowsHide: true, stdio: handStdio(["pipe", "pipe", "pipe"], hand) });
+    handChild(child, hand);
     this.#attach(job, child);
   }
 
@@ -178,7 +179,7 @@ export class Jobs {
     job.gone = new Promise<void>((resolve) => { if (child.exitCode !== null || child.signalCode !== null) resolve(); else { child.once("exit", () => resolve()); child.once("error", () => resolve()); } });
     job.proc = {
       pid: child.pid,
-      quit: () => { try { process.kill(-child.pid!, "SIGTERM"); } catch { /* already gone */ } },
+      quit: () => { try { process.kill(-child.pid!, "SIGTERM"); } catch { } },
       kill: () => killTree(child),
       ...(child.stdin ? { write: (t: string) => { try { child.stdin!.write(t); return child.stdin!.writable; } catch { return false; } }, end: () => { try { child.stdin?.end(); return true; } catch { return false; } } } : {}),
     };
@@ -221,10 +222,10 @@ export class Jobs {
       job.dropped = job.offset;
       job.fd = openSync(rec.file, "r");
       this.#pump(job);
-    } catch { /* what it printed is lost; the job is still reported */ }
+    } catch { }
     const startOf = this.o.startOf ?? processStart;
     const still = (): boolean => { try { process.kill(rec.pid, 0); } catch { return false; } return startOf(rec.pid) === rec.start; };
-    const stop = (signal: NodeJS.Signals): void => { try { process.kill(-rec.pid, signal); } catch { try { process.kill(rec.pid, signal); } catch { /* already gone */ } } };
+    const stop = (signal: NodeJS.Signals): void => { try { process.kill(-rec.pid, signal); } catch { try { process.kill(rec.pid, signal); } catch { } } };
     job.proc = { pid: rec.pid, quit: () => stop("SIGTERM"), kill: () => stop("SIGKILL") };
     this.emit({ ev: "job", id: job.id, title: job.title, status: "running", startedAt: job.startedAt });
     if (!still()) { this.#end(job, null, true); return; }
@@ -240,7 +241,7 @@ export class Jobs {
     changeIfPossible(file, () => writeAtomically(file, JSON.stringify(rec), { durable: false }));
   }
 
-  #forget(job: Job): void { if (this.o.dir && this.o.session) try { unlinkSync(this.#path(job.id, "json")); } catch { /* there was none */ } }
+  #forget(job: Job): void { if (this.o.dir && this.o.session) try { unlinkSync(this.#path(job.id, "json")); } catch { } }
 
   #pump(job: Job, final = false): void {
     if (job.fd === undefined) return;
@@ -255,7 +256,7 @@ export class Jobs {
         this.#feed(job, job.decoder.decode(buf.subarray(0, n), { stream: true }));
       }
       if (final) this.#feed(job, job.decoder.decode());
-    } catch { /* the file is gone: nothing more to read */ }
+    } catch { }
   }
 
   #feed(job: Job, raw: string): void { this.#append(job, job.safe.push(raw)); }
@@ -389,7 +390,7 @@ export class Jobs {
     job.code = code;
     this.#append(job, job.safe.end());
     if (job.partial && job.watch !== undefined && job.hits < MOST_HITS && job.hit === undefined) this.#append(job, "\n");
-    if (job.fd !== undefined) { try { closeSync(job.fd); } catch { /* closed */ } job.fd = undefined; }
+    if (job.fd !== undefined) { try { closeSync(job.fd); } catch { } job.fd = undefined; }
     this.#forget(job);
     const last = lastLine(job.output);
     this.emit({ ev: "job", id: job.id, title: job.title, status: job.status, startedAt: job.startedAt, ...(code !== null ? { code } : {}), ...(last ? { last } : {}) });

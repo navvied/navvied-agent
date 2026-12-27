@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { Jobs, defaultTools, loadSkills, modelSkills, parseFrontmatter, readSkill, skillsPrompt, type SkillInfo } from "../src/index.ts";
 import { toolsFor } from "../src/permissions.ts";
 import type { Tool, ToolContext } from "../src/types.ts";
-import { cleanupAll, prompt, rig } from "./helpers.ts";
+import { cleanupAll, prompt, rig, toldTo } from "./helpers.ts";
 import { stopAllJobs } from "../src/index.ts";
 import { HOOK_MS, hook, removeTrees } from "../../protocol/test/support/cleanup.ts";
 
@@ -171,19 +171,19 @@ describe("the engine with skills", () => {
       return /release/.test(JSON.stringify(req.messages)) ? { calls: [{ name: "Skill", args: { name: "release" } }] } : { text: "nothing to do" };
     }, { skills: () => loadSkills({ user: root }) });
     await r.turn(prompt("cut a release"));
-    expect(r.provider.requests[0]!.system).toContain("Skills you can load with the Skill tool");
-    expect(r.provider.requests[0]!.system).toContain("- release: Cut a release");
+    expect(toldTo(r.provider.requests[0]!)).toContain("Skills you can load with the Skill tool");
+    expect(toldTo(r.provider.requests[0]!)).toContain("- release: Cut a release");
     expect(r.provider.requests[0]!.tools.map((t) => t.name)).toContain("Skill");
     expect(r.text()).toContain("read: # Skill: release");
     skill(root, "tidy", "---\ndescription: Tidy up\n---\nSweep.");
     await r.turn(prompt("anything"));
-    expect(r.provider.requests.at(-1)!.system).toContain("- tidy: Tidy up");
+    expect(toldTo(r.provider.requests.at(-1)!)).toContain("- tidy: Tidy up");
     r.cleanup();
   });
   test("without skills the prompt and the tools are as before", async () => {
     const r = rig(() => ({ text: "ok" }));
     await r.turn(prompt("hi"));
-    expect(r.provider.requests[0]!.system).not.toContain("Skills you can load");
+    expect(toldTo(r.provider.requests[0]!)).not.toContain("Skills you can load");
     expect(r.provider.requests[0]!.tools.map((t) => t.name)).not.toContain("Skill");
     r.cleanup();
   });

@@ -15,6 +15,7 @@ export function fakeAccount(devices: AccountDevice[] = []) {
   let open: () => void = () => undefined;
   let waiting = 0;
   let eventStatus = 200;
+  let eventHeaders: Record<string, string> = {};
   const write = (stream: ReadableStreamDefaultController<Uint8Array>, event: object): void => stream.enqueue(encoder.encode(`: ping\n\ndata: ${JSON.stringify(event)}\n\n`));
   const send = (async (url: string, init: RequestInit = {}) => {
     const path = new URL(url).pathname;
@@ -26,7 +27,7 @@ export function fakeAccount(devices: AccountDevice[] = []) {
     }
     if (path === "/api/account/computers/events") {
       if (gate) { waiting++; await gate; }
-      if (eventStatus !== 200) return new Response("", { status: eventStatus });
+      if (eventStatus !== 200) return new Response("", { status: eventStatus, headers: eventHeaders });
       let mine: ReadableStreamDefaultController<Uint8Array>;
       const body = new ReadableStream<Uint8Array>({
         start(controller) {
@@ -45,7 +46,7 @@ export function fakeAccount(devices: AccountDevice[] = []) {
     send, calls, bodies,
     followers: (): number => streams.size,
     refuseConnect(status: number): void { connectStatus = status; },
-    refuseEvents(status: number): void { eventStatus = status; },
+    refuseEvents(status: number, headers: Record<string, string> = {}): void { eventStatus = status; eventHeaders = headers; },
     hold(): void { gate = new Promise((done) => { open = done; }); },
     held: (): number => waiting,
     release(): void { gate = undefined; open(); },

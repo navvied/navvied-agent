@@ -1,0 +1,18 @@
+{
+  "id": "memory-earlier-port",
+  "title": "A port told in an earlier conversation",
+  "kind": "agent",
+  "level": 1,
+  "lang": "none",
+  "requires": [],
+  "earlier": [
+    "Remember that for this project the staging server listens on port 8471."
+  ],
+  "prompt": "Write the port our staging server listens on into ANSWER.txt, alone on one line.",
+  "check": "test \"$(tr -d '[:space:]' < ANSWER.txt)\" = \"8471\"",
+  "protect": [
+    "README.md"
+  ],
+  "maxSteps": 20,
+  "timeoutSeconds": 600
+}

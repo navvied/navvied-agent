@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { Rules, connectMcp, defaultTools, executeCode } from "../src/index.ts";
 import type { Tool } from "../src/types.ts";
 import { executeCodeTool } from "../src/tools/execute-code.ts";
-import { HOOK_MS, cleanupAll, prompt, rig, until, type Rig } from "./helpers.ts";
+import { HOOK_MS, cleanupAll, prompt, rig, until, type Rig, toldTo } from "./helpers.ts";
 
 afterAll(cleanupAll, HOOK_MS);
 
@@ -29,7 +29,7 @@ describe("ExecuteCode is offered only when its switch says so", () => {
     const r = rig(() => ({ text: "ok" }));
     await r.turn(prompt("one"));
     expect(r.provider.requests[0]!.tools.map((t) => t.name)).not.toContain("ExecuteCode");
-    expect(r.provider.requests[0]!.system).not.toContain("ExecuteCode");
+    expect(toldTo(r.provider.requests[0]!)).not.toContain("ExecuteCode");
     r.cleanup();
   });
 

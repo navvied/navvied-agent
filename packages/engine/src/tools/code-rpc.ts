@@ -2,6 +2,7 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer, type AddressInfo, type Socket } from "node:net";
 import type { ToolContext } from "../types.ts";
 import { unframe } from "./untrusted.ts";
+import { fromOutsideName } from "../taint.ts";
 
 export interface CallServer {
   address: string;
@@ -31,7 +32,7 @@ export function serveCalls(call: NonNullable<ToolContext["call"]>, limit: number
     const tool = typeof request.tool === "string" ? request.tool : "";
     if (used >= limit) return { ok: false, text: `Error: this script has made its ${limit} tool calls and may make no more. Do the rest in another ExecuteCode call.` };
     used += 1;
-    if (tool === "WebFetch" || tool === "WebSearch" || tool.startsWith("mcp__")) readWeb = true;
+    if (fromOutsideName(tool)) readWeb = true;
     const args = request.args && typeof request.args === "object" && !Array.isArray(request.args) ? (request.args as Record<string, unknown>) : {};
     try { const done = await call(tool, args); return tool.startsWith("mcp__") ? { ...done, text: unframe(done.text) } : done; } catch (e) { return { ok: false, text: `Error: ${e instanceof Error ? e.message : String(e)}` }; }
   };

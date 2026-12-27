@@ -1,0 +1,4 @@
+ok
+ERROR disk
+ok
+ERROR net

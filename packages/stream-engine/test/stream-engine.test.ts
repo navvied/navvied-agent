@@ -4,7 +4,8 @@ import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Command, EngineEvent } from "@navvied/protocol";
-import { StreamEngine, type StreamEngineOptions } from "../src/index.ts";
+import { StreamEngine, type StreamEngineOptions, type ToolDesk } from "../src/index.ts";
+import type { LentTools } from "@navvied/engine";
 import { HOOK_MS, hook, removeTrees } from "../../protocol/test/support/cleanup.ts";
 
 const FAKE = join(import.meta.dir, "fake-agent.ts");
@@ -40,12 +41,10 @@ describe("starting", () => {
     const names = events.map((e) => (e.ev === "phase" ? `phase:${e.name || "clear"}` : e.ev));
     const starting = names.indexOf("phase:starting"), clear = names.indexOf("phase:clear"), taken = names.indexOf("taken");
     expect(starting).toBeGreaterThanOrEqual(0);
-    // Every window is shown the message as waiting from the moment it was received, not only when the program echoes it.
     expect(names.indexOf("queued")).toBeGreaterThanOrEqual(0);
     expect(names.indexOf("queued")).toBeLessThan(names.indexOf("taken"));
     expect(clear).toBeGreaterThan(starting);
     expect(taken).toBeGreaterThan(starting);
-    // Only once per start of the program: the next message finds it running and says nothing.
     const again = await r.turn(say("again", { qid: "q2" }));
     expect(again.some((e) => e.ev === "phase" && e.name === "starting")).toBe(false);
     r.engine.close();
@@ -387,5 +386,57 @@ describe("switching model and effort between turns", () => {
     none.engine.handle({ cmd: "effort", level: "low" });
     expect(none.of("error").at(-1)!.msg).toBe("This model has no effort setting.");
     r.engine.close(); none.engine.close();
+  });
+});
+
+describe("project trust", () => {
+  test("the program starts with only the person's settings while the folder is untrusted, and is started again with the project's once it is trusted", async () => {
+    let trusted = false;
+    const r = rig({ trusted: () => trusted });
+    await r.turn(say("first"));
+    expect(r.starts().at(-1)).toContain("--setting-sources");
+    trusted = true;
+    await r.turn(say("second"));
+    expect(r.starts()).toHaveLength(2);
+    expect(r.starts().at(-1)).not.toContain("--setting-sources");
+    r.engine.close();
+  });
+});
+
+describe("the turn's end on navvied's side", () => {
+  const host = (ends: (finished: boolean | undefined) => Promise<void>) => {
+    const calls = { ended: [] as (boolean | undefined)[], used: [] as string[] };
+    const tools: LentTools = {
+      programHeard: () => undefined, programWorksFor: () => undefined, programUsed: (name) => { calls.used.push(name); },
+      programTurnEnded: (finished) => { calls.ended.push(finished); return ends(finished); },
+      programTools: async () => [], programCall: async () => ({ text: "", images: [], failed: false }), handle: () => undefined, close: () => undefined,
+    };
+    return { calls, lend: { desk: { open: () => undefined } as unknown as ToolDesk, tools } };
+  };
+  test("each finished turn is ended on navvied's side once, and a step counts only once it ran", async () => {
+    const h = host(async () => undefined);
+    const r = rig({ lend: h.lend });
+    await r.turn(say("tool"));
+    expect(h.calls.ended).toEqual([true]);
+    expect(h.calls.used).toEqual(["Bash"]);
+    r.engine.close();
+  });
+  test("a command that came back as an error, with no allow from navvied's guard, is not counted as run", async () => {
+    const h = host(async () => undefined);
+    const r = rig({ lend: h.lend });
+    await r.turn(say("run bash: bun run test"));
+    expect(h.calls.used).toEqual([]);
+    r.engine.close();
+  });
+  test("when navvied's side fails to end the turn, the turn still ends with one done and the failure is logged", async () => {
+    const warned: string[] = [], warn = (w: Error | string): void => { warned.push(String(w)); };
+    process.on("warning", warn);
+    const h = host(async () => { throw new Error("disk gone"); });
+    const r = rig({ lend: h.lend });
+    const events = await r.turn(say("hello"));
+    await until(() => warned.some((w) => w.includes("disk gone")));
+    process.off("warning", warn);
+    expect(events.filter((e) => e.ev === "done")).toEqual([expect.objectContaining({ ev: "done", stop: "end_turn" })]);
+    r.engine.close();
   });
 });

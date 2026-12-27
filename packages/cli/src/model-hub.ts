@@ -1,3 +1,4 @@
+import { retryAfterMs } from "@navvied/protocol";
 import { fitOf, type Fit } from "./fit.ts";
 import { readShape, templateTakesTools, type ModelShape } from "./gguf.ts";
 import type { Machine } from "./machine.ts";
@@ -42,7 +43,7 @@ async function ask(fetchFn: typeof fetch, url: string, token: string | undefined
     const res = await fetchFn(url, { headers: headers(token, extra), signal: AbortSignal.timeout(15_000) });
     const rate = rateOf(res);
     if (rate && allowance) allowance.set(rate.kind, rate);
-    if (res.status === 429) { const wait = Number(res.headers.get("retry-after")) || rateOf(res)?.resetSeconds || 60; return { error: `The model hub asked to wait ${wait} seconds before more questions.`, retryAfterSeconds: wait }; }
+    if (res.status === 429) { const wait = Math.ceil((retryAfterMs(res.headers.get("retry-after")) ?? 0) / 1000) || rateOf(res)?.resetSeconds || 60; return { error: `The model hub asked to wait ${wait} seconds before more questions.`, retryAfterSeconds: wait }; }
     return res;
   } catch { return { error: "The model hub could not be reached." }; }
 }

@@ -1,4 +1,4 @@
-import { NotSaved, STATE_WORDS, changeIfPossible, isNumber, listOf, lockedChange, optional, readState, shaped, writeAtomically } from "@navvied/engine";
+import { NotSaved, STATE_WORDS, registerSecrets, changeIfPossible, isNumber, listOf, lockedChange, optional, readState, shaped, writeAtomically } from "@navvied/engine";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { statSync } from "node:fs";
 import { basename } from "node:path";
@@ -66,6 +66,7 @@ export class PeerTokens {
     this.#fresh();
     if (this.#list.some((t) => t.name === name)) return { ok: false, error: `"${name}" has a token already. Revoke it first to make a new one.` };
     const token = `${PREFIX}${randomBytes(24).toString("base64url")}`;
+    registerSecrets([token]);
     const hash = hashOf(token);
     this.#list.push({ name, hash, scope: "ask", createdAt: this.now() });
     this.#save();

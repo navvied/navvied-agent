@@ -10,6 +10,8 @@ const servers: HttpServer[] = [];
 beforeAll(() => { mock = startMockModel(); });
 afterAll(async () => { for (const server of servers) await server.stop(); mock.stop(); dirs.forEach(remove); });
 
+const turnHeard = (heard: readonly Stamped[]): boolean => heard.some((x) => x.ev === "agent" && !x.item.busy);
+
 async function engine() {
   const state = tempDir(), work = tempDir();
   dirs.push(state, work);
@@ -119,7 +121,7 @@ describe("which engine a view talks to", () => {
     const e = await engine();
     const first = await view(e.at);
     first.link.send({ cmd: "prompt", text: "hello", qid: "t1" }, () => undefined);
-    await until(() => first.heard.some((x) => x.ev === "done"));
+    await until(() => turnHeard(first.heard));
     const seen = first.link.seen()!;
     first.link.close();
     let fresh = 0;
@@ -136,7 +138,7 @@ describe("which engine a view talks to", () => {
     const e = await engine();
     const first = await view(e.at);
     first.link.send({ cmd: "prompt", text: "hello", qid: "t1" }, () => undefined);
-    await until(() => first.heard.some((x) => x.ev === "done"));
+    await until(() => turnHeard(first.heard));
     const seen = first.link.seen()!;
     first.link.close();
 
@@ -158,7 +160,7 @@ describe("which engine a view talks to", () => {
     const a = await engine(), b = await engine();
     const first = await view(a.at);
     first.link.send({ cmd: "prompt", text: "hello", qid: "t1" }, () => undefined);
-    await until(() => first.heard.some((x) => x.ev === "done"));
+    await until(() => turnHeard(first.heard));
     const seen = first.link.seen()!;
     first.link.close();
     const second = await view(b.at);

@@ -1,10 +1,16 @@
-import { describe, expect, test } from "bun:test";
-import { extractByRules } from "../src/index.ts";
+import { afterAll, describe, expect, test } from "bun:test";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Jobs, MEMORY_FILE, defaultTools, extractByRules, noteItems } from "../src/index.ts";
+import type { MemoryPaths } from "../src/index.ts";
 import { MEMORY_WORDS } from "../src/memory-words.ts";
+import { personsWordsOf } from "../src/memory-support.ts";
+import { cleanupAll } from "./helpers.ts";
+import { HOOK_MS, hook, removeTrees } from "../../protocol/test/support/cleanup.ts";
 
 const found = (text: string) => extractByRules([{ n: 1, text }]).map((p) => `${p.scope}: ${p.text}`);
 
-/** One row per language: a name, a rule, "from now on", "remember that", a preference, "we use"; a sentence that must give nothing; a sentence about a password that must give nothing. */
 const ROWS: Record<string, { name: [string, string]; rule: string; now: [string, string]; remember: [string, string]; prefer: string; we: string; none: string; secret: string }> = {
   id: { name: ["Nama saya Dewi Lestari", "Dewi Lestari"], rule: "Selalu pakai tab di repo ini", now: ["Mulai sekarang tulis komentar singkat", "Tulis komentar singkat"], remember: ["Ingat bahwa build dijalankan dengan bun", "Build dijalankan dengan bun"], prefer: "Saya lebih suka jawaban yang singkat", we: "Kami menggunakan pnpm untuk instalasi", none: "Tolong perbaiki tes yang gagal itu", secret: "Selalu pakai kata sandi Zx9kQ7mPw untuk database" },
   es: { name: ["Me llamo Lucía Gómez", "Lucía Gómez"], rule: "Siempre usa tabuladores en este repositorio", now: ["A partir de ahora escribe comentarios cortos", "Escribe comentarios cortos"], remember: ["Recuerda que el build usa bun", "El build usa bun"], prefer: "Prefiero respuestas cortas y directas", we: "Usamos pnpm para las instalaciones", none: "Por favor arregla la prueba que falla", secret: "Siempre usa la contraseña Zx9kQ7mPw en la base" },
@@ -55,5 +61,32 @@ describe("statements in other languages become notes, from the data file", () =>
     expect(found("gue suka jawaban singkat")).toEqual(["user: Gue suka jawaban singkat"]);
     expect(found("kita pake bun di sini")).toEqual(["project: Kita pake bun di sini"]);
     expect(found("tolong benerin tes yg gagal dong")).toEqual([]);
+  });
+});
+
+const dirs: string[] = [];
+const paths = (): MemoryPaths => { const d = mkdtempSync(join(tmpdir(), "navvied-words-")); dirs.push(d); return { user: join(d, "config", MEMORY_FILE), project: join(d, "project", ".navvied", MEMORY_FILE) }; };
+afterAll(hook("words removes what it made", async () => { await removeTrees(dirs); await cleanupAll(); }), HOOK_MS);
+
+describe("the person's own words in Indonesian", () => {
+  const remember = defaultTools().find((t) => t.name === "Remember")!;
+  const at = paths;
+  const run = (p: MemoryPaths, args: Record<string, unknown>, said: string[]): Promise<string> => remember.run(args, { cwd: ".", signal: new AbortController().signal, emit: () => undefined, allowPrivateNetwork: false, jobs: new Jobs(() => undefined), memory: p, said: () => said });
+  test("asking to forget in words proposes the forgetting; the note goes when the person taps yes", async () => {
+    const p = at();
+    await run(p, { note: "Use pnpm" }, ["use pnpm"]);
+    expect(await run(p, { action: "forget", target: "pnpm" }, ["hapus yang soal pnpm"])).toContain("the person is asked first");
+    expect(noteItems(p, "project")).toHaveLength(1);
+  });
+  test("what was done before is not what is done now", async () => {
+    expect(await run(at(), { note: "Kita pakai yarn" }, ["dulu kita pakai yarn, sekarang pnpm"])).toContain("the person is asked first");
+  });
+});
+
+describe("the request words", () => {
+  test("the request words are not part of the person's sentence, in any language", () => {
+    for (const [message, note] of [["tolong inget: server staging namanya alpha", "Server staging namanya alpha"], ["pls remember that the staging server is alpha", "The staging server is alpha"], ["inget ya, server staging namanya alpha", "Server staging namanya alpha"], ["tolong inget ya, server staging namanya alpha", "Server staging namanya alpha"], ["pls remember the staging server is alpha", "The staging server is alpha"]] as const) {
+      expect([message, personsWordsOf(note, [message])?.whole]).toEqual([message, true]);
+    }
   });
 });

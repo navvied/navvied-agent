@@ -43,6 +43,29 @@
 * **Context** — token use is reported after every model call; when it nears the window the engine summarises older
   turns, keeping the recent tail intact.
 * **Sessions** — conversation state is saved after every turn and reloaded by id.
+* **Lessons proven by a check** — a lesson the model saves is always proposed to the person. It is marked proven only by
+  the engine's own run of one of the project's declared checks (`declared-checks.ts`, `passed-checks.ts`): when a turn ran a
+  declared check in any form, anywhere in a command, and changed the project, the engine runs that check itself once when
+  the model ends the turn, confined like the person's commands, bounded by `DECLARED_CHECK_MS`, its output never shown to
+  the model. The model's own runs only decide whether the engine runs it. If the engine's run passes and the files that
+  define the check are as they were at the turn's start (contents, not permissions), lessons proposed earlier in the turn
+  gain the proof; a turn with no lesson yet gets one note to save one and one more step. No run happens once outside text
+  was read in the conversation, or when commands run elsewhere than this computer. A file a command printed counts as
+  read only when it is inside the folder the conversation may use and still there.
+* **Outside text** — each turn keeps what it read from outside (a page, a search, a connected service, another program's
+  own web tools), the person's own words, the text of files it read and the files it wrote (`taint.ts`). Once outside
+  text was read, a page may have written instructions, so the actions such an instruction would need to do harm without
+  touching the project are asked about even where the mode asks for nothing, and the reason is said to the person:
+  sending data to another computer (a request with a body or a changing method, a push, a copy elsewhere), changing a
+  file outside the project, reading files that hold secrets, starting something for later, and a call whose arguments
+  repeat a run of at least 40 characters read from outside word for word (a shorter phrase is a coincidence, not a copy).
+  Copies are found by hashing every run of that size that holds enough letters and digits, then checking a hit against
+  the text itself. A fetch is asked about only when its address carries data: copied from a secret or a file read this
+  turn, an encoded blob, or built while the command runs; a plain GET with data in its path or query leaves as surely as
+  a post. A program given inline, or a script written this turn, is asked about only when its text does one of these
+  things, followed to a fixed depth so a script that runs a script ends. Writing inside the project, reading it, running
+  its programs and fetching a page are not asked about: that is the work a person asks for after "read this page". The
+  next turn starts again from the person's own words.
 * **Saving state** — every state file is written whole beside itself and renamed over, and a change that reads first holds the
   system's lock on the file's folder. Where a file system cannot lock a folder (a network home), the lock is a file in the
   person's own private state folder instead. One state folder shared by two computers over a network is not supported: the
@@ -70,7 +93,7 @@ ends in any way. Once it listens on 127.0.0.1 it writes `engine.json` in the sta
 | `protocol` | the number of the protocol it speaks (`PROTOCOL_VERSION`) |
 
 A view reads that file and trusts it only after `GET /api/info` with `Authorization: Bearer *** answers. When nothing answers it
-starts the engine detached and waits for the file; its messages go to `engine.log` in the state folder. A program that is not
+starts the engine detached and waits for the file; its messages go to `engine.log` in the state folder, through one keeper (every start, detached, from the autostart service or in the foreground, runs `navvied engine` under it) that reads the engine's whole error output, its own and every child's, learns each secret the engine registers over a private channel, and hides them a whole line at a time; the engine also hides the secrets it knows in everything it writes itself, a whole line at a time (its error output, every console line and an error nothing caught), so the keeper is the second layer for its own lines and the only one for its children's. The engine's standard output never reaches `engine.log`: a detached engine has none, the autostart service hands it to the system journal, and in the foreground it is the terminal; it is hidden the same way. When the keeper ends, the engine ends; a stop the engine does not answer within 10 s is followed by a kill. A program that is not
 TypeScript runs `navvied engine reach`: it does the same, prints `navvied-ready {"port":N,"registry":"<path of engine.json>"}` on standard output and exits 0, or says
 one sentence on standard error and exits with another code; the key is then read from `engine.json`, never from output.
 
@@ -79,3 +102,10 @@ program's own key is this computer's own window), `/api/*` takes the `Authorizat
 `/?token=<token>`, after which its own files are given to the cookie that answer sets (`HttpOnly`, `SameSite=Strict`). The cookie
 opens nothing but the page's files.
 
+
+## Secrets in memory: known limits
+
+A note, its title and its evidence are never stored or proposed when they hold a secret: a value with a key's shape, a value
+assigned to a secret name (with up to two words between the name and the colon, such as `password wifi office:`), or any value
+already hidden in the conversation. Forms with no colon and no earlier mention of the value are not caught: `pin atm 482913`,
+`sandi wifi rumah Rahasia123`, `the secret word is swordfish9`.

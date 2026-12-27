@@ -1,7 +1,9 @@
+import { createHash } from "node:crypto";
 import type { Message, ModelReply, ModelRequest, Part, Provider, StreamHandlers, ToolCall } from "../types.ts";
 import type { Credentials } from "../signin.ts";
-import { ProviderError } from "./provider-error.ts";
+import { EmptyAnswer, ProviderError } from "./provider-error.ts";
 import { sseData } from "./sse.ts";
+import { cacheCounts } from "./cache-usage.ts";
 import { fetchModel, hostOf, type ModelWait, retryAfterMs, statusOfKind } from "./net.ts";
 
 
@@ -21,6 +23,8 @@ const LEVEL: Record<string, string> = { minimal: "minimal", low: "low", medium: 
 
 const content = (c: Message["content"], text: "input_text" | "output_text"): Item[] =>
   c === undefined ? [] : typeof c === "string" ? (c ? [{ type: text, text: c }] : []) : c.map((p: Part) => (p.type === "text" ? { type: text, text: p.text } : p.type === "file" ? { type: "input_file", filename: p.name, file_data: `data:${p.mime};base64,${p.data}` } : { type: "input_image", image_url: `data:${p.mime};base64,${p.data}` }));
+
+const cacheKey = (conversation: string): string => createHash("sha256").update(conversation).digest("base64url");
 
 export function toInput(messages: Message[]): Item[] {
   const out: Item[] = [];
@@ -58,6 +62,7 @@ export class ResponsesApiProvider implements Provider {
 
   async stream(req: ModelRequest, signal: AbortSignal, on: StreamHandlers): Promise<ModelReply> {
     const body: Record<string, unknown> = { model: this.cfg.model, instructions: req.system, input: toInput(req.messages), stream: true, store: false };
+    if (req.conversation) body.prompt_cache_key = cacheKey(req.conversation);
     if (req.tools.length) body.tools = req.tools.map((t) => ({ type: "function", name: t.name, description: t.description, parameters: t.parameters }));
     const level = req.effort ? LEVEL[req.effort] : undefined;
     if (level) body.reasoning = { effort: level, summary: "auto" };
@@ -69,7 +74,7 @@ export class ResponsesApiProvider implements Provider {
     const reply: ModelReply = { content: "", calls: [], finish: "" };
     const calls = new Map<string, ToolCall>();
     const order: string[] = [];
-    let prompt = 0, completion = 0;
+    let usage: ModelReply["usage"] = { prompt: 0, completion: 0 };
     for await (const data of sseData(res.body)) {
       let event: any;
       try { event = JSON.parse(data); } catch { continue; }
@@ -104,8 +109,7 @@ export class ResponsesApiProvider implements Provider {
         }
         case "response.completed": {
           const u = event.response?.usage ?? {};
-          prompt = u.input_tokens ?? 0;
-          completion = u.output_tokens ?? 0;
+          usage = { prompt: u.input_tokens ?? 0, completion: u.output_tokens ?? 0, ...cacheCounts(u.input_tokens_details?.cached_tokens) };
           reply.finish = event.response?.status ?? "completed";
           break;
         }
@@ -116,14 +120,14 @@ export class ResponsesApiProvider implements Provider {
       }
     }
     reply.calls = order.map((k) => calls.get(k)!).filter(Boolean);
-    reply.usage = { prompt, completion };
+    reply.usage = usage;
     return reply;
   }
 
   async complete(system: string, user: string, signal: AbortSignal): Promise<string> {
     if (this.cfg.credentials) {
       const said = await this.stream({ system, messages: [{ role: "user", content: user }], tools: [] }, signal, { text() {}, thought() {}, toolStarted() {} });
-      if (!said.content.trim()) throw new ProviderError("the model returned an empty answer");
+      if (!said.content.trim()) throw new EmptyAnswer();
       return said.content;
     }
     const res = await fetchModel(this.url(), {
@@ -133,7 +137,7 @@ export class ResponsesApiProvider implements Provider {
     if (!res.ok) return this.fail(res);
     const json: any = await res.json();
     const text = (json?.output ?? []).filter((i: Item) => i.type === "message").flatMap((i: Item) => (i.content as Item[] | undefined) ?? []).filter((b: Item) => b.type === "output_text").map((b: Item) => String(b.text ?? "")).join("");
-    if (!text.trim()) throw new ProviderError("the model returned an empty answer");
+    if (!text.trim()) throw new EmptyAnswer();
     return text;
   }
 }

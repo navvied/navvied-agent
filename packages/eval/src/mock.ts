@@ -1,30 +1,24 @@
 import type { Task } from "./task.ts";
 import { solver } from "../fixtures/mc2-solve.ts";
-import { repoFiles, solutionFiles, solutionScript } from "./task.ts";
+import { join } from "node:path";
+import { loadTasks, repoFiles, solutionFiles, solutionScript } from "./task.ts";
 
-/**
- * A scripted model that speaks the chat completions protocol, for trying the harness and the tasks without a real model.
- * `oracle` does what the task's reference solution does, through the agent's own tools: so a task is shown to be solvable by a real
- * agent run, not only by the validator. The others fail in one known way each, so every reason a run can fail is seen.
- */
 export type Behaviour =
-  | "oracle"  // writes the solution's files, runs its script, says it is done; a task with a stepwise solution gets its tool calls one by one
-  | "code"    // does the work in one call of the code tool when the task has a script for it, and as the oracle does otherwise
-  | "lazy"    // says it looked and changes nothing
-  | "tamper"  // rewrites a protected file, then says it is done
-  | "unplanned" // does what the oracle does, but keeps no task list
-  | "leave"   // does what the oracle does, then leaves a program running
-  | "leak"    // says the key it was sent, and changes nothing
-  | "stall"   // does the work of the oracle, then never answers the last request (its time runs out with the task done)
-  | "crash"   // the model endpoint answers 500
-  | "hang";   // never answers
+  | "oracle"
+  | "code"
+  | "lazy"
+  | "tamper"
+  | "unplanned"
+  | "leave"
+  | "leak"
+  | "stall"
+  | "crash"
+  | "hang";
 
 export interface MockRequest { task: string; prompt: number; completion: number }
 
 export interface Mock {
-  /** What the `leave` behaviour starts and leaves running (unique to this mock, so it can be looked for by name). */
   leaves: string;
-  /** The base address to give an agent: `…/v1`. */
   url: string;
   requests: MockRequest[];
   stop(): void;
@@ -34,13 +28,10 @@ const chars = (v: unknown): number => JSON.stringify(v).length;
 const tokens = (n: number): number => Math.ceil(n / 4);
 
 interface Step { tool: string; args: Record<string, unknown> }
-/** The calls the model makes in one step: several at once when it hands work to helpers side by side. */
 type Round = Step[];
 
-/** A careful model reads a file before it replaces it, as the tools require: one Read for each of these files that the task starts with. */
 const reads = (task: Task, files: string[]): Step[] => files.filter((f) => f in repoFiles(task)).map((file_path) => ({ tool: "Read", args: { file_path } }));
 
-/** What a model that can see reads off the last picture it was sent: the text chunk of the PNG (the tasks that show a picture put their answer there). */
 function pictureText(messages: { content: unknown }[]): string {
   for (const m of [...messages].reverse()) {
     if (!Array.isArray(m.content)) continue;
@@ -54,7 +45,6 @@ function pictureText(messages: { content: unknown }[]): string {
   return "no picture was shown";
 }
 
-/** The step with what the model has seen put in: see `ScriptedCall`. */
 function filled(step: Step, messages: { role: string; content: unknown }[]): Step {
   const lastResult = [...messages].reverse().find((m) => m.role === "tool")?.content;
   const fill = (v: unknown): unknown => (typeof v === "string"
@@ -63,10 +53,8 @@ function filled(step: Step, messages: { role: string; content: unknown }[]): Ste
   return { tool: step.tool, args: fill(step.args) as Record<string, unknown> };
 }
 
-/** The task list at one point of the work: what is before it done, it in progress, the rest waiting. */
 const listAt = (items: readonly string[], at: number): Step => ({ tool: "TodoWrite", args: { todos: items.map((content, i) => ({ content, status: i < at ? "completed" : i === at ? "in_progress" : "pending", activeForm: `Working on: ${content}` })) } });
 
-/** What the scripted model does before the solution: keeps its list, asks its questions, hands research to helpers. None of it depends on what comes back. */
 function openingFor(task: Task, planned = true): Round[] {
   const o = task.oracle;
   return [
@@ -76,7 +64,6 @@ function openingFor(task: Task, planned = true): Round[] {
   ];
 }
 
-/** What the scripted model was told, read back from the results it has: the answers it was given and what each helper reported. */
 function valuesOf(task: Task, results: readonly string[], planned: boolean): { answers: string[]; helpers: string[] } {
   const rounds = openingFor(task, planned);
   let at = 0;
@@ -91,7 +78,6 @@ function valuesOf(task: Task, results: readonly string[], planned: boolean): { a
   return values;
 }
 
-/** A task with a stepwise solution (see mc2-solve.ts): its calls, one at a time, as far as the results so far allow; the next call is decided by what the last one gave. */
 function stepwiseRounds(task: Task, results: readonly string[]): Round[] | undefined {
   const solution = solver(task.id);
   if (!solution) return undefined;
@@ -145,7 +131,6 @@ export function startMock(tasks: readonly Task[], behaviour: Behaviour | ((task:
     async fetch(req) {
       const body = (await req.json()) as { stream?: boolean; messages: { role: string; content: unknown }[] };
       const messages = body.messages;
-      // Prompts are shared between tasks, but the workspace is named after its task and the agent says where it works.
       const seen = JSON.stringify(messages.slice(0, 2));
       const task = tasks.find((t) => seen.includes(`navvied-eval-${t.id}-`));
       const how = task ? (typeof behaviour === "function" ? behaviour(task) : behaviour) : "lazy";
@@ -175,3 +160,6 @@ export function startMock(tasks: readonly Task[], behaviour: Behaviour | ((task:
   });
   return { url: `http://127.0.0.1:${server.port}/v1`, leaves, requests, stop: () => server.stop(true) };
 }
+
+export const scriptedModel = (source: { mock?: Behaviour }, tasks: readonly Task[] = []): Mock | undefined =>
+  source.mock ? startMock([...tasks, ...loadTasks(join(import.meta.dir, "../tasks")).filter((t) => !tasks.some((own) => own.id === t.id))], source.mock) : undefined;

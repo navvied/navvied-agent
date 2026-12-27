@@ -1,7 +1,3 @@
-/**
- * Facts about the desktop app that must stay true and that no one should have to remember: what a page may call, where the
- * key may be read, which version and identifier the app carries. They read the source as data, so they run anywhere.
- */
 import { expect, test } from "bun:test";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
@@ -20,12 +16,6 @@ function* files(dir: string): Generator<string> {
   }
 }
 
-test("the app, its crates and the packages share one version", () => {
-  const version = json("package.json").version;
-  expect(json("src-tauri/tauri.conf.json").version).toBe(version);
-  for (const toml of ["core/Cargo.toml", "src-tauri/Cargo.toml"]) expect(/^version = "([^"]+)"/m.exec(read(toml))?.[1]).toBe(version);
-});
-
 test("the bundle identifier is written in one place only", () => {
   const holders = [...files(HERE)].map((f) => relative(HERE, f).replaceAll(sep, "/")).filter((f) => !f.endsWith("Cargo.lock") && !/\.(png|ico|icns)$/.test(f) && f !== "test/desktop.test.ts" && readFileSync(join(HERE, f)).includes("com.navvied.desktop"));
   expect(holders).toEqual(["src-tauri/tauri.conf.json"]);
@@ -42,9 +32,6 @@ test("a page can call exactly the commands that were meant: four for the loopbac
   expect(local.remote).toBeUndefined();
   expect(local.permissions).toEqual(["allow-page-action"]);
   for (const c of [loopback, local]) expect(c.windows).toEqual(["main"]);
-  // Updates are the app's own work, never a page's: the updater is driven from Rust, so neither capability
-  // grants it anything. This test pins that down -- a capability that grows an updater permission is a
-  // decision to be made on purpose, not one that slips in.
   for (const c of [loopback, local]) {
     expect(c.permissions.some((p: string) => p.includes("updater"))).toBe(false);
   }
@@ -62,15 +49,12 @@ test("the commands that exist are the commands that were declared", () => {
 test("the update check is the app's own work, never a page's: the updater plugin is wired, its config is in place, and its cards are answered", () => {
   const shell = read("src-tauri/src/shell.rs");
   const conf = json("src-tauri/tauri.conf.json");
-  // The plugin is registered, scheduled on start and its answers routed — and the schedule is the one
-  // `schedule_updates` in shell.rs sets, so this test and the wiring cannot drift apart unnoticed.
   expect(shell).toContain("tauri_plugin_updater::Builder::new().build()");
   expect(shell).toMatch(/#\[cfg\(feature = "updater"\)\]\s*\n\s*schedule_updates\(app\.clone\(\)\);/);
   expect(shell).toContain("(Pending::UpdateReady, \"update\") => install_update(app.clone())");
   const schedule = shell.match(/fn schedule_updates\([\s\S]*?\n\}/)?.[0] ?? "";
   expect(schedule).toMatch(/Duration::from_secs\(30\)/);
   expect(schedule).toMatch(/Duration::from_secs\(6 \* 3600\)/);
-  // The updater config the wired plugin reads: a base64-wrapped minisign public key and one endpoint.
   expect(conf.plugins.updater.pubkey).toMatch(/^[A-Za-z0-9+/]+=*$/);
   expect(conf.plugins.updater.endpoint).toHaveLength(1);
   expect(conf.plugins.updater.endpoint[0]).toContain("latest.json");
@@ -135,26 +119,16 @@ test("init_script holds no key, quit sends no cancel, and no file of src-tauri n
 
 test("a file dropped, pasted or picked on the page reaches the page itself, not a native screen of its own", () => {
   const shell = read("src-tauri/src/shell.rs");
-  // WebKitGTK gives a dropped file to the page only as a text/uri-list string, never a File (verified with the
-  // real WebKit remote inspector): Tauri's own drag-drop handler stays on (not .disable_drag_drop_handler()) so
-  // Rust can read the real paths, and native_drag_drop hands them back to the page as a synthetic HTML5 drop.
   expect(shell).not.toContain(".disable_drag_drop_handler()");
   expect(shell).toContain("fn native_drag_drop(");
   expect(shell).toContain("window.__navviedDrop");
   expect(shell).toContain(".enable_clipboard_access()");
-  // The File/Edit/Window menu bar Menu::default() draws is a visible change on Linux and Windows (no preview
-  // approved for it); only macOS needs it at all, to get the Cmd+V accelerator the system requires for paste.
   const menuAt = shell.split("\n").findIndex((l) => l.includes("tauri::menu::Menu::default(handle)"));
   expect(menuAt).toBeGreaterThan(-1);
   expect(shell.split("\n").slice(Math.max(0, menuAt - 3), menuAt).some((l) => l.includes('target_os = "macos"'))).toBe(true);
 });
 
 test("a drop's position is only converted to logical pixels on Windows — on Linux and macOS it already is one", () => {
-  // Reading wry's own source per platform (its doc comment right above this, in shell.rs, cites the exact
-  // functions): Windows gives a real physical pixel needing to_logical(scale_factor); Linux (GTK's drag-motion)
-  // and macOS (AppKit's draggingLocation) already hand over the logical/points equivalent. Converting those two
-  // a second time was reproduced as a real bug (a drop aimed at logical (685,600) landed at (342.5,300) under
-  // GDK_SCALE=2) and is exactly what this guards against reappearing.
   const shell = read("src-tauri/src/shell.rs");
   const fn = shell.match(/fn native_drag_drop\([\s\S]*?\n}\n/)?.[0] ?? "";
   expect(fn).toContain('#[cfg(windows)]');
@@ -187,7 +161,6 @@ test("the test key and the notice switch exist only in builds made for the windo
   for (const name of ["core", "bundle"]) expect(section(name)).not.toContain("test-hooks");
 });
 
-/** The source range of one top-level `fn <name>`'s body, braces included, found by counting from its opening `{`. */
 function functionBody(src: string, name: string): { start: number; end: number; body: string } {
   const at = new RegExp(`\\bfn ${name}\\s*[(<]`).exec(src);
   if (!at) throw new Error(`fn ${name} not found in shell.rs`);
@@ -202,21 +175,8 @@ function functionBody(src: string, name: string): { start: number; end: number; 
 }
 
 test("every touch of the window or the tray runs on the GTK main thread", () => {
-  // `run_on_main_thread` runs its closure inline when already on that thread (tauri-runtime-wry's
-  // send_user_message checks this) and marshals it there otherwise, so it is always correct to call —
-  // the HiDPI hang this guards against was exactly a `navigate()` call made straight from the supervisor's
-  // own worker thread, one that returned Ok while the page never changed (fixed in apps/hidpi-start).
-  // Rather than trying to prove, call by call, which thread each of this file's many callers happens to run
-  // on, every real touch of the window (`w.<method>`) or the tray (`t.<method>`) is confined to one of the
-  // functions below, and each of those (but for the two explicitly exempted, which are provably already on
-  // the main thread) must itself dispatch through `run_on_main_thread`.
   const shell = read("src-tauri/src/shell.rs");
   const MUST_WRAP = ["running", "show_window", "hide_window", "overlay", "overlay_fill", "go", "confirm_navigated", "refresh_tray", "set_tray_login"];
-  // native_drag_drop: fired from `WindowEvent::DragDrop`, a window event tao dispatches on the main thread,
-  // same as `on_window_event`'s other branches just above it in `create_window`.
-  // window_in_front: has to return a `bool` to its caller, which `run_on_main_thread` cannot do; its own
-  // doc comment restricts it to being called only from a closure `dispatch` has already put on the main
-  // thread (`Update::Notice`), so it reads the window directly instead of dispatching a second time.
   const EXEMPT = ["native_drag_drop", "window_in_front"];
   const ranges = [...MUST_WRAP, ...EXEMPT].map((name) => ({ name, ...functionBody(shell, name) }));
   for (const name of MUST_WRAP) expect(ranges.find((r) => r.name === name)?.body).toContain("run_on_main_thread");

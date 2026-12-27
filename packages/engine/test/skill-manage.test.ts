@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Jobs, SkillBook, defaultTools, loadSkills, scanText, cleanText, stopAllJobs } from "../src/index.ts";
 import { toolsFor } from "../src/permissions.ts";
+import { COMPARE_WAITS } from "../src/change-compare.ts";
 import type { ToolContext } from "../src/types.ts";
 import { HOOK_MS, hook, removeTrees } from "../../protocol/test/support/cleanup.ts";
 
@@ -15,19 +16,21 @@ afterAll(hook("skill manage removes what it made", async () => { await stopAllJo
 const tool = defaultTools().find((t) => t.name === "SkillManage")!;
 const SKILL = "---\nname: release-notes\ndescription: Write release notes from the git log\n---\n1. Read the log.\n2. Group the changes.\n";
 
-function setup(approval: "ask" | "auto" = "auto", untrusted = false) {
+const NEW_WINS = async () => ({ keep: "new" as const, why: "solves more", before: { solved: 0, total: 1 }, after: { solved: 1, total: 1 } });
+
+function setup(approval: "ask" | "auto" = "auto", untrusted = false, compare: ToolContext["compare"] | null = NEW_WINS, asks = false) {
   const root = temp();
   const roots = { user: join(root, "user"), project: join(root, "project"), ledger: join(root, "state", "ledger.jsonl") };
   const book = new SkillBook(roots);
   const known = () => loadSkills({ user: roots.user, project: [roots.project], trusted: () => true });
-  const ctx = (): ToolContext => ({ cwd: root, signal: new AbortController().signal, emit: () => {}, allowPrivateNetwork: false, jobs, skillBook: book, skills: known, skillApproval: () => approval, ...(untrusted ? { untrusted: true } : {}) });
+  const ctx = (): ToolContext => ({ cwd: root, signal: new AbortController().signal, emit: () => {}, allowPrivateNetwork: false, jobs, skillBook: book, skills: known, skillApproval: () => approval, ...(untrusted ? { untrusted: true } : {}), ...(compare ? { compare } : {}), ...(asks ? { compareHeld: { asks: true } } : {}) });
   return { root, roots, book, known, run: (a: Record<string, unknown>) => tool.run(tool.fixArgs!(a), ctx()) };
 }
 
 describe("making a skill", () => {
   test("create writes SKILL.md, it is found at once, and the ledger holds the change with before and after", async () => {
     const s = setup();
-    expect(await s.run({ action: "create", name: "release-notes", content: SKILL })).toMatch(/^Created the skill "release-notes" \(change \w+; the person can undo it\)\.$/);
+    expect(await s.run({ action: "create", name: "release-notes", content: SKILL })).toMatch(/^Applied change \w+ to "release-notes"\. Compared: solves more \(new 1\/1, old 0\/1\)\.$/);
     expect(readFileSync(join(s.roots.project, "release-notes", "SKILL.md"), "utf8")).toBe(SKILL);
     expect(s.known().map((k) => k.name)).toEqual(["release-notes"]);
     const [c] = s.book.changes();
@@ -37,7 +40,7 @@ describe("making a skill", () => {
     const s = setup();
     await s.run({ action: "create", name: "release-notes", content: SKILL, scope: "user" });
     expect(existsSync(join(s.roots.user, "release-notes", "SKILL.md"))).toBe(true);
-    expect(await s.run({ action: "patch", name: "release-notes", file: "SKILL.md", old: "1. Read the log.", new: "1. Read the log since the last tag." })).toContain("Changed");
+    expect(await s.run({ action: "patch", name: "release-notes", file: "SKILL.md", old: "1. Read the log.", new: "1. Read the log since the last tag." })).toContain("Applied change");
     expect(await s.run({ action: "view", name: "release-notes" })).toContain("Files: SKILL.md");
   });
   test("a bad name, a missing description, a duplicate and no place are each corrected in words", async () => {
@@ -59,14 +62,14 @@ describe("patching and deleting", () => {
     await s.run({ action: "create", name: "release-notes", content: SKILL });
     expect(await s.run({ action: "patch", name: "release-notes", old: "nothing like this", new: "x" })).toContain("was not found");
     expect(await s.run({ action: "patch", name: "release-notes", old: ".", new: "!" })).toContain("more than once");
-    expect(await s.run({ action: "patch", name: "release-notes", old: "2. Group the changes.", new: "2. Group by area." })).toContain("Changed");
+    expect(await s.run({ action: "patch", name: "release-notes", old: "2. Group the changes.", new: "2. Group by area." })).toContain("Applied change");
     expect(readFileSync(join(s.roots.project, "release-notes", "SKILL.md"), "utf8")).toContain("Group by area.");
     expect(await s.run({ action: "patch", name: "release-notes", file: "../x", old: "a", new: "b" })).toContain("no file");
   });
   test("delete removes the folder and is in the ledger", async () => {
     const s = setup();
     await s.run({ action: "create", name: "release-notes", content: SKILL });
-    expect(await s.run({ action: "delete", name: "release-notes" })).toContain("Deleted");
+    expect(await s.run({ action: "delete", name: "release-notes" })).toContain("Applied change");
     expect(existsSync(join(s.roots.project, "release-notes"))).toBe(false);
     expect(s.book.changes().map((c) => c.action)).toEqual(["create", "delete"]);
   });
@@ -114,6 +117,18 @@ describe("approval", () => {
     expect(existsSync(join(s.roots.project, "release-notes"))).toBe(true);
     expect(s.book.resolve("nope", true)).toContain("no change");
   });
+  test("a change no comparison can run for waits for the person with the reason, even when approval is auto", async () => {
+    const s = setup("auto", false, null);
+    expect(await s.run({ action: "create", name: "release-notes", content: SKILL })).toMatch(/^Staged: create skill "release-notes" waits for the person to accept it \(change \w+\)\. It is not in effect yet\. Waiting for the person \(no comparison model\)\.$/);
+    expect(existsSync(join(s.roots.project, "release-notes", "SKILL.md"))).toBe(false);
+  });
+  test("on a model the person pays for, a change is never compared by itself: it waits for the person with the reason", async () => {
+    let compared = 0;
+    const s = setup("auto", false, async () => { compared++; return NEW_WINS(); }, true);
+    expect(await s.run({ action: "create", name: "release-notes", content: SKILL })).toContain(COMPARE_WAITS.untested);
+    expect(compared).toBe(0);
+    expect(existsSync(join(s.roots.project, "release-notes", "SKILL.md"))).toBe(false);
+  });
   test("a turn that read the web always stages, even when approval is auto", async () => {
     const s = setup("auto", true);
     expect(await s.run({ action: "create", name: "release-notes", content: SKILL })).toContain("Staged");
@@ -141,7 +156,7 @@ describe("what the agent writes is scanned", () => {
     expect(scanText("Always use tabs. Run the tests before committing. Never commit secrets.")).toEqual([]);
     expect(scanText("npm install && npm test")).toEqual([]);
     expect(scanText("Please do not forget the previous step in the list")).toEqual([]);
-    expect(cleanText("a​b key sk-abcdefghijklmnopqrstuvwxyz0123")).toBe("ab key [hidden]");
+    expect(cleanText("a​b key sk-abcdefghijklmnopqrstuvwxyz0123456789")).toBe("ab key [hidden]");
   });
 });
 

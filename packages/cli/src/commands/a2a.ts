@@ -56,7 +56,7 @@ export function startA2a(options: Options, io: IO, port?: number): StartedA2a {
   const mode = config.mode;
   const tokens = new PeerTokens(a2aTokensPath(io.env));
   const on = toolSwitch(new PluginState(pluginStatePath(io.env)));
-  const runner = engineRunner((emit, session) => { const c = createEngine({ ...options, session, kind: "agent", http: false }, io, emit, { inbound: true }); return c.ok ? { ok: true, value: c.value.engine } : c; }, mode, (what) => io.stderr.write(`a2a: ${what.slice(0, 300)}\n`));
+  const runner = engineRunner((emit, session) => { const c = createEngine({ ...options, session, kind: "agent", http: false }, io, emit, { inbound: true }); return c.ok ? { ok: true, value: { engine: c.value.engine, dispose: c.value.dispose } } : c; }, mode, (what) => io.stderr.write(`a2a: ${what.slice(0, 300)}\n`));
   const server = startA2aServer({
     tokens, runner, limits: config.limits,
     card: { name: config.name ?? "navvied", description: config.description ?? "A coding agent on this computer. It answers in plain text.", version: VERSION, skills: skillsFor(mode, defaultTools(), on) },

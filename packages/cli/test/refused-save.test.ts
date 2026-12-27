@@ -1,12 +1,12 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { OriginBook } from "@navvied/engine";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { createHub } from "../src/commands/hub.ts";
-import { a2aTokensPath, configPath, pluginStatePath, sandboxStatePath, scheduledDir, schedulesPath, sessionsDir, terminalStatePath } from "../src/config.ts";
+import { a2aTokensPath, configPath, personalFolder, pluginStatePath, sandboxStatePath, scheduledDir, schedulesPath, sessionsDir, terminalStatePath } from "../src/config.ts";
 import { HubLink } from "../src/providers/link.ts";
-import { PluginState, SkillTrust, pluginPlaces } from "../src/plugins.ts";
+import { PluginState, pluginPlaces } from "../src/plugins.ts";
 import { PeerTokens } from "../src/a2a-tokens.ts";
 import { startEngine } from "../src/commands/engine.ts";
 import { scheduleCommand } from "../src/commands/schedule.ts";
@@ -16,6 +16,9 @@ import { JobRunner, type Finished, type RunTask } from "../src/schedule-run.ts";
 import { runTask } from "../src/task-run.ts";
 import { ScheduleStore, runInfos, type Job } from "../src/schedules.ts";
 import { fakeIO, remove, savingInTheFolderOf, startMockModel, tempDir, until } from "./helpers.ts";
+import { ProjectTrust } from "../src/project-trust.ts";
+
+const NO_PLACE = { home: "/nowhere/home", personal: "/nowhere/navvied" };
 
 
 let mock: ReturnType<typeof startMockModel>;
@@ -61,7 +64,7 @@ describe("a refused save that is only found after the command was taken", () => 
     const ask = async (cmd: object) => { const before = replies.length; hub.command(JSON.stringify(cmd), (line) => { replies.push(JSON.parse(line)); }); await until(() => replies.length > before); return replies[before]!; };
     try {
       const asked = await ask({ cmd: "plugin.install", from: pack });
-      const other = await savingInTheFolderOf(pluginPlaces(configPath(p.env)).root + ".lock.json");
+      const other = await savingInTheFolderOf(pluginPlaces(personalFolder(p.env)).root + ".lock.json");
       try {
         expect(await ask({ cmd: "plugin.install", from: pack, fingerprint: asked.hash!.slice(0, 16) })).toMatchObject({ ev: "error", msg: expect.stringContaining("plugins.lock.json was not saved") });
       } finally { await other.done(); }
@@ -278,8 +281,12 @@ describe("a damaged state file is refused, never read as empty and written over"
     expect(() => new PluginState(file).forget("tool:Bash")).toThrow("plugins.json is damaged");
     expect(readFileSync(file, "utf8")).toBe(text);
     const answers = join(p.state, "skill-trust.json"), kept = damage(answers, '{"allowed":"all"}');
-    expect(() => new SkillTrust(answers).answer({ name: "style", hash: "h" }, true)).toThrow("skill-trust.json is damaged");
-    expect(readFileSync(answers, "utf8")).toBe(kept);
+    const trust = new ProjectTrust(answers, NO_PLACE);
+    expect(trust.said({ name: "style", hash: "h" })).toBe(false);
+    trust.answer({ name: "style", hash: "h" }, true);
+    expect(trust.said({ name: "style", hash: "h" })).toBe(true);
+    const copy = readdirSync(p.state).find((f) => f.startsWith("skill-trust.json.damaged-"))!;
+    expect(readFileSync(join(p.state, copy), "utf8")).toBe(kept);
   });
 
   test("with the plugin switches damaged no agent is made, so nothing a person turned off comes back on, and the program says why", async () => {

@@ -108,7 +108,7 @@ describe("a chat and an agent on one computer", () => {
     // Nothing said yet: the window is still told it is up to date, last.
     const empty: Ev[] = [];
     hub.attach({ send: (line) => { empty.push(JSON.parse(String(line))); } }, 0);
-    expect(empty.at(-1)).toMatchObject({ ev: "synced", version: expect.stringMatching(/^\d+\.\d+\.\d+/), running: [] });
+    expect(empty.at(-1)).toMatchObject({ ev: "synced", version: expect.stringMatching(/^\d+(?:\.\d+){2,3}$/), running: [] });
 
     send({ cmd: "prompt", text: "tell me about the alpha topic", qid: "c1", kind: "chat" });
     await until(() => got.some((e) => e.ev === "done" && e.kind === "chat"));

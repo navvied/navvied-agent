@@ -15,6 +15,7 @@ export interface Conversation {
   handle(command: Command): void;
   idle(): Promise<void>;
   leave(): Promise<void>;
+  untrusted?: true;
 }
 
 export type OpenConversation = (options: Options, io: IO, emit: (e: EngineEvent) => void) => Promise<Result<Conversation>>;
@@ -22,9 +23,11 @@ export type OpenConversation = (options: Options, io: IO, emit: (e: EngineEvent)
 export const launchOf = (options: Options, io: IO): Extract<Command, { cmd: "view" }> => ({
   cmd: "view", folder: resolve(options.cwd ?? process.cwd()),
   ...(options.kind ? { kind: options.kind } : {}), ...(options.config ? { config: resolve(options.config) } : {}), ...(options.model ? { model: options.model } : {}),
-  ...(options.session ? { session: options.session } : {}), ...(options.maxSteps ? { maxSteps: options.maxSteps } : {}),
+  ...(options.session ? { session: options.session } : {}), ...(options.maxSteps ? { maxSteps: options.maxSteps } : {}), ...(options.trust ? { trust: true as const } : {}),
   env: Object.fromEntries(Object.entries(io.env).filter((v): v is [string, string] => v[1] !== undefined)),
 });
+
+const STARTS_A_TURN: ReadonlySet<Command["cmd"]> = new Set<Command["cmd"]>(["prompt", "init", "compact"]);
 
 export const leaveEngine = (view: EngineView): void => { view.close(); };
 
@@ -58,12 +61,13 @@ export const openConversation: OpenConversation = async (options, io, emit) => {
     ok: true,
     value: {
       handle(command) {
-        const starts = command.cmd === "prompt", answered = command.cmd === "checkpoints" || command.cmd === "restore";
+        const starts = STARTS_A_TURN.has(command.cmd), answered = command.cmd === "checkpoints" || command.cmd === "restore";
         if (starts || answered) working++;
         view.send(command, (e) => { take(e); if (answered && (e.ev === command.cmd || e.ev === "error")) rest(); });
       },
       idle: () => (working ? new Promise((done) => { atRest.add(done); }) : Promise.resolve()),
       leave,
+      ...(opened.untrusted ? { untrusted: true as const } : {}),
     },
   };
 };

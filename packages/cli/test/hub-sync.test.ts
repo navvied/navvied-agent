@@ -273,4 +273,39 @@ describe("a message says where it goes", () => {
     expect(users).toEqual(["a new one"]);
     await h.end();
   });
+
+  const newChatReaches = async (send: (phone: ReturnType<ReturnType<typeof openHub>["look"]>) => void): Promise<{ old: string; started: string; context: string[] }> => {
+    const h = openHub();
+    const laptop = h.look();
+    await laptop.turn("the old conversation about a phone module", "q1");
+    const old = laptop.front("session").at(-1)!.id!;
+    laptop.send({ cmd: "prompt", text: "held work of the old conversation", qid: "q2", mode: "auto" });
+    await until(() => laptop.front("taken").some((e) => e.qid === "q2"));
+    const phone = h.look(0);
+    await until(phone.synced);
+    const asked = mock.requests.length;
+    send(phone);
+    await until(() => phone.got.some((e) => e.ev === "taken" && e.qid === "q3") && phone.got.some((e) => e.ev === "done" && e.bg === undefined));
+    const request = mock.requests.slice(asked).find((r) => JSON.stringify(r.body.messages).includes("halo dari mac"));
+    const context = (request?.body.messages ?? []).filter((m: { role: string }) => m.role === "user").map((m: { content: unknown }) => JSON.stringify(m.content));
+    const started = phone.front("session").at(-1)!.id!;
+    expect(laptop.front("done").filter((e) => e.qid === "q2")).toEqual([]);
+    mock.release();
+    await h.end();
+    return { old, started, context };
+  };
+
+  test("a new chat whose window also asked for a new conversation starts one while another window's is busy", async () => {
+    const seen = await newChatReaches((phone) => { phone.send({ cmd: "new" }); phone.send({ cmd: "prompt", text: "halo dari mac", qid: "q3", fresh: true, mode: "auto" }); });
+    expect(seen.started).not.toBe(seen.old);
+    expect(seen.context.some((c) => c.includes("phone module") || c.includes("held work"))).toBe(false);
+    expect(seen.context.some((c) => c.includes("halo dari mac"))).toBe(true);
+  });
+
+  test("a new chat sent on a connection that was already open starts a new conversation while another window's is busy", async () => {
+    const seen = await newChatReaches((phone) => { phone.send({ cmd: "prompt", text: "halo dari mac", qid: "q3", fresh: true, mode: "auto" }); });
+    expect(seen.started).not.toBe(seen.old);
+    expect(seen.context.some((c) => c.includes("phone module") || c.includes("held work"))).toBe(false);
+    expect(seen.context.some((c) => c.includes("halo dari mac"))).toBe(true);
+  });
 });

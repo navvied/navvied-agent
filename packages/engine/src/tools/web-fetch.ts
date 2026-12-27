@@ -1,5 +1,5 @@
 import { USER_AGENT } from "./user-agent.ts";
-import { unreachedSentence, whyUnreached } from "./web-errors.ts";
+import { unreachedSentence, whyUnreachedElseThrow } from "./web-errors.ts";
 import type { Tool, ToolContext } from "../types.ts";
 import { pdfPages } from "./documents.ts";
 import { isPrivateHost } from "./hosts.ts";
@@ -48,15 +48,15 @@ async function readCapped(res: Response, cap: number): Promise<Uint8Array> {
 export interface Got { url: URL; status: number; type: string; /** The content-type header as the site wrote it, with its charset. */ header?: string; bytes: Uint8Array; text?: string; moved?: URL }
 
 /** One address, followed over redirects that stay on the host; every hop is checked again. The same walk serves a computer and the server that fetches for a session with no network. */
-export async function getPage(first: URL, ctx: Pick<ToolContext, "signal" | "allowPrivateNetwork">): Promise<Got | string> {
+export async function getPage(first: URL, ctx: Pick<ToolContext, "signal" | "allowPrivateNetwork" | "credentials">): Promise<Got | string> {
   let url = first;
   for (let hop = 0; hop <= HOPS; hop++) {
-    const vetted = await vet(url, ctx.allowPrivateNetwork);
+    const vetted = await vet(url, ctx.allowPrivateNetwork, ctx.credentials?.().secrets);
     if ("refused" in vetted) return `Error: ${vetted.refused}`;
     let res: Response;
     try { res = await web.fetch(url, { signal: AbortSignal.any([ctx.signal, AbortSignal.timeout(TIMEOUT_MS)]), redirect: "manual", headers: { "user-agent": USER_AGENT, accept: ACCEPT } }, vetted.pin); }
     catch (e) {
-      const why = whyUnreached(e);
+      const why = whyUnreachedElseThrow(e);
       return why === "timeout" ? `Error: no answer in ${TIMEOUT_MS / 1000} s. Try again, or another address.` : `Error: ${unreachedSentence(why, "That site")}${why === "tls" ? " Do not try another way around it; say so to the user." : ` ${e instanceof Error ? e.message : String(e)}`}`;
     }
     if (res.status >= 300 && res.status < 400 && res.headers.get("location")) {
@@ -144,7 +144,7 @@ export const webFetch: Tool = {
 
     let got: Got | string;
     if (ctx.webProxy) {
-      const no = await refusal(url, ctx.allowPrivateNetwork).catch(() => undefined);
+      const no = await refusal(url, ctx.allowPrivateNetwork, ctx.credentials?.().secrets).catch(() => undefined);
       if (no && /private|only http|key or a token/.test(no)) return `Error: ${no}`;
       const answer = await viaProxy<{ status: number; type?: string; header?: string; bytes?: string; moved?: string }>(ctx.webProxy, "fetch", { url: url.href }, AbortSignal.any([ctx.signal, AbortSignal.timeout(TIMEOUT_MS)]));
       if (!answer.ok) return `Error: ${answer.message}`;

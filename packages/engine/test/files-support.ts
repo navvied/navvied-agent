@@ -1,4 +1,5 @@
 import { mkdtempSync } from "node:fs";
+import { pinRepository } from "../src/repository.ts";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { EngineEvent } from "@navvied/protocol";
@@ -18,5 +19,6 @@ export type Ctx = ToolContext & { emitted: EngineEvent[]; shown: Part[] };
 /** What a tool is given in a conversation: a record of the files read, and a way to show a picture. */
 export function conversation(cwd: string, extra: Partial<ToolContext> = {}): Ctx {
   const emitted: EngineEvent[] = [], shown: Part[] = [];
-  return { cwd, signal: new AbortController().signal, emit: (e) => emitted.push(e), allowPrivateNetwork: false, jobs: new Jobs((e) => emitted.push(e)), files: new FileState(), show: (p) => shown.push(p), ...extra, emitted, shown };
+  const repository = pinRepository(cwd);
+  return { cwd, signal: new AbortController().signal, emit: (e) => emitted.push(e), allowPrivateNetwork: false, jobs: new Jobs((e) => emitted.push(e)), files: new FileState(), show: (p) => shown.push(p), ...(repository ? { repository } : {}), ...extra, emitted, shown };
 }

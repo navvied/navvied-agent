@@ -1,11 +1,11 @@
 import type { ProviderEntry } from "./providers.ts";
 import type { Effort } from "@navvied/protocol";
 import type { ModelEntry } from "./config.ts";
-import type { ImportPart } from "@navvied/engine";
-import { join } from "node:path";
+import { FIRST_THERE, ONLY_BY_PATHS, parseFrontmatter, type ImportPart, type SessionPart, type SkillPlace } from "@navvied/engine";
+import { readdirSync, readFileSync } from "node:fs";
+import { basename, join, resolve } from "node:path";
 
-/** The only file that names outside services: it is what lets a newcomer pick theirs from a list. */
-export interface LocalServer { name: string; baseUrl: string; models: string[]; /** Ollama, which has its own API that can set the model's memory. */ ollama?: boolean }
+export interface LocalServer { name: string; baseUrl: string; models: string[]; ollama?: boolean }
 
 const CLAUDE_MODELS = [
   { id: "default", name: "Let Claude Code choose", blurb: "Its own default for your plan." },
@@ -14,13 +14,8 @@ const CLAUDE_MODELS = [
   { id: "haiku", name: "Haiku", blurb: "The fastest and lightest." },
 ];
 
-/** The names the model's own service knows them by, for when navvied talks to it directly with the person's sign-in. */
-const CLAUDE_NATIVE: Record<string, string> = { default: "claude-sonnet-5-5", opus: "claude-opus-5-5", sonnet: "claude-sonnet-5-5", haiku: "claude-haiku-5-5" };
+const CLAUDE_API_MODEL_IDS: Record<string, string> = { default: "claude-sonnet-5-5", opus: "claude-opus-5-5", sonnet: "claude-sonnet-5-5", haiku: "claude-haiku-5-5" };
 
-/**
- * The model that signing in to a program gives navvied, as the setup writes it. navvied runs the work itself (its own tools, skills, rules and memory) and uses only the
- * model of the sign-in when its login can be read; the program is kept for when it cannot. `chosen` is one of the Claude models of the list.
- */
 export function programEntry(id: string, path: string, readable: boolean, chosen = "default"): { name: string; entry: ModelEntry } {
   if (id === "codex") {
     return readable
@@ -29,7 +24,7 @@ export function programEntry(id: string, path: string, readable: boolean, chosen
   }
   const model = CLAUDE_MODELS.find((m) => m.id === chosen) ?? CLAUDE_MODELS[0]!;
   return readable
-    ? { name: "claude", entry: { api: "messages", baseUrl: "https://api.anthropic.com/v1", model: CLAUDE_NATIVE[model.id] ?? "claude-sonnet-5-5", signIn: { provider: "claude" }, vision: true, pdf: true, window: 200_000, display: { name: model.id === "default" ? "Claude" : `Claude ${model.name}` } } }
+    ? { name: "claude", entry: { api: "messages", baseUrl: "https://api.anthropic.com/v1", model: CLAUDE_API_MODEL_IDS[model.id] ?? "claude-sonnet-5-5", signIn: { provider: "claude" }, vision: true, pdf: true, window: 200_000, display: { name: model.id === "default" ? "Claude" : `Claude ${model.name}` } } }
     : { name: "claude", entry: { command: path, window: 200_000, ...(model.id === "default" ? {} : { model: model.id }), models: CLAUDE_MODELS, efforts: ["low", "medium", "high", "xhigh", "max"] } };
 }
 
@@ -50,13 +45,11 @@ export const signInVariables = (command: string): readonly string[] => {
   return maker ? PROGRAM_SIGN_IN[maker] : [];
 };
 
-/** The programs a person can sign in to and use with their plan, for a page that shows what is installed. */
 export const SIGN_IN_PROGRAMS: readonly { id: string; label: string; command: string }[] = [
   { id: "claude", label: "Claude, with your subscription", command: "claude" },
   { id: "codex", label: "Codex, with your ChatGPT plan", command: "codex" },
 ];
 
-/** The programs of the accounts page: the id the page knows each by, and the command it is found by on the path. */
 export const ACCOUNT_PROGRAMS: readonly { id: string; command: string; name: string; program: string; page: string }[] = [
   { id: "claude-code", command: "claude", name: "Claude", program: "Claude Code", page: "https://claude.com/product/claude-code" },
   { id: "codex", command: "codex", name: "ChatGPT", program: "Codex", page: "https://developers.openai.com/codex" },
@@ -65,43 +58,36 @@ export const ACCOUNT_PROGRAMS: readonly { id: string; command: string; name: str
 const LOCAL_NAMES: Record<number, string> = { 11434: "Ollama", 1234: "LM Studio", 8080: "llama.cpp", 8000: "vLLM" };
 export const localName = (baseUrl: string): string => LOCAL_NAMES[Number(new URL(baseUrl).port)] ?? "A model server";
 
-/** The most conversation a small model is given by default: enough to work with, light enough for a laptop. */
-const MEMORY_TOKENS = 16_384;
-const FALLBACK_MEMORY = 8_192;
+const MOST_MEMORY_TOKENS = 16_384;
+const UNKNOWN_MODEL_MEMORY_TOKENS = 8_192;
 
-/** How many tokens of memory to ask Ollama for with this model: what it supports, up to a sensible amount. */
 export async function memoryFor(fetchFn: typeof fetch, root: string, model: string): Promise<number> {
   try {
     const res = await fetchFn(`${root}/api/show`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model }), signal: AbortSignal.timeout(5000) });
     const info = ((await res.json()) as { model_info?: Record<string, unknown> }).model_info ?? {};
     const supported = Object.entries(info).find(([k, v]) => k.endsWith(".context_length") && typeof v === "number")?.[1] as number | undefined;
-    return supported ? Math.min(MEMORY_TOKENS, supported) : FALLBACK_MEMORY;
-  } catch { return FALLBACK_MEMORY; }
+    return supported ? Math.min(MOST_MEMORY_TOKENS, supported) : UNKNOWN_MODEL_MEMORY_TOKENS;
+  } catch { return UNKNOWN_MODEL_MEMORY_TOKENS; }
 }
 
-/** The headers a service wants for a key: its own kind for the messages API, a bearer token for the rest, none for Ollama. */
 export function authHeaders(api: ModelEntry["api"], key: string | undefined): Record<string, string> {
   if (!key) return api === "messages" ? { "anthropic-version": "2023-06-01" } : {};
   return api === "messages" ? { "x-api-key": key, "anthropic-version": "2023-06-01" } : { authorization: `Bearer ${key}` };
 }
 
-/** The folders a project may keep skills in, from the lowest priority to the highest: the layouts other agents use are read as they are, navvied's own wins. */
 export const SKILL_FOLDERS: readonly string[] = [".claude/skills", ".agents/skills", ".navvied/skills"];
 
-/** The files a project may keep its standing instructions in, all read and merged in this order and shown as NAVVIED.md, so projects set up for other agents work as they are. */
-export const INSTRUCTION_FILE_NAMES: readonly string[] = ["NAVVIED.md", "AGENTS.md", "CLAUDE.md", "GEMINI.md", ".cursorrules", ".windsurfrules", ".clinerules"];
+const AGENTS_FILES = `AGENTS.override.md${FIRST_THERE}AGENTS.md`;
+export const INSTRUCTION_FILE_NAMES: readonly string[] = ["NAVVIED.md", AGENTS_FILES, "CLAUDE.md", "CLAUDE.local.md", ".claude/CLAUDE.md", "GEMINI.md", "QWEN.md", "CRUSH.md", ".cursorrules", ".windsurfrules", ".clinerules", ".github/copilot-instructions.md", ".claude/rules/*.md", ".cursor/rules/*.{md,mdc}", `${ONLY_BY_PATHS}.github/instructions/*.instructions.md`];
 
-/**
- * The effort levels a service takes, and where its request wants them, for the services whose own documentation says so. Left out when it
- * does not: a model with no levels listed shows only Auto, and a level that was never promised is never sent. Sources (read 2026-11-20):
- * Anthropic, platform.claude.com/docs/en/build-with-claude/effort (per-model levels; `output_config.effort` in the messages API);
- * DeepSeek, api-docs.deepseek.com/guides/thinking_mode (`reasoning_effort` low, high, max);
- * OpenRouter, openrouter.ai/docs/use-cases/reasoning-tokens (`reasoning.effort`: max, xhigh, high, medium, low, minimal, none).
- * OpenAI's own page says the levels depend on the model and lists them for only some of its newest ones, so none are listed for it.
- */
+const LOADED_BY_THE_PROGRAM: Readonly<Record<"claude" | "codex", readonly string[]>> = { claude: ["CLAUDE.md", "CLAUDE.local.md", ".claude/CLAUDE.md", ".claude/rules/*.md"], codex: [AGENTS_FILES] };
+const programOf = (program: { adapter?: string }): "claude" | "codex" => (program.adapter === "codex" ? "codex" : "claude");
+
+export const instructionNamesFor = (program?: { adapter?: string }): readonly string[] => (program ? INSTRUCTION_FILE_NAMES.filter((n) => !LOADED_BY_THE_PROGRAM[programOf(program)].includes(n)) : INSTRUCTION_FILE_NAMES);
+
 export function knownEffort(entry: { baseUrl?: string; model?: string; signIn?: { provider: string } }): { efforts: Effort[]; field?: "reasoning" } | undefined {
   let host = "";
-  try { host = new URL(entry.baseUrl ?? "").hostname; } catch { /* not an address */ }
+  try { host = new URL(entry.baseUrl ?? "").hostname; } catch {}
   const model = entry.model ?? "";
   if (host === "api.anthropic.com" || entry.signIn?.provider === "claude") {
     if (/^claude-(fable|mythos|opus|sonnet|haiku)-5/.test(model) || /^claude-opus-4-[78]/.test(model)) return { efforts: ["low", "medium", "high", "xhigh", "max"] };
@@ -114,7 +100,6 @@ export function knownEffort(entry: { baseUrl?: string; model?: string; signIn?: 
   return undefined;
 }
 
-/** The providers a person can use with a key of their own: what a screen draws and what the engine sends. */
 export const PROVIDERS: readonly ProviderEntry[] = [
   { id: "lmstudio", name: "LM Studio", base: "http://localhost:1234/v1", keyOptional: true },
   { id: "deepseek", name: "DeepSeek", base: "https://api.deepseek.com", getKey: "https://platform.deepseek.com/api_keys" },
@@ -164,7 +149,6 @@ export const PROVIDERS: readonly ProviderEntry[] = [
   { id: "vertex", name: "Vertex AI", base: "https://aiplatform.googleapis.com/v1/projects/{project}/locations/{location}/endpoints/openapi", fields: [{ id: "project", label: "Project ID", ph: "PROJECT_ID", required: true }, { id: "location", label: "Location", ph: "global", required: true }], adc: { env: "GOOGLE_APPLICATION_CREDENTIALS", wellKnown: { posix: ".config/gcloud/application_default_credentials.json", windows: "gcloud\\application_default_credentials.json" }, tokenUri: "https://oauth2.googleapis.com/token", scope: "https://www.googleapis.com/auth/cloud-platform" } },
 ];
 
-/** How a person is told the way a server speaks, and what in its address hints at it (an endpoint of their own: see endpoints.ts). */
 export const API_STYLES = {
   chat: { label: "OpenAI" },
   responses: { label: "OpenAI responses" },
@@ -172,25 +156,14 @@ export const API_STYLES = {
   ollama: { label: "Ollama", port: "11434" },
 } as const satisfies Record<"chat" | "responses" | "messages" | "ollama", { label: string; path?: RegExp; port?: string }>;
 
-/** Where models are searched and fetched from; the token for models that need a licence is the one saved for the provider of the same name. */
 export const MODEL_HUB = { base: "https://huggingface.co", tokenProvider: "huggingface" } as const;
 
-/**
- * The small models that are offered first to someone who has none: coding or instruct models whose chat template handles tools. A name is here only with a raw line
- * (2026-11-24, `GET /api/models/<repo>` of the hub, kept in the evidence notes) that shows the template names `tools` (`{%- if tools %}`), and the licence. The screens never
- * name a model: they ask for this list, which is then kept to what fits the computer and what the template still says. Best first.
- */
 export const RECOMMENDED_MODELS = [
   { repo: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF", kind: "coding", licence: "apache-2.0" },
   { repo: "unsloth/Qwen3-4B-Instruct-2507-GGUF", kind: "instruct", licence: "apache-2.0" },
   { repo: "Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF", kind: "coding", licence: "apache-2.0" },
 ] as const;
 
-/**
- * The program that runs a model on this computer, as one release of its project, pinned: every file has the SHA-256 that the release page's own API gave AND that was found again
- * by downloading the file (2026-11-24; the evidence is in the notes), and nothing that does not have it is ever run. `with` is the CUDA runtime that goes beside a CUDA build.
- * Moving to another release is a change of this table and nothing else.
- */
 export const RUNTIME = {
   tag: "b12651",
   commit: "f5e6915c28f10330885fcb9243a93ae98d3115ab",
@@ -213,25 +186,92 @@ export const RUNTIME = {
   ],
 } as const satisfies import("./runtime.ts").RuntimePin;
 
-/**
- * The oldest driver of the card's maker that a build of the runtime for its toolkit runs with, from the maker's own table of toolkits and drivers (the notes have the raw lines):
- * the 12.x builds of the release are made with 12.8 (Linux) and 12.4 (Windows), whose first drivers are these; the 13.5 build needs the branch of its toolkit.
- */
 export const RUNTIME_DRIVERS = { cuda12: { linux: "570.26", windows: "551.61" }, cuda13: { linux: "620", windows: "620" } } as const;
 
-export interface ImportPlace { home: string; cwd: string; env: Readonly<Record<string, string | undefined>>; windows: boolean }
-export interface ImportSource { id: string; name: string; parts: (p: ImportPlace) => ImportPart[] }
+export interface ImportPlace { home: string; cwd: string; folder: string; env: Readonly<Record<string, string | undefined>>; windows: boolean }
+export interface ImportSource { id: string; name: string; parts: (p: ImportPlace) => ImportPart[]; skills: (p: ImportPlace) => SkillPlace[]; sessions?: (p: ImportPlace) => SessionPart[] }
 
 const projectSlugs = (cwd: string): string[] => [...new Set([cwd.replace(/[\\/:]/g, "-"), cwd.replace(/[^A-Za-z0-9]/g, "-")])];
+interface AgentHome { variable?: string; folder: string }
+export const INSTRUCTION_HOMES = [
+  { variable: "CLAUDE_CONFIG_DIR", folder: ".claude", file: "CLAUDE.md" },
+  { variable: "CODEX_HOME", folder: ".codex", file: "AGENTS.md" },
+  { folder: ".gemini", file: "GEMINI.md" },
+] as const;
+const [CLAUDE_HOME, CODEX_HOME] = INSTRUCTION_HOMES;
+const LETTA_HOME: AgentHome = { variable: "LETTA_CONFIG_DIR", folder: ".letta" };
+
+export type UserPlace = Pick<ImportPlace, "home" | "env">;
+const folderOf = (p: UserPlace, home: AgentHome): string => (home.variable && p.env[home.variable]) || join(p.home, home.folder);
+const loadsItself = (program: { adapter?: string } | undefined): AgentHome | undefined => (program ? { claude: CLAUDE_HOME, codex: CODEX_HOME }[programOf(program)] : undefined);
+export const userInstructionFiles = (p: UserPlace, program?: { adapter?: string }): string[] => INSTRUCTION_HOMES.filter((h) => h !== loadsItself(program)).map((h) => join(folderOf(p, h), h.file));
+
+const agentFolders = (dir: string): ImportPart => ({ reader: "agents", dir, wholeKinds: { persona: "soul" }, itemKinds: { human: "user" } });
+
+const dataHome = (p: ImportPlace): string => p.env.XDG_DATA_HOME || join(p.home, ".local", "share");
+const qwenHome = (p: ImportPlace): string => p.env.QWEN_RUNTIME_DIR || p.env.QWEN_HOME || join(p.home, ".qwen");
+
 const hermesHome = (p: ImportPlace): string => p.env.HERMES_HOME || (p.windows ? join(p.env.LOCALAPPDATA || join(p.home, "AppData", "Local"), "hermes") : join(p.home, ".hermes"));
 
-export const IMPORT_SOURCES: readonly ImportSource[] = [
-  { id: "claude", name: "Claude Code", parts: (p) => projectSlugs(p.cwd).map((slug) => ({ reader: "facts" as const, dir: join(p.home, ".claude", "projects", slug, "memory") })) },
-  { id: "codex", name: "Codex", parts: (p) => [{ reader: "blocks", file: join(p.env.CODEX_HOME || join(p.home, ".codex"), "memories", "MEMORY.md"), kind: "note", scope: "user" }] },
-  { id: "hermes", name: "Hermes", parts: (p) => [
-    { reader: "entries", file: join(hermesHome(p), "memories", "MEMORY.md"), delimiter: "\n§\n", kind: "note", scope: "user" },
-    { reader: "entries", file: join(hermesHome(p), "memories", "USER.md"), delimiter: "\n§\n", kind: "user", scope: "user" },
-    { reader: "whole", file: join(hermesHome(p), "SOUL.md"), title: "Who the agent is", kind: "soul", scope: "user" },
-  ] },
-];
+const WHO = "Who the agent is";
+const soul = (file: string, root?: string): ImportPart => ({ reader: "whole", file, ...(root ? { root } : {}), title: WHO, kind: "soul", scope: "user" });
+const readText = (file: string): string | undefined => { try { return readFileSync(file, "utf8").replace(/^\uFEFF/, ""); } catch { return undefined; } };
 
+const chosenStyle = (claude: string): string | undefined => {
+  try { const said = (JSON.parse(readText(join(claude, "settings.json")) ?? "{}") as { outputStyle?: unknown }).outputStyle; return typeof said === "string" ? said : undefined; } catch { return undefined; }
+};
+const styleFiles = (dir: string): string[] => { try { return readdirSync(dir).filter((f) => f.endsWith(".md")).sort().map((f) => join(dir, f)); } catch { return []; } };
+const styleName = (file: string): string => { const said = parseFrontmatter(readText(file) ?? "").meta.name; return typeof said === "string" && said.trim() ? said.trim() : basename(file, ".md"); };
+const claudeStyle = (claude: string): ImportPart[] => {
+  const chosen = chosenStyle(claude);
+  const file = chosen && styleFiles(join(claude, "output-styles")).find((f) => styleName(f) === chosen);
+  return file ? [soul(file, claude)] : [];
+};
+
+const TOML_TABLE = /^\s*\[/;
+const INSTRUCTIONS_KEY = /^\s*model_instructions_file\s*=\s*(?:"((?:[^"\\]|\\.)*)"|'([^']*)')\s*(?:#.*)?$/;
+const tomlString = (basic: string | undefined, literal: string | undefined): string | undefined => { try { return basic !== undefined ? (JSON.parse(`"${basic}"`) as string) : literal; } catch { return undefined; } };
+const codexInstructions = (codex: string): ImportPart[] => {
+  const lines = (readText(join(codex, "config.toml")) ?? "").split(/\r?\n/);
+  const firstTable = lines.findIndex((l) => TOML_TABLE.test(l));
+  const top = firstTable < 0 ? lines : lines.slice(0, firstTable);
+  const said = top.map((l) => INSTRUCTIONS_KEY.exec(l)).find(Boolean);
+  const file = said && tomlString(said[1], said[2]);
+  return file ? [soul(resolve(codex, file), codex)] : [];
+};
+
+const hermesSkills = (home: string): SkillPlace => ({ dir: join(home, "skills"), builtIn: join(home, "skills", ".bundled_manifest") });
+const lettaAgentSkills = (dir: string): SkillPlace[] => { try { return readdirSync(dir).sort().map((agent) => ({ dir: join(dir, agent, "memory", "skills") })); } catch { return []; } };
+const lettaMemory = (p: ImportPlace): string => p.env.LETTA_LOCAL_BACKEND_DIR || join(folderOf(p, LETTA_HOME), "lc-local-backend");
+
+export const IMPORT_SOURCES: readonly ImportSource[] = [
+  {
+    id: "claude", name: "Claude Code",
+    parts: (p) => [...projectSlugs(p.cwd).map((slug) => ({ reader: "facts" as const, dir: join(folderOf(p, CLAUDE_HOME), "projects", slug, "memory") })), ...claudeStyle(folderOf(p, CLAUDE_HOME))],
+    skills: (p) => [{ dir: join(folderOf(p, CLAUDE_HOME), "skills") }],
+    sessions: (p) => [{ format: "tree-content", root: folderOf(p, CLAUDE_HOME) }],
+  },
+  {
+    id: "codex", name: "Codex",
+    parts: (p) => [{ reader: "blocks", file: join(folderOf(p, CODEX_HOME), "memories", "MEMORY.md"), kind: "note", scope: "user" }, ...codexInstructions(folderOf(p, CODEX_HOME))],
+    skills: (p) => [{ dir: join(folderOf(p, CODEX_HOME), "skills") }, { dir: join(p.home, ".agents", "skills") }],
+    sessions: (p) => [{ format: "rollout", root: folderOf(p, CODEX_HOME) }],
+  },
+  { id: "opencode", name: "OpenCode", parts: () => [], skills: () => [], sessions: (p) => [{ format: "part-store", root: join(dataHome(p), "opencode") }] },
+  { id: "gemini", name: "Gemini CLI", parts: () => [], skills: () => [], sessions: (p) => [{ format: "chat-log", root: join(p.env.GEMINI_CLI_HOME || p.home, ".gemini") }] },
+  { id: "qwen", name: "Qwen Code", parts: () => [], skills: () => [], sessions: (p) => [{ format: "tree-parts", root: qwenHome(p) }] },
+  {
+    id: "hermes", name: "Hermes",
+    parts: (p) => [
+      { reader: "entries", file: join(hermesHome(p), "memories", "MEMORY.md"), delimiter: "\n§\n", kind: "note", scope: "user" },
+      { reader: "entries", file: join(hermesHome(p), "memories", "USER.md"), delimiter: "\n§\n", kind: "user", scope: "user" },
+      soul(join(hermesHome(p), "SOUL.md")),
+    ],
+    skills: (p) => [hermesSkills(hermesHome(p))],
+  },
+  {
+    id: "letta", name: "Letta Code",
+    parts: (p) => [agentFolders(join(folderOf(p, LETTA_HOME), "agents")), agentFolders(join(lettaMemory(p), "memfs"))],
+    skills: (p) => [{ dir: join(folderOf(p, LETTA_HOME), "skills") }, ...lettaAgentSkills(join(folderOf(p, LETTA_HOME), "agents")), ...lettaAgentSkills(join(lettaMemory(p), "memfs"))],
+  },
+];

@@ -1,5 +1,6 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { FallbackProvider, MAX_ATTEMPTS, MOST_WAIT_MS, RetryProvider, retryable } from "../src/index.ts";
+import { EmptyAnswer, FallbackProvider, MAX_ATTEMPTS, MOST_WAIT_MS, RetryProvider, retryable, withRetries } from "../src/index.ts";
+import { EMPTY_CALL_RETRIES, EMPTY_STREAM_RETRIES } from "../src/providers/retry.ts";
 import { ChatCompletionsProvider } from "../src/providers/chat-completions.ts";
 import { ProviderError } from "../src/providers/provider-error.ts";
 import type { ModelReply, ModelRequest, Provider, RetryInfo, StreamHandlers } from "../src/types.ts";
@@ -22,21 +23,33 @@ function flaky(errors: unknown[], answer = "ok"): Provider & { calls: number } {
 }
 const waits: number[] = [];
 const options = { sleep: async (ms: number) => { waits.push(ms); }, random: () => 0.5 };
+const free = { ...options, billing: "free" as const };
 const status = (n: number, retryAfterMs?: number) => new ProviderError(`answered ${n}`, n, retryAfterMs);
 const heard = (): { infos: RetryInfo[]; on: StreamHandlers } => { const infos: RetryInfo[] = []; return { infos, on: { ...noop, retry: (i) => infos.push(i) } }; };
 const signal = (): AbortSignal => new AbortController().signal;
+const cut = (): TypeError => Object.assign(new TypeError("ECONNRESET: The socket connection was closed unexpectedly. For more information, pass `verbose: true` in the second argument to fetch()"), { code: "ECONNRESET" });
 
 describe("which failures are worth another try", () => {
   test("busy, slow down, broken, too slow and a dropped connection are; a wrong request, a wrong key and an empty answer are not", () => {
     for (const s of [408, 429, 500, 502, 503, 529]) expect(retryable(status(s))).toBe(true);
     for (const s of [400, 401, 403, 404, 422]) expect(retryable(status(s))).toBe(false);
-    expect(retryable(new TypeError("fetch failed"))).toBe(true);
-    expect(retryable(new Error("read ECONNRESET"))).toBe(true);
-    expect(retryable(Object.assign(new Error("The socket connection was closed unexpectedly."), { code: "ECONNRESET" }))).toBe(true);
-    expect(retryable(Object.assign(new Error("closed"), { cause: { code: "EPIPE" } }))).toBe(true);
-    expect(retryable(new Error("connect ECONNREFUSED 127.0.0.1:11434"))).toBe(false);
-    expect(retryable(new Error("getaddrinfo ENOTFOUND models.invalid"))).toBe(false);
+    expect(retryable(cut())).toBe(true);
+    for (const code of ["ECONNRESET", "ETIMEDOUT", "EPIPE", "ECONNABORTED", "EAI_AGAIN", "UND_ERR_SOCKET", "UND_ERR_CLOSED", "UND_ERR_CONNECT_TIMEOUT", "UND_ERR_HEADERS_TIMEOUT", "UND_ERR_BODY_TIMEOUT"]) {
+      expect(retryable(Object.assign(new Error("closed"), { code }))).toBe(true);
+      expect(retryable(new TypeError("fetch failed", { cause: Object.assign(new Error("other side closed"), { code }) }))).toBe(true);
+    }
+    expect(retryable(Object.assign(new TypeError("ECONNREFUSED: Unable to connect."), { code: "ECONNREFUSED" }))).toBe(false);
+    expect(retryable(Object.assign(new TypeError("getaddrinfo ENOTFOUND models.invalid"), { code: "ENOTFOUND" }))).toBe(false);
     expect(retryable(new ProviderError("the model returned an empty answer"))).toBe(false);
+  });
+
+  test("a TypeError from our own code, or words that only sound like the network, are bugs and never tried again", () => {
+    expect(retryable(new TypeError("undefined is not an object (evaluating 'reply.usage.prompt')"))).toBe(false);
+    expect(retryable(new TypeError("fetch failed"))).toBe(false);
+    expect(retryable(new Error("read ECONNRESET"))).toBe(false);
+    expect(retryable(new Error("network socket closed"))).toBe(false);
+    expect(retryable(Object.assign(new TypeError("fetch() URL is invalid"), { code: "ERR_INVALID_URL" }))).toBe(false);
+    expect(retryable({ code: "ECONNRESET" })).toBe(false);
     expect(retryable(new ProviderError("the model did not start answering within 180 seconds."))).toBe(false);
   });
 });
@@ -88,11 +101,22 @@ describe("the one loop that makes a call to the model again", () => {
 
   test("a dropped connection before anything was said is tried again", async () => {
     waits.length = 0;
-    const inner = flaky([new TypeError("fetch failed")]);
+    const inner = flaky([cut()]);
     const { infos, on } = heard();
     await new RetryProvider(inner, options).stream(req, signal(), on);
     expect(inner.calls).toBe(2);
     expect(infos[0]!.reason).toBe("the connection to the model dropped");
+  });
+
+  test("a bug in our own code is one call, the same error, and no retry event", async () => {
+    waits.length = 0;
+    const bug = new TypeError("undefined is not an object (evaluating 'json.choices')");
+    const inner = flaky([bug]);
+    const { infos, on } = heard();
+    await expect(new RetryProvider(inner, options).stream(req, signal(), on)).rejects.toBe(bug);
+    expect(inner.calls).toBe(1);
+    expect(waits).toEqual([]);
+    expect(infos).toEqual([]);
   });
 
   test("a stream that had begun to say something is never made again behind the person's back", async () => {
@@ -165,7 +189,7 @@ describe("another model is asked only after the tries are used up", () => {
     const second = flaky([], "from the second");
     const told: string[] = [];
     const { infos, on } = heard();
-    const chain = new FallbackProvider([{ name: "Main", provider: first }, { name: "Backup", provider: second }], (m) => told.push(m), options);
+    const chain = new FallbackProvider([{ id: "Main", name: "Main", provider: first }, { id: "Backup", name: "Backup", provider: second }], (m) => told.push(m), options);
     expect((await chain.stream(req, signal(), on)).content).toBe("from the second");
     expect(first.calls).toBe(MAX_ATTEMPTS);
     expect(second.calls).toBe(1);
@@ -208,5 +232,84 @@ describe("a limit that is used up is not a slow-down", () => {
     const { on } = heard();
     await expect(new RetryProvider(inner, options).stream(req, signal(), on)).rejects.toThrow("Trying again will not help");
     expect(inner.calls).toBe(1);
+  });
+});
+
+describe("an empty answer is asked again quietly before it is ever shown", () => {
+  const empties = (n: number, answer = "ok"): Provider & { calls: number } => {
+    const p = {
+      calls: 0,
+      async stream(_r: ModelRequest, _s: AbortSignal, on: StreamHandlers) { if (p.calls++ < n) return reply(""); on.text(answer); return reply(answer); },
+      async complete() { if (p.calls++ < n) throw new EmptyAnswer(); return answer; },
+    };
+    return p;
+  };
+
+  test("a provider that says nothing about what it costs counts as paid: the empty answer is given back after one call", async () => {
+    const inner = empties(10);
+    await expect(new RetryProvider(inner, options).stream(req, signal(), noop)).rejects.toMatchObject({ paid: true });
+    expect(inner.calls).toBe(1);
+  });
+
+  test("a stream that sent back nothing is asked twice more with no wait and no retry event, then answers", async () => {
+    waits.length = 0;
+    const inner = empties(EMPTY_STREAM_RETRIES);
+    const { infos, on } = heard();
+    expect((await new RetryProvider(inner, free).stream(req, signal(), on)).content).toBe("ok");
+    expect(inner.calls).toBe(EMPTY_STREAM_RETRIES + 1);
+    expect(waits).toEqual([]);
+    expect(infos).toEqual([]);
+  });
+
+  test("a stream that stays empty ends with the one empty answer after three calls", async () => {
+    const inner = empties(10);
+    await expect(new RetryProvider(inner, free).stream(req, signal(), noop)).rejects.toBeInstanceOf(EmptyAnswer);
+    expect(inner.calls).toBe(EMPTY_STREAM_RETRIES + 1);
+    expect(new EmptyAnswer().words("Raphael")).toBe("Raphael sent back nothing. Try again or pick another model.");
+  });
+
+  test("a call that is not a stream is asked once more, then the empty answer is given back", async () => {
+    expect(await new RetryProvider(empties(EMPTY_CALL_RETRIES, "SUMMARY"), free).complete("s", "u", signal())).toBe("SUMMARY");
+    const stays = empties(10);
+    await expect(new RetryProvider(stays, free).complete("s", "u", signal())).rejects.toBeInstanceOf(EmptyAnswer);
+    expect(stays.calls).toBe(EMPTY_CALL_RETRIES + 1);
+  });
+
+  test("on the person's own metered key nothing is sent again silently: the empty answer is given back after one call", async () => {
+    const stream = empties(10);
+    await expect(new RetryProvider(stream, { ...options, billing: "metered" }).stream(req, signal(), noop)).rejects.toMatchObject({ paid: true });
+    expect(stream.calls).toBe(1);
+    const call = empties(10);
+    await expect(new RetryProvider(call, { ...options, billing: "metered" }).complete("s", "u", signal())).rejects.toMatchObject({ paid: true });
+    expect(call.calls).toBe(1);
+  });
+
+  test("on a model navvied serves (its tokens count toward the person's limits) the re-ask is told, never silent, and counts as a try", async () => {
+    waits.length = 0;
+    const inner = empties(1);
+    const { infos, on } = heard();
+    expect((await new RetryProvider(inner, { ...options, billing: "capped" }).stream(req, signal(), on)).content).toBe("ok");
+    expect(inner.calls).toBe(2);
+    expect(infos).toEqual([{ reason: "the model sent back nothing", attempt: 2, of: MAX_ATTEMPTS, inSeconds: 1 }]);
+    const stays = empties(10);
+    await expect(new RetryProvider(stays, { ...options, billing: "capped" }).stream(req, signal(), noop)).rejects.toBeInstanceOf(EmptyAnswer);
+    expect(stays.calls).toBe(EMPTY_STREAM_RETRIES + 1);
+  });
+
+  test("a stream that only thought, or that called a tool, is an answer and is never asked again", async () => {
+    let calls = 0;
+    const thinker: Provider = { async stream(_r, _s, on) { calls++; on.thought("hmm"); return reply(""); }, async complete() { return ""; } };
+    expect((await new RetryProvider(thinker, free).stream(req, signal(), noop)).content).toBe("");
+    expect(calls).toBe(1);
+  });
+
+  test("the one loop is shared: a caller outside a provider gets the same waits and the same give-up", async () => {
+    waits.length = 0;
+    let calls = 0;
+    const told: number[] = [];
+    await expect(withRetries(async () => { calls++; throw status(502); }, { ...options, attempts: 3, signal: signal(), worth: retryable, told: (_e, w) => told.push(w.attempt) })).rejects.toThrow("502");
+    expect(calls).toBe(3);
+    expect(waits).toEqual([1000, 2000]);
+    expect(told).toEqual([2, 3]);
   });
 });

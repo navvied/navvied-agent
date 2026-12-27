@@ -17,6 +17,8 @@ beforeAll(() => {
       seen.push({ auth: req.headers.get("authorization"), body });
       if (!body.stream) return Response.json({ choices: [{ message: { content: mode === "empty" ? "" : "the summary" } }] });
       if (mode === "error") return new Response("rate limited, slow down", { status: 429 });
+      if (mode === "cached-details") return sse([{ choices: [{ delta: { content: "ok" }, finish_reason: "stop" }] }, { choices: [], usage: { prompt_tokens: 1200, completion_tokens: 3, prompt_tokens_details: { cached_tokens: 1024 } } }]);
+      if (mode === "cached-hits") return sse([{ choices: [{ delta: { content: "ok" }, finish_reason: "stop" }] }, { choices: [], usage: { prompt_tokens: 700, completion_tokens: 3, prompt_cache_hit_tokens: 640, prompt_cache_miss_tokens: 60 } }]);
       if (mode === "text") return sse([{ choices: [{ delta: { content: "Hel" } }] }, { choices: [{ delta: { content: "lo" } }] }, { choices: [{ delta: {}, finish_reason: "stop" }] }, { choices: [], usage: { prompt_tokens: 11, completion_tokens: 2 } }]);
       // tool call arguments split across chunks, two calls, reasoning text, and CRLF line endings in the stream
       return sse([
@@ -42,6 +44,36 @@ const handlers = () => {
 };
 
 describe("ChatCompletionsProvider", () => {
+  test("messages of the person and of the program that follow each other go as one user message, for servers whose template wants turns to alternate", async () => {
+    seen = []; mode = "text";
+    const p = new ChatCompletionsProvider({ baseUrl: base(), model: "m" });
+    await p.stream({ system: "sys", messages: [{ role: "user", content: "hi" }, { role: "user", content: "[note]", context: true }, { role: "assistant", content: "ok" }, { role: "user", content: [{ type: "text", text: "look" }, { type: "image", mime: "image/png", data: "AAAA" }] }, { role: "user", content: "more" }], tools: [] }, new AbortController().signal, handlers().h);
+    expect(seen[0]!.body.messages.slice(1)).toEqual([
+      { role: "user", content: "hi\n\n[note]" },
+      { role: "assistant", content: "ok" },
+      { role: "user", content: [{ type: "text", text: "look" }, { type: "image_url", image_url: { url: "data:image/png;base64,AAAA" } }, { type: "text", text: "more" }] },
+    ]);
+  });
+
+  test("the system text, the tools and the earlier messages are the same bytes on the next turn, so a server that caches by itself can", async () => {
+    seen = []; mode = "text";
+    const p = new ChatCompletionsProvider({ baseUrl: base(), model: "m", apiKey: "sk" });
+    const tools = [{ name: "Read", description: "reads", parameters: { type: "object", properties: { file_path: { type: "string" } } } }];
+    const first: Message[] = [{ role: "user", content: "read a" }, { role: "assistant", toolCalls: [{ id: "c1", name: "Read", arguments: '{"file_path":"a"}' }] }, { role: "tool", toolCallId: "c1", content: "A" }];
+    await p.stream({ system: "sys", messages: first, tools, conversation: "s" }, new AbortController().signal, handlers().h);
+    await p.stream({ system: "sys", messages: [...first, { role: "assistant", content: "A it is" }, { role: "user", content: "and b" }], tools, conversation: "s" }, new AbortController().signal, handlers().h);
+    const [before, after] = seen.map((s) => s.body);
+    expect(JSON.stringify([after.tools, after.messages.slice(0, before.messages.length)])).toBe(JSON.stringify([before.tools, before.messages]));
+  });
+
+  test("the tokens a server read from its cache are counted, by either of the two fields servers use for it", async () => {
+    const p = new ChatCompletionsProvider({ baseUrl: base(), model: "m" });
+    mode = "cached-details";
+    expect((await p.stream({ system: "s", messages: [{ role: "user", content: "hi" }], tools: [] }, new AbortController().signal, handlers().h)).usage).toEqual({ prompt: 1200, completion: 3, cacheRead: 1024 });
+    mode = "cached-hits";
+    expect((await p.stream({ system: "s", messages: [{ role: "user", content: "hi" }], tools: [] }, new AbortController().signal, handlers().h)).usage).toEqual({ prompt: 700, completion: 3, cacheRead: 640 });
+  });
+
   test("streams text and usage", async () => {
     seen = []; mode = "text";
     const { log, h } = handlers();

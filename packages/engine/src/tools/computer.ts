@@ -206,7 +206,7 @@ export const computer: Tool = {
   readOnly: false,
   inPlan: true,
   offeredWhen: ({ small, computer: on }) => on === true && !small,
-  description: "Use an app on this computer. capture it first: its elements are numbered. Then click, type, key, scroll or drag by number; numbers die after any input, so capture again. If unverified or refused, do what Next says. list with an app names its windows.",
+  description: "Use an app on this computer. capture first: elements are numbered; click, type, key, scroll, drag by number. Numbers die after input, so capture again. If unverified or refused, do what Next says. list with app: its windows.",
   parameters: {
     type: "object",
     properties: {

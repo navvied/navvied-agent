@@ -2,14 +2,8 @@
   {
     "tool": "Remember",
     "args": {
-      "action": "forget",
-      "target": "alpha.example.test"
-    }
-  },
-  {
-    "tool": "Remember",
-    "args": {
-      "action": "add",
+      "action": "replace",
+      "target": "alpha.example.test",
       "note": "The staging server is beta.example.test"
     }
   },

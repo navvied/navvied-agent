@@ -7,9 +7,10 @@ import { HOOK_MS, cleanupAll, prompt, rig } from "./helpers.ts";
 
 afterAll(cleanupAll, HOOK_MS);
 
-/** A long visit does not fill the window: the page of a tab takes the place of the one before it, as a capture of the screen does. */
 
-const page = (title: string, line: string): Site => ({ title, ax: [["heading", line, { level: 1 }], ["link", "Next", { node: 1, url: "https://shop.test/b" }]] });
+const SMALL_WINDOW = { window: 4_000 };
+const filler = (): Site["ax"] => Array.from({ length: 40 }, (_, i): Site["ax"][number] => ["heading", `Part ${i} ${"word ".repeat(9)}`, { level: 2 }]);
+const page = (title: string, line: string): Site => ({ title, ax: [["heading", line, { level: 1 }], ...filler(), ["link", "Next", { node: 1, url: "https://shop.test/b" }]] });
 const WORLD: FakeWorld = { Notes: { start: "editor", screens: { editor: { tree: ['1 window "Untitled"', '2 text field "Body"'] } } } };
 
 let fake: FakeBrowser;
@@ -35,8 +36,17 @@ const saved = (): { store: { save(id: string, m: Message[]): void; load(id: stri
 const NOTE = /^\[page of tab \d \(shop\.test\) was shown to the model only: \d+ lines\]$/;
 
 describe("old pages of the browser", () => {
-  test("the page of a tab is replaced by a short note when a newer one of the same tab is read, and the newest is whole", async () => {
+  test("older pages of a tab stay while they are small beside the window, so nothing already sent is changed", async () => {
     const r = rig(script(go("open", { url: "https://shop.test/a" }), go("open", { url: "https://shop.test/b" }), go("open", { url: "https://shop.test/c" })));
+    await r.turn(prompt("Use the browser to look at the shop"));
+    const all = r.provider.requests;
+    for (let i = 1; i < all.length; i++) expect(JSON.stringify(all[i]!.messages.slice(0, all[i - 1]!.messages.length))).toBe(JSON.stringify(all[i - 1]!.messages));
+    expect(tools(r).join("\n")).toContain("First page text");
+    r.cleanup();
+  });
+
+  test("once older pages take more than their share of the window, each becomes a short note at once, and the newest is whole", async () => {
+    const r = rig(script(go("open", { url: "https://shop.test/a" }), go("open", { url: "https://shop.test/b" }), go("open", { url: "https://shop.test/c" })), SMALL_WINDOW);
     await r.turn(prompt("Use the browser to look at the shop"));
     const seen = tools(r);
     expect(seen[0]).toMatch(NOTE);
@@ -61,7 +71,7 @@ describe("old pages of the browser", () => {
   });
 
   test("a page of another tab stays, since it is not stale", async () => {
-    const r = rig(script(go("open", { url: "https://shop.test/a" }), go("new", { url: "https://shop.test/b" }), go("open", { url: "https://shop.test/c" })));
+    const r = rig(script(go("open", { url: "https://shop.test/a" }), go("new", { url: "https://shop.test/b" }), go("open", { url: "https://shop.test/c" })), SMALL_WINDOW);
     await r.turn(prompt("Use the browser to look at the shop"));
     const seen = tools(r);
     expect(seen[0]).toContain("First page text");
@@ -79,7 +89,7 @@ describe("old pages of the browser", () => {
   });
 
   test("a capture of the screen and a page are two kinds: one does not take the place of the other", async () => {
-    const r = rig(script(go("open", { url: "https://shop.test/a" }), { name: "computer", args: { action: "capture", app: "Notes" } }, go("open", { url: "https://shop.test/b" })), { computer: new FakeComputer(WORLD) });
+    const r = rig(script(go("open", { url: "https://shop.test/a" }), { name: "computer", args: { action: "capture", app: "Notes" } }, go("open", { url: "https://shop.test/b" })), { computer: new FakeComputer(WORLD), ...SMALL_WINDOW });
     await r.turn(prompt("Use the browser to look at the shop"));
     const seen = tools(r);
     expect(seen[0]).toMatch(NOTE);

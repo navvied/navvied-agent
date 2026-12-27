@@ -42,7 +42,7 @@ export const schedule: Tool = {
   readOnly: false,
   // Not offered to a small model: it is named in the prompt, and a call is run.
   offeredWhen: ({ small, schedule }) => !small && schedule === true,
-  description: "Run a task later or on a timetable, with nobody to ask. create needs prompt and when: \"every 2h\", \"every monday 9am\", \"tomorrow at 9\" or cron. run starts a job now, cancel stops it. A job only reads and plans unless mode is auto.",
+  description: "Run a task later or on a timetable, unattended. create needs prompt and when (\"every 2h\", \"every monday 9am\", \"tomorrow at 9\" or cron). run starts a job now, cancel stops it. Jobs only read and plan unless mode is auto.",
   parameters: {
     type: "object",
     properties: {
@@ -99,6 +99,7 @@ export const schedule: Tool = {
     if (action === "remove") { const done = await backend.remove(job.id); return done === true ? `Removed ${job.id} "${job.name}".` : problem(sentence(done)); }
     if (action === "run" || action === "cancel") {
       const done = await (action === "run" ? backend.run(job.id, ctx.origins) : backend.cancel(job.id));
+      if (typeof done === "object") return `Queued ${job.id} "${job.name}": it starts when a cloud place frees. Its result is in runs.`;
       return done === true ? `${action === "run" ? `Started ${job.id} "${job.name}". Its result is in runs.` : `Stopped ${job.id} "${job.name}".`}` : problem(sentence(done));
     }
     if (action === "pause" || action === "resume") {

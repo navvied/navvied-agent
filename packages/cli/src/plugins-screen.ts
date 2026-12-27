@@ -1,22 +1,44 @@
-import type { McpPromptInfo, McpResourceInfo, PluginInfo } from "@navvied/protocol";
+import type { EngineEvent, McpPromptInfo, McpResourceInfo, PluginInfo } from "@navvied/protocol";
+import { DO_NOT_TRUST, TRUST_PLUGIN_TITLE, TRUST_PROJECT } from "@navvied/protocol/trust-words";
+import { PROJECT_ROW, TRUST_PROJECT_ACCESS, TRUST_PROJECT_TITLE, projectState } from "@navvied/protocol/project-words";
 import type { Kit } from "./providers/kit.ts";
 
 const NONE = "No skills, tool servers or hooks are set up. Skills are folders with a SKILL.md in ~/.config/navvied/skills; tool servers (mcp) and hooks go in config.json.";
 const plural = (n: number, one: string, many = `${one}s`): string => `${n} ${n === 1 ? one : many}`;
+
+type Project = NonNullable<Extract<EngineEvent, { ev: "skill.review" }>["project"]>;
+
+const projectNow = async (k: Kit): Promise<Project | undefined> => { const got = await k.link.call("skill.review", { cmd: "skill.review" }); return typeof got === "string" ? undefined : got.project; };
+
+export async function askTrustProject(k: Kit, project: Pick<Project, "id" | "summary">): Promise<void> {
+  const picked = await k.choose(TRUST_PROJECT_TITLE, TRUST_PROJECT_TITLE, [{ label: TRUST_PROJECT }, { label: DO_NOT_TRUST }], { body: [project.summary, TRUST_PROJECT_ACCESS] });
+  if (picked === 0 || picked === 1) await k.link.call("skill.review", { cmd: "skill.review", id: project.id, accept: picked === 0 });
+}
+
+export async function trustProjectFirst(k: Kit, asked?: string): Promise<string | undefined> {
+  const got = await k.link.call("skill.review", { cmd: "skill.review" });
+  const project = typeof got === "string" ? undefined : got.project, waiting = project && typeof got !== "string" && got.items.some((i) => i.id === project.id);
+  if (!project || !waiting || project.key === asked) return asked;
+  await askTrustProject(k, project);
+  return project.key;
+}
 
 export async function pluginsScreen(k: Kit): Promise<void> {
   let at = 0;
   for (;;) {
     const got = await k.link.call("plugins", { cmd: "plugins" });
     if (typeof got === "string") { k.say(got); return; }
+    const project = await projectNow(k), first = project ? 1 : 0, items = project?.trusted === false ? got.items.filter((p) => p.source !== "project") : got.items;
     const rows = [
-      ...got.items.map((p) => ({ label: `${p.enabled ? "on " : "off"}  ${p.kind}  ${p.name}`, hint: p.trusted === false ? "Waits for your trust." : p.problem ?? p.description })),
+      ...(project ? [{ label: PROJECT_ROW, hint: projectState(project.trusted) }] : []),
+      ...items.map((p) => ({ label: `${p.enabled ? "on " : "off"}  ${p.kind}  ${p.name}`, hint: p.trusted === false ? "Waits for your trust." : p.problem ?? p.description })),
       { label: "Install a plugin", hint: "From a folder or an address." },
     ];
     const picked = await k.choose("Plugins", "Plugins", rows, { at: Math.min(at, rows.length - 1), body: got.items.length ? ["Enter switches one on or off."] : [NONE] });
     if (picked === undefined) return;
     at = picked;
-    const p = got.items[picked];
+    if (project && picked === 0) { await askTrustProject(k, project); continue; }
+    const p = items[picked - first];
     if (!p) { await install(k); continue; }
     if (p.trusted === false) { await trust(k, p); continue; }
     if (p.kind === "mcp" || p.kind === "plugin") { await one(k, p); continue; }
@@ -26,7 +48,7 @@ export async function pluginsScreen(k: Kit): Promise<void> {
 }
 
 async function trust(k: Kit, p: PluginInfo): Promise<void> {
-  const picked = await k.choose("Trust this project's plugin?", "Trust this project's plugin?", [{ label: "Trust this project" }, { label: "Do not trust" }], { body: [`This project asks to use the plugin ${p.name}.`, "It can run commands when the project is open."] });
+  const picked = await k.choose(TRUST_PLUGIN_TITLE, TRUST_PLUGIN_TITLE, [{ label: TRUST_PROJECT }, { label: DO_NOT_TRUST }], { body: [`This project asks to use the plugin ${p.name}.`, "It can run commands when the project is open."] });
   if (picked === 0 || picked === 1) k.link.send({ cmd: "skill.review", id: `trust:plugin:${p.name}`, accept: picked === 0 });
 }
 

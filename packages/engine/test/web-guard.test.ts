@@ -10,13 +10,25 @@ const ctx = (more: Partial<ToolContext> = {}): ToolContext => ({ cwd: "/", signa
 const fetchTool = defaultTools().find((t) => t.name === "WebFetch")!;
 
 describe("an address that carries a secret is not fetched", () => {
-  const KEY = "sk-" + "a1B2c3D4e5F6g7H8i9J0";
+  const KEY = "sk-" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8s9T0u1V2";
   test("a key or a token in the query, in encoded form, or as the sign-in of the address", async () => {
     web.addresses = async () => ["93.184.216.34"];
     for (const u of [`https://x.example.com/p?api=${KEY}`, `https://x.example.com/p?a=1&t=${encodeURIComponent(KEY)}`, `https://${KEY}@x.example.com/`, "https://x.example.com/p?auth=Bearer%20abcdefghijklmnopqrstuvwx", `https://x.example.com/?k=ghp_${"A1b2".repeat(6)}`]) {
       expect(await refusal(new URL(u), false), u).toContain("looks like a key or a token");
       expect(await refusal(new URL(u), true), u).toContain("looks like a key or a token");
     }
+  });
+  test("a password in the address, a token, a key with a known prefix in the query or the path, a value the person typed as a secret; a signature and a public anonymous sign-in stay fetchable", async () => {
+    web.addresses = async () => ["93.184.216.34"];
+    for (const u of ["https://app:Hunter2pass@x.example.com/", "https://x.example.com/p?t=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U", "https://x.example.com/p?k=ak-live-9f8e7d6c5b4a32109f8e"]) expect(await refusal(new URL(u), false), u).toContain("looks like a key or a token");
+    expect(await refusal(new URL("https://x.example.com/keys/ak-live-9f8e7d6c5b4a32109f8e"), false)).toContain("looks like a key or a token");
+    expect(await refusal(new URL("https://x.example.com/?p=Kx7mQ2wLp9"), false, ["Kx7mQ2wLp9"])).toContain("looks like a key or a token");
+    for (const open of ["https://x.example.com/f?sig=dGhpcyBpcyBhIHNlY3JldCB2YWx1ZSBmcm9tIHRoZSBlbnZpcm9ubWVudA9QxZ", "https://anonymous:me%40example.com@x.example.com/pub/", "https://x.example.com/f?sig=9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"]) expect(await refusal(new URL(open), false), open).toBeUndefined();
+    for (const u of ["https://x.example.com/?api_key=abcdef123456", "https://x.example.com/p?client_secret=abcdef123456", "https://guest:guest@x.example.com/", "https://x.example.com/ghp_abcdefghijklmnopqrstuvwxyzABCDEFGHIJ"]) expect(await refusal(new URL(u), false), u).toContain("looks like a key or a token");
+    expect(await refusal(new URL("https://hunter2pass.example.com/"), false, ["Hunter2pass"])).toContain("looks like a key or a token");
+    for (const open of ["https://x.example.com/?token_count=5&page=2", "https://x.example.com/?api_key="]) expect(await refusal(new URL(open), false), open).toBeUndefined();
+    for (const u of ["https://x.example.com/?key=AIzaSomethingLongEnough", "https://x.example.com/?token=abcdefgh", "https://x.example.com/?next=https%3A%2F%2Fy.example.com%2F%3Ftoken%3Dabcdef123456"]) expect(await refusal(new URL(u), false), u).toContain("looks like a key or a token");
+    for (const open of ["https://bucket.s3.amazonaws.com/f.pdf?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIAIOSFODNN7EXAMPLE%2F20261225%2Fus-east-1%2Fs3%2Faws4_request&X-Amz-Date=20261225T000000Z&X-Amz-Expires=3600&X-Amz-SignedHeaders=host&X-Amz-Signature=9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08", "https://storage.googleapis.com/b/f.pdf?X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Credential=svc%40p.iam.gserviceaccount.com%2F20261225%2Fauto%2Fstorage%2Fgoog4_request&X-Goog-Signature=0a1b2c3d4e5f", "https://x.example.com/?key=abc"]) expect(await refusal(new URL(open), false), open).toBeUndefined();
   });
   test("a value of the environment that is a secret is one wherever it is spelled in the address", async () => {
     process.env.NAVVIED_TEST_API_TOKEN = "the-value-of-this-token-1234";

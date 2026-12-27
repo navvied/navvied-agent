@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { HOOK_MS, cleanupAll, prompt, rig } from "./helpers.ts";
+import { HOOK_MS, cleanupAll, prompt, rig, toldTo } from "./helpers.ts";
 
 afterAll(cleanupAll, HOOK_MS);
 const lastIsTool = (req: { messages: { role: string }[] }): boolean => req.messages.at(-1)?.role === "tool";
@@ -12,7 +12,7 @@ describe("a tool that exists and is not offered", () => {
     await r.turn(prompt("fix the bug in a.ts", { mode: "auto" }));
     const first = r.provider.requests[0]!;
     expect(first.tools.map((t) => t.name)).not.toContain("WebFetch");
-    expect(first.system).toMatch(/Also available, by name: .*WebFetch.*WebSearch/);
+    expect(toldTo(first)).toMatch(/Also available, by name: .*WebFetch.*WebSearch/);
     expect(outputs(r).join("")).not.toContain("there is no tool");
     r.cleanup();
   });
@@ -33,7 +33,7 @@ describe("a tool that exists and is not offered", () => {
     const out = outputs(r);
     expect(out.some((o) => o.includes('there is no tool "Write"'))).toBe(true);
     expect(r.of("plan").length).toBe(1);
-    expect(r.provider.requests[0]!.system).not.toContain("Remember");
+    expect(toldTo(r.provider.requests[0]!)).not.toContain("Remember");
     r.cleanup();
   });
 

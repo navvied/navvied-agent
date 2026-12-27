@@ -418,6 +418,77 @@ describe("menu", () => {
     for (const r of new Menu("A very long title that goes on and on", items, 0, true).lines(20, 10)) expect(visibleWidth(r)).toBeLessThanOrEqual(20);
   });
 
+  test("rows in a section are drawn under its heading, and under a second heading when the subsection changes", () => {
+    const grouped = [{ label: "Where: All" }, { label: "Uses a Mac", section: "You" }, { label: "Answers in English", section: "This project" }, { label: "Tests run with bun", section: "This project", subsection: "build" }, { label: "Builds run with make", section: "This project", subsection: "build" }, { label: "Works at night", section: "History" }];
+    const rows = new Menu("Remembered", grouped, 0, false, { numbered: false }).lines(60, 40);
+    const at = (text: string): number => rows.findIndex((r) => r.trim() === text || r.trim() === `› ${text}`);
+    expect(rows.filter((r) => r.trim() === "This project")).toHaveLength(1);
+    expect(rows.filter((r) => r.trim() === "build")).toHaveLength(1);
+    expect([at("Where: All"), at("You"), at("Uses a Mac"), at("This project"), at("Answers in English"), at("build"), at("Tests run with bun"), at("Builds run with make"), at("History"), at("Works at night")].every((n, i, all) => n > (all[i - 1] ?? -1))).toBe(true);
+    expect(rows[at("You") - 1]).toBe("");
+    expect(rows[at("build") - 1]).not.toBe("");
+  });
+
+  test("a windowed list keeps the selection in view, counting the heading lines, and shows the heading of the first row drawn", () => {
+    const many = Array.from({ length: 30 }, (_, i) => ({ label: `note-${i}`, section: i < 15 ? "This project" : "You", ...(i % 5 ? {} : { subsection: `tag-${i}` }) }));
+    const m = new Menu("Remembered", many, 0, false, { numbered: false });
+    for (let i = 0; i < 22; i++) m.apply(named("down"));
+    const rows = m.lines(60, 14);
+    expect(rows.length).toBeLessThanOrEqual(14);
+    expect(rows.some((r) => r.includes("› note-22"))).toBe(true);
+    const firstDrawn = rows.findIndex((r) => /note-\d+/.test(r));
+    expect(rows.slice(0, firstDrawn).some((r) => r.trim() === "You")).toBe(true);
+    expect(rows.at(-2)).toContain("23 of 30");
+  });
+
+  test("a short terminal never gets more lines than it has: headings, then hints, give way first, and the selection stays", () => {
+    const grouped = Array.from({ length: 20 }, (_, i) => ({ label: `note-${i}`, hint: `hint-${i}`, section: i < 10 ? "This project" : "You", ...(i % 3 ? {} : { subsection: `tag-${i}` }) }));
+    for (const rows of [6, 8]) for (const at of [0, 9, 10, 19]) {
+      const m = new Menu("Remembered", grouped, at, false, { numbered: false });
+      const drawn = m.lines(60, rows);
+      expect(drawn.length).toBeLessThanOrEqual(rows);
+      expect(drawn.some((r) => r.includes(`› note-${at}`))).toBe(true);
+      expect(drawn.at(-1)).toMatch(/Enter confirm/);
+    }
+    const tall = new Menu("Remembered", grouped, 9, false, { numbered: false, heading: ["Memory"], body: ["one", "two", "three"] }).lines(60, 6);
+    expect(tall.length).toBeLessThanOrEqual(6);
+    expect(tall.some((r) => r.includes("› note-9"))).toBe(true);
+  });
+
+  test("a tiny terminal keeps the selected row, then the title, then where it is in the list; the keys and the text under the title give way first", () => {
+    const grouped = Array.from({ length: 20 }, (_, i) => ({ label: `note-${i}`, hint: `hint-${i}`, section: i < 10 ? "This project" : "You" }));
+    const frame = { numbered: false, heading: ["Memory"], body: ["What navvied keeps."] };
+    const at = (rows: number) => new Menu("Remembered", grouped, 12, false, frame).lines(60, rows);
+    expect(at(1)).toEqual(["    › note-12"]);
+    expect(at(3)).toEqual(["  Remembered", "    › note-12", "  ↑ ↓  13 of 20"]);
+    const five = at(5);
+    expect(five).toHaveLength(4);
+    expect(five.slice(0, 3)).toEqual(["  Remembered", "    › note-12", "  ↑ ↓  13 of 20"]);
+    expect(five[3]).toMatch(/Enter confirm/);
+    expect(five.join("\n")).not.toContain("What navvied keeps.");
+  });
+
+  test("typing narrows by a row's heading too, and the count names only the rows under headings", () => {
+    const grouped = [{ label: "Where: All" }, ...Array.from({ length: 14 }, (_, i) => ({ label: `note-${i}`, section: i < 7 ? "This project" : "You" }))];
+    const m = new Menu("Remembered", grouped, 0, false, { numbered: false });
+    for (const ch of "you") m.apply(text(ch));
+    const rows = m.lines(60, 40);
+    expect(rows.filter((r) => /note-\d+/.test(r)).map((r) => /note-(\d+)/.exec(r)![1])).toEqual(["7", "8", "9", "10", "11", "12", "13"]);
+    expect(m.apply(named("enter"))).toEqual({ done: 8 });
+    const counted = new Menu("Remembered", grouped, 3, false, { numbered: false });
+    expect(counted.lines(60, 12).some((r) => r.includes("3 of 14"))).toBe(true);
+    expect(new Menu("Remembered", grouped, 0, false, { numbered: false }).lines(60, 12).some((r) => / of \d+/.test(r))).toBe(false);
+  });
+
+  test("a list without sections is windowed exactly as before: the selection near the middle", () => {
+    const many = Array.from({ length: 40 }, (_, i) => ({ label: `model-${i}` }));
+    const m = new Menu("Which model?", many, 0, false, { numbered: false });
+    for (let i = 0; i < 20; i++) m.apply(named("down"));
+    const drawn = m.lines(40, 12).filter((r) => /model-\d+/.test(r)).map((r) => Number(/model-(\d+)/.exec(r)![1]));
+    expect(drawn).toEqual([17, 18, 19, 20, 21, 22, 23]);
+    expect(drawn.indexOf(20)).toBe(Math.ceil(drawn.length / 2) - 1);
+  });
+
   test("numbered: false drops the digits (the title already makes the choice obvious) and the digit jump with them", () => {
     const m = new Menu("Which model?", items, 0, false, { numbered: false });
     const rows = m.lines(60, 20);

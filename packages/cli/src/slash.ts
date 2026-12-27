@@ -3,7 +3,7 @@ import type { CommandInfo } from "./complete.ts";
 /** The commands a person can type in the app. The help list and the suggestions come from here; the agent is never told of them. */
 export const SLASH_COMMANDS: readonly CommandInfo[] = [
   { name: "web", desc: "Open this conversation in your browser, to keep going there" },
-  { name: "memory", desc: "See and add what navvied remembers about this project and about you" },
+  { name: "memory", desc: "What navvied remembers" },
   { name: "agents", desc: "See your named agents and teams, wake or stop them, and message them" },
   { name: "remote", desc: "Use this conversation from your phone or another computer" },
   { name: "devices", desc: "See the websites and devices that may use this computer, and remove them" },
@@ -29,7 +29,8 @@ export const SLASH_COMMANDS: readonly CommandInfo[] = [
   { name: "providers", desc: "Add a model: an API key, a server of your own, or a model that runs on this computer" },
   { name: "plugins", desc: "See the skills, tool servers and hooks, and switch each on or off" },
   { name: "artifacts", desc: "See the files conversations wrote, and show one" },
-  { name: "import", desc: "Bring the conversations waiting in the cloud to this computer" },
+  { name: "import", desc: "Bring in conversations" },
+  { name: "export", args: "[markdown|json]", desc: "Save this conversation as a file" },
   { name: "move", args: "<computer id>", desc: "Send this conversation to another of your computers (it leaves here)" },
   { name: "copy", args: "<computer id>", desc: "Send a copy of this conversation to another of your computers" },
   { name: "steps", desc: "Show every step of the last reply in detail: what it ran, and everything it printed" },

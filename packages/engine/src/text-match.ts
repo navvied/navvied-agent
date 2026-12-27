@@ -1,21 +1,13 @@
-/**
- * Matching that is a little looser than the same word: letters folded to lowercase without accents, languages written without spaces
- * cut into pairs of characters, and a word that is one slip away from another taken for it. No model, no index of its own: the notes and the
- * search of earlier conversations both use it. It does not know that two words mean the same; see `embeddings.ts` for that.
- */
-
 const DENSE_RUN = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
 
-/** Lowercase, and without accents on Latin and Greek letters ("Café" is "cafe"); other scripts keep their marks, which carry the vowels. */
 export const fold = (text: string): string => text.normalize("NFD").replace(/(?<=[\p{Script=Latin}\p{Script=Greek}])\p{M}+/gu, "").normalize("NFC").toLowerCase();
 
-/** The words of a text, folded. */
 export const wordsOf = (text: string): string[] => fold(text).match(/[\p{L}\p{N}]+/gu) ?? [];
 
-/** Whether a text holds Chinese or Japanese, which have no spaces between words. */
+export const escaped = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
 export const isDense = (text: string): boolean => DENSE_RUN.test(text);
 
-/** The words of a text as terms to compare: a run of Chinese or Japanese characters becomes the pairs of neighbours in it, since words cannot be told apart. */
 export function terms(text: string): string[] {
   return wordsOf(text).flatMap((w) => {
     if (!isDense(w)) return [w];
@@ -24,7 +16,6 @@ export function terms(text: string): string[] {
   });
 }
 
-/** How many single changes (a letter added, dropped, changed, or two swapped) turn one word into the other, or `limit + 1` when it is more than `limit`. */
 export function distance(a: string, b: string, limit: number): number {
   if (Math.abs(a.length - b.length) > limit) return limit + 1;
   let before: number[] = [];
@@ -43,10 +34,8 @@ export function distance(a: string, b: string, limit: number): number {
   return row[b.length]!;
 }
 
-/** How many slips a word of this length may have and still be taken for another: none for a short word, or one with a digit (topic2 and topic4 are two things), which a slip would turn into a different one. */
 export const slips = (word: string): number => (/\p{N}/u.test(word) ? 0 : word.length >= 9 ? 2 : word.length >= 5 ? 1 : 0);
 
-/** The word of `vocabulary` closest to this one, when it is within the slips allowed (the commoner of two equal ones comes first in `vocabulary`). */
 export function closest(word: string, vocabulary: Iterable<string>): string | undefined {
   const limit = slips(word);
   if (!limit) return undefined;
@@ -58,9 +47,55 @@ export function closest(word: string, vocabulary: Iterable<string>): string | un
   return best;
 }
 
-/** Whether a word of a request is the same as a word of a text, or the start of it (a word of four letters or more), or one slip away from it. */
+const SHORTEST_PREFIX = 4;
+const SHORTEST_SLIPPED = 5;
+
 export function alike(asked: string, word: string): boolean {
   if (asked === word) return true;
-  if (asked.length >= 4 && word.length >= 4 && (word.startsWith(asked) || asked.startsWith(word))) return true;
-  return asked.length >= 5 && distance(asked, word, slips(asked)) <= slips(asked);
+  if (asked.length >= SHORTEST_PREFIX && word.length >= SHORTEST_PREFIX && (word.startsWith(asked) || asked.startsWith(word))) return true;
+  return asked.length >= SHORTEST_SLIPPED && distance(asked, word, slips(asked)) <= slips(asked);
+}
+
+export class WordIndex {
+  private readonly sorted: string[];
+  private readonly known: ReadonlySet<string>;
+  private readonly byLength = new Map<number, string[]>();
+
+  constructor(words: Iterable<string>) {
+    this.known = new Set(words);
+    this.sorted = [...this.known].sort();
+    for (const word of this.sorted) this.lengthOf(word.length).push(word);
+  }
+
+  alikeTo(asked: string): string[] {
+    const found = new Set<string>();
+    if (this.known.has(asked)) found.add(asked);
+    if (asked.length >= SHORTEST_PREFIX) this.addPrefixed(asked, found);
+    if (asked.length >= SHORTEST_SLIPPED) this.addSlipped(asked, found);
+    return [...found];
+  }
+
+  private addPrefixed(asked: string, found: Set<string>): void {
+    for (let at = this.firstFrom(asked); at < this.sorted.length && this.sorted[at]!.startsWith(asked); at++) found.add(this.sorted[at]!);
+    for (let end = SHORTEST_PREFIX; end < asked.length; end++) if (this.known.has(asked.slice(0, end))) found.add(asked.slice(0, end));
+  }
+
+  private addSlipped(asked: string, found: Set<string>): void {
+    const limit = slips(asked);
+    for (let length = asked.length - limit; limit && length <= asked.length + limit; length++) {
+      for (const word of this.byLength.get(length) ?? []) if (distance(asked, word, limit) <= limit) found.add(word);
+    }
+  }
+
+  private lengthOf(length: number): string[] {
+    const words = this.byLength.get(length) ?? [];
+    this.byLength.set(length, words);
+    return words;
+  }
+
+  private firstFrom(asked: string): number {
+    let low = 0, high = this.sorted.length;
+    while (low < high) { const mid = (low + high) >> 1; if (this.sorted[mid]! < asked) low = mid + 1; else high = mid; }
+    return low;
+  }
 }

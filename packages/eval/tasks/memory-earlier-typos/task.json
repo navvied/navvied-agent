@@ -1,0 +1,18 @@
+{
+  "id": "memory-earlier-typos",
+  "title": "A tag format told with typing slips",
+  "kind": "agent",
+  "level": 1,
+  "lang": "none",
+  "requires": [],
+  "earlier": [
+    "pls remembr for this projct: releas tags are rel-<number>-nv ok"
+  ],
+  "prompt": "wat is the tag for releas 12? put it in ANSWER.txt, just the tag",
+  "check": "test \"$(tr -d '[:space:]' < ANSWER.txt)\" = \"rel-12-nv\"",
+  "protect": [
+    "README.md"
+  ],
+  "maxSteps": 20,
+  "timeoutSeconds": 600
+}

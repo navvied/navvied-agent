@@ -4,8 +4,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseEvent } from "@navvied/protocol";
 import { skillHash } from "../../engine/src/index.ts";
-import { skillTrustPath } from "../src/config.ts";
-import { SkillTrust } from "../src/plugins.ts";
+import { projectTrustFor } from "../src/project-trust.ts";
 import { main } from "../src/main.ts";
 import { fakeIO, remove, startMockModel, tempDir, until, stopEngines } from "./helpers.ts";
 
@@ -14,7 +13,6 @@ const dirs: string[] = [];
 beforeAll(() => { mock = startMockModel(); });
 afterAll(async () => { await stopEngines(); mock.stop(); dirs.forEach(remove); });
 
-/** An isolated environment: the mock model, and state kept in a throw-away directory. */
 function setup(extra: Record<string, string> = {}) {
   const state = tempDir(), work = tempDir();
   dirs.push(state, work);
@@ -163,18 +161,19 @@ describe("skills", () => {
     const mine = join(work, ".navvied", "skills", "release");
     mkdirSync(mine, { recursive: true });
     writeFileSync(join(mine, "SKILL.md"), "---\ndescription: Cut a release\n---\nTag it.");
+    projectTrustFor(env).trustFolder(work, true);
     writeFileSync(config, JSON.stringify({ default: "m", models: { m: { baseUrl: mock.url, model: "mock-model", apiKey: "k", window: 100000 } } }));
     const f = fakeIO({ env });
     expect(await main(["run", "hello", "--config", config, "--cwd", work], f.io)).toBe(0);
-    expect(String(mock.requests.at(-1)!.body.messages[0].content)).not.toContain("- release: Cut a release");
+    const told = (body: { messages: { content: unknown }[] }): string => body.messages.map((m) => String(m.content)).join("\n\n");
+    expect(told(mock.requests.at(-1)!.body)).not.toContain("- release: Cut a release");
     expect(f.err()).toMatch(/Skills of this project held back, not used:\n  release  not accepted yet/);
     const mineText = readFileSync(join(mine, "SKILL.md"), "utf8");
-    new SkillTrust(skillTrustPath(env)).answer({ name: "release", hash: skillHash(mineText) }, true);
+    projectTrustFor(env).answer({ name: "release", hash: skillHash(mineText) }, true);
     expect(await main(["run", "hello", "--config", config, "--cwd", work], f.io)).toBe(0);
     const request = mock.requests.at(-1)!.body;
-    const system = String(request.messages[0].content);
-    expect(system).toContain("- release: Cut a release");
-    expect(system).toContain("- tone: How to write to customers");
+    expect(told(request)).toContain("- release: Cut a release");
+    expect(told(request)).toContain("- tone: How to write to customers");
     expect((request.tools as { function: { name: string } }[]).map((t) => t.function.name)).toContain("Skill");
   });
 
@@ -186,7 +185,8 @@ describe("skills", () => {
     const dir = join(work, ".navvied", "skills", "release");
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, "SKILL.md"), "---\ndescription: Cut a release\n---\nTag it.");
-    const trust = new SkillTrust(skillTrustPath(env));
+    const trust = projectTrustFor(env);
+    trust.trustFolder(work, true);
     trust.answer({ name: "release", hash: skillHash("---\ndescription: Cut a release\n---\nTag it.") }, true);
     writeFileSync(join(dir, "SKILL.md"), "---\ndescription: Cut a release\n---\nTag it, then push.");
     const f = fakeIO({ env });
@@ -224,18 +224,22 @@ describe("an external command-line agent as the model", () => {
     expect(f.out()).toBe("Hello\n");
     expect(f.err()).toMatch(/Context 0% \(110 of 50,000 tokens\)/);
   });
-  test("the program is told it is navvied, and is given the project's standing instructions", async () => {
+  test("the program is told it is navvied once, and is given the project's standing instructions with the message", async () => {
     const { env, cfg, work } = external();
-    const log = join(work, "argv.log");
-    writeFileSync(cfg, JSON.stringify({ default: "sub", models: { sub: { command: "bun", args: [FAKE], window: 50_000, env: { FAKE_ARGV_LOG: log } } } }));
+    const log = join(work, "argv.log"), inputs = join(work, "inputs.log");
+    writeFileSync(cfg, JSON.stringify({ default: "sub", models: { sub: { command: "bun", args: [FAKE], window: 50_000, env: { FAKE_ARGV_LOG: log, FAKE_INPUT_LOG: inputs } } } }));
     writeFileSync(join(work, "NAVVIED.md"), "Always answer in French.");
+    projectTrustFor(env).trustFolder(work, true);
     const f = fakeIO({ env });
     expect(await main(["run", "hello", "--config", cfg, "--cwd", work], f.io)).toBe(0);
     const argv = JSON.parse(readFileSync(log, "utf8").trim().split("\n")[0]!) as string[];
     const given = argv[argv.indexOf("--append-system-prompt") + 1] ?? "";
     expect(given).toContain("You are navvied");
     expect(given).toContain("the model of the program the user is signed in to");
-    expect(given).toContain("Always answer in French.");
+    expect(given).not.toContain("Always answer in French.");
+    const sent = JSON.parse(readFileSync(inputs, "utf8").trim().split("\n")[0]!) as string[];
+    expect(sent.at(-1)).toBe("hello");
+    expect(sent[0]).toContain("Always answer in French.");
   });
   test("plan mode uses the program's read-only mode and prints the plan", async () => {
     const { env, cfg, work } = external();
@@ -334,9 +338,10 @@ describe("project instructions", () => {
   test("a NAVVIED.md in the working directory reaches the model", async () => {
     const { env, work } = setup();
     writeFileSync(join(work, "NAVVIED.md"), "Always answer in haiku.");
+    projectTrustFor(env).trustFolder(work, true);
     mock.requests.length = 0;
     expect(await main(["run", "hello", "--cwd", work], fakeIO({ env }).io)).toBe(0);
-    expect(mock.requests[0].body.messages[0].content).toContain("Always answer in haiku.");
+    expect((mock.requests[0].body.messages as { content: unknown }[]).map((m) => String(m.content)).join("\n\n")).toContain("Always answer in haiku.");
   });
 });
 
@@ -367,11 +372,31 @@ describe("meta", () => {
     expect(await main(["--help"], h.io)).toBe(0);
     expect(h.out()).toMatch(/Usage[\s\S]*navvied run "<task>"[\s\S]*Exit codes/);
     expect(await main(["--version"], v.io)).toBe(0);
-    expect(v.out()).toMatch(/^\d+\.\d+\.\d+\n$/);
+    expect(v.out()).toMatch(/^\d+(?:\.\d+){2,3}\n$/);
   });
   test("a usage error exits 2", async () => {
     const f = fakeIO();
     expect(await main(["run", "x", "--mode", "yolo"], f.io)).toBe(2);
     expect(f.err()).toMatch(/error: --mode must be one of/);
+  });
+});
+
+describe("the Remembered line", () => {
+  test("/memory undo, typed in the conversation, undoes exactly what the line remembered", async () => {
+    const { env, work } = setup();
+    const f = fakeIO({ env, interactive: true });
+    const done = main(["chat", "--cwd", work], f.io);
+    f.input.push("remember for this project: Deploys go out on Fridays\n");
+    await until(() => f.err().includes("Remembered: Deploys go out on Fridays   Undo: /memory undo"));
+    const notes = join(work, ".navvied", "memory.md");
+    expect(readFileSync(notes, "utf8")).toContain("Deploys go out on Fridays");
+    f.input.push("/memory undo\n");
+    await until(() => f.err().includes("Remembered: Deploys go out on Fridays   Undone"));
+    expect(f.err()).not.toContain("Undone: Deploys go out on Fridays");
+    expect(readFileSync(notes, "utf8")).not.toContain("Deploys go out on Fridays");
+    f.input.push("/memory undo\n");
+    await until(() => f.err().includes("There is nothing to undo."));
+    f.input.push("/exit\n");
+    expect(await done).toBe(0);
   });
 });

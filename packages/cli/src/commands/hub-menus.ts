@@ -1,4 +1,5 @@
-import type { EngineEvent, SessionInfo } from "@navvied/protocol";
+import { EXPORT_FORMATS, EXPORT_WORDS, importedSaid, type EngineEvent, type ExportFormat, type SessionInfo } from "@navvied/protocol";
+import { savedExport } from "../export-file.ts";
 import type { IO } from "../io.ts";
 import { paint } from "../render.ts";
 import { HubLink, type ToHub } from "../providers/link.ts";
@@ -6,12 +7,14 @@ import { Kit } from "../providers/kit.ts";
 import { providersScreen } from "../providers/index.ts";
 import { agentsScreen } from "../agents-screen.ts";
 import { memoryHubRows } from "../memory-screen.ts";
-import { pluginsScreen } from "../plugins-screen.ts";
+import { pluginsScreen, trustProjectFirst } from "../plugins-screen.ts";
 import { scheduleScreen } from "../schedule-screen.ts";
 import { toolsScreen } from "../tools-screen.ts";
 
 type Say = (text: string) => void;
 type Row = { label: string; hint?: string };
+
+const TYPED_FORMATS: Readonly<Record<string, ExportFormat>> = { markdown: "markdown", md: "markdown", json: "json" };
 
 export interface MenuContext {
   io: IO;
@@ -44,7 +47,7 @@ export function hubMenus(c: MenuContext) {
   const conversations = async (items: readonly SessionInfo[]): Promise<void> => {
     if (!items.length) { c.say("There are no earlier conversations yet."); c.marker(); return; }
     const mark = (s: SessionInfo): string => [s.pinned ? "★" : "", s.unread ? "●" : "", s.done ? "✓" : "", s.where === "cloud" ? "cloud" : ""].filter(Boolean).join(" ");
-    const rows = items.map((s) => ({ label: `${mark(s) ? `${mark(s)}  ` : ""}${s.title}`, hint: `${ago(s.updated)}${s.project ? `, ${s.project}` : ""}` }));
+    const rows = items.map((s) => ({ label: `${mark(s) ? `${mark(s)}  ` : ""}${s.title}`, hint: `${ago(s.updated)}${s.project ? `, ${s.project}` : ""}${s.imported ? `, from ${s.imported}` : ""}` }));
     const picked = await choose("Which conversation?", "Earlier conversations", rows);
     const s = picked === undefined ? undefined : items[picked];
     if (!s) { c.marker(); return; }
@@ -70,6 +73,7 @@ export function hubMenus(c: MenuContext) {
         { label: s.archived ? "Bring back from the archive" : "Archive", run: () => link.send({ cmd: "archive", id: s.id, archived: !s.archived }) },
         { label: "Move to another computer…", hint: "copy keeps it here too", run: () => moveToComputer(s) },
         { label: "Delete", run: () => link.send({ cmd: "remove", id: s.id }) },
+        ...(s.running ? [{ label: "Stop", run: () => link.send({ cmd: "agent.stop", id: s.id }) }] : []),
       ];
     const picked = await choose(s.title, s.title, actions.map(({ label, hint }) => ({ label, ...(hint ? { hint } : {}) })));
     const action = picked === undefined ? undefined : actions[picked];
@@ -105,7 +109,7 @@ export function hubMenus(c: MenuContext) {
       if (e.ev === "mcp.signin" && e.state === "needed") c.say(`${paint(io.color, "yellow", "!")} ${e.server} needs you to sign in. /plugins opens it.`);
       if (e.ev === "caps") caps = { ...(e.folders ? { folders: e.folders } : {}) };
       if (e.ev === "importable") { const before = cloudWaiting; cloudWaiting = e.count; if (e.count > 0 && e.count !== before) c.say(`${paint(io.color, "cyan", "●")} ${e.count} conversation${e.count === 1 ? "" : "s"} from the cloud can be brought to this computer: /import`); }
-      if (e.ev === "imported") c.say(e.count ? `${paint(io.color, "cyan", "✓")} Brought ${e.count} conversation${e.count === 1 ? "" : "s"} to this computer. /resume lists them.` : "Nothing was waiting in the cloud.");
+      if (e.ev === "imported") c.say(e.count ? `${paint(io.color, "cyan", "✓")} ${importedSaid(e)} /resume lists them.` : importedSaid(e));
       if (e.ev === "moved") c.say(e.ok ? `${paint(io.color, "cyan", "✓")} ${e.copy ? "Copied." : "Moved."}` : `${paint(io.color, "yellow", "!")} ${e.msg ?? "It could not be moved."}`);
       if (e.ev === "forked" && !e.ok) c.say(`${paint(io.color, "yellow", "!")} ${e.msg ?? "It could not be forked."}`);
       return link.onEvent(e);
@@ -131,6 +135,10 @@ export function hubMenus(c: MenuContext) {
     async plugins(): Promise<void> {
       await pluginsScreen(new Kit(io, link, c.say, c.switching));
       c.marker();
+    },
+
+    trustProject(asked?: string): Promise<string | undefined> {
+      return trustProjectFirst(new Kit(io, link, c.say, c.switching), asked);
     },
 
     async tools(): Promise<void> {
@@ -178,7 +186,30 @@ export function hubMenus(c: MenuContext) {
       c.marker();
     },
 
-    import(): void { link.send({ cmd: "import" }); },
+    async import(): Promise<void> {
+      const sources = await link.call("import.sources", { cmd: "import.sources" });
+      const programs = typeof sources === "string" ? [] : sources.items;
+      if (!programs.length) { link.send({ cmd: "import" }); return; }
+      const count = (n: number): string => `${n} conversation${n === 1 ? "" : "s"}`;
+      const rows = [...(cloudWaiting > 0 ? [{ label: "The cloud", hint: count(cloudWaiting) }] : []), ...programs.map((p) => ({ label: p.name, hint: count(p.count) }))];
+      const picked = await choose("Bring in from where?", "Bring conversations to this computer", rows);
+      if (picked === undefined) { c.marker(); return; }
+      const program = programs[picked - (cloudWaiting > 0 ? 1 : 0)];
+      link.send(program ? { cmd: "import", from: program.id } : { cmd: "import" });
+    },
+
+    async export(sessionId: string | null, arg: string, folder: string): Promise<void> {
+      if (!sessionId) { c.say("There is no conversation open yet."); c.marker(); return; }
+      const typed = TYPED_FORMATS[arg.trim().toLowerCase()];
+      const picked = typed === undefined ? await choose("Export as?", "Export this conversation", EXPORT_FORMATS.map((f) => ({ label: EXPORT_WORDS[f] }))) : undefined;
+      const format: ExportFormat | undefined = typed ?? (picked === undefined ? undefined : EXPORT_FORMATS[picked]);
+      if (!format) { c.marker(); return; }
+      const got = await link.call("exported", { cmd: "export", id: sessionId, format });
+      if (typeof got === "string") { c.say(`${paint(io.color, "yellow", "!")} ${got}`); c.marker(); return; }
+      const saved = savedExport(folder, got.name, got.text);
+      c.say(saved.ok ? `${paint(io.color, "cyan", "✓")} Saved to ${paint(io.color, "bold", saved.value)}` : `${paint(io.color, "yellow", "!")} ${saved.error}`);
+      c.marker();
+    },
 
     transfer(kind: "move" | "copy", arg: string, sessionId: string | null): void {
       const [to] = parse(arg);

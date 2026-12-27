@@ -9,14 +9,18 @@ packages/cli/test/accounts.test.ts
 packages/cli/test/known-effort.test.ts
 packages/cli/test/logins.test.ts
 packages/cli/test/presets.test.ts
+packages/cli/test/program-instructions.test.ts
 packages/cli/test/program-tools.test.ts
+packages/cli/test/project-trust.test.ts
 packages/engine/src/agents.ts
 packages/engine/src/providers/messages-api.ts
 packages/engine/src/signin-program.ts
 packages/engine/src/signin.ts
 packages/engine/test/agents.test.ts
 packages/engine/test/fixtures/search/parallel.json
+packages/engine/test/instructions-trust.test.ts
 packages/engine/test/messages-api.test.ts
+packages/engine/test/session-import.test.ts
 packages/protocol/test/hygiene.test.ts
 packages/protocol/test/naming-allowed.txt
 packages/stream-engine/src/codex-engine.ts
@@ -26,3 +30,4 @@ packages/stream-engine/test/codex-engine.test.ts
 packages/stream-engine/test/codex-translate.test.ts
 packages/stream-engine/test/fake-codex-lent.ts
 packages/stream-engine/test/program-env.test.ts
+packages/stream-engine/test/turn-context.test.ts

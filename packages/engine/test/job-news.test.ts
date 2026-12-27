@@ -2,7 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { Jobs, defaultTools } from "../src/index.ts";
 import { KEPT_FINISHED } from "../src/jobs.ts";
 import type { ToolContext } from "../src/types.ts";
-import { HOOK_MS, cleanupAll, prompt, rig } from "./helpers.ts";
+import { HOOK_MS, cleanupAll, prompt, rig, toldTo } from "./helpers.ts";
 
 afterAll(cleanupAll, HOOK_MS);
 const node = (code: string): string[] => [process.execPath, "-e", code];
@@ -38,7 +38,7 @@ describe("the news of a command that ended", () => {
 });
 
 describe("the news reaches the model, once", () => {
-  const lines = (r: ReturnType<typeof rig>): string[] => r.provider.requests.map((q) => q.system.split("\n").find((l) => l.startsWith("[job1")) ?? "");
+  const lines = (r: ReturnType<typeof rig>): string[] => toldTo(r.provider.requests.at(-1)!).match(/\[job1 [^\]]*\]/g) ?? [];
   test("the next request after the job ended says so; the one after that does not", async () => {
     const r = rig((req) => (req.messages.at(-1)?.role === "tool" ? { text: "ok" } : req.messages.filter((m) => m.role === "user").length === 1 ? { calls: [{ name: "Bash", args: { command: "sleep 0.3; echo hi", run_in_background: true } }] } : { text: "fine" }));
     await r.turn(prompt("start it", { mode: "auto" }));
@@ -64,7 +64,7 @@ describe("the news reaches the model, once", () => {
     await r.turn(prompt("read it", { mode: "auto" }));
     await r.turn(prompt("again", { mode: "auto" }));
     expect(lines(r).filter(Boolean).length).toBeLessThanOrEqual(1);
-    expect(r.provider.requests.at(-1)!.system).not.toContain("[job1");
+    expect(toldTo(r.provider.requests.at(-1)!).split("[job1").length).toBeLessThanOrEqual(2);
     r.cleanup();
   }, 30_000);
 });

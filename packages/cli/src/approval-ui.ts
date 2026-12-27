@@ -1,5 +1,5 @@
 import { splitCommand } from "@navvied/engine";
-import type { EngineEvent } from "@navvied/protocol";
+import { askSentence, personMayAnswer, type AgentAskInfo, type EngineEvent } from "@navvied/protocol";
 import { diffLines } from "./diff-view.ts";
 import type { Choice, IO } from "./io.ts";
 import { paint } from "./render.ts";
@@ -108,4 +108,20 @@ export async function askPlan(io: IO): Promise<"build" | "change" | "keep"> {
     { heading: [paint(io.color, "cyan", paint(io.color, "bold", "The plan is ready")), "Nothing has been changed yet."] },
   );
   return answer === 0 ? "build" : answer === 1 ? "change" : "keep";
+}
+
+const askKey = (a: AgentAskInfo): string => `${a.id}:${a.kind}`;
+
+export function newRequests(shown: Set<string>, open: readonly AgentAskInfo[]): AgentAskInfo[] {
+  const mine = open.filter(personMayAnswer), keys = new Set(mine.map(askKey));
+  for (const k of [...shown]) if (!keys.has(k)) shown.delete(k);
+  const fresh = mine.filter((a) => !shown.has(askKey(a)));
+  for (const a of fresh) shown.add(askKey(a));
+  return fresh;
+}
+
+export async function askAgentRequest(io: IO, ask: AgentAskInfo): Promise<boolean | undefined> {
+  if (!io.choose) return undefined;
+  const picked = await io.choose(askSentence(ask), [{ label: "Approve" }, { label: "Refuse" }], 0, { heading: [paint(io.color, "cyan", paint(io.color, "bold", askSentence(ask))), ...(ask.text ? [ask.text] : [])] });
+  return picked === undefined ? undefined : picked === 0;
 }

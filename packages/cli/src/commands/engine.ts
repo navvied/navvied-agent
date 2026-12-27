@@ -1,5 +1,6 @@
-import { MOST_STOP_WAIT_S, PROTOCOL_VERSION } from "@navvied/protocol";
+import { PROTOCOL_VERSION } from "@navvied/protocol";
 import { randomBytes } from "node:crypto";
+import { registerSecrets } from "@navvied/engine";
 import type { Options } from "../args.ts";
 import { selfArgv } from "../create.ts";
 import { changeConfig, configPath, enginePath, loadConfig, updateStampPath } from "../config.ts";
@@ -7,8 +8,9 @@ import { autoUpdate } from "./auto-update.ts";
 import { engineAutostart, type Autostart } from "../engine-autostart.ts";
 import { holdTheEngine, readEngineRecord, writeEngineRecord, type EngineRecord } from "../engine-registry.ts";
 import { VERSION } from "../help.ts";
+import { hideOwnOutput, registerStateSecrets, tellTheKeeper } from "../engine-log.ts";
 import type { IO } from "../io.ts";
-import { ALREADY_RUNNING_EXIT, READY_LINE, engineAnswers, reachEngine } from "../reach-engine.ts";
+import { ALREADY_RUNNING_EXIT, READY_LINE, engineAnswers, reachEngine, stopWaitFor } from "../reach-engine.ts";
 import { startHttpServer, type HttpDeps, type HttpServer } from "./serve-http.ts";
 import { askToStop, untilGone } from "../stop-engine.ts";
 import { giveTheEngineAConsole } from "../own-console.ts";
@@ -29,6 +31,8 @@ export async function startEngine(options: Options, io: IO, deps: HttpDeps = {})
   }
   const asked = Promise.withResolvers<void>();
   const token = io.env.NAVVIED_SERVE_TOKEN ?? randomBytes(TOKEN_BYTES).toString("base64url");
+  registerSecrets([token]);
+  registerStateSecrets(io.env);
   const listen = (port: number): ReturnType<typeof startHttpServer> => startHttpServer({ ...options, host: options.host ?? "127.0.0.1", port }, { ...io, engineLog: io.stderr, env: { ...io.env, NAVVIED_SERVE_TOKEN: token } }, { ...deps, engine: true, stop: asked.resolve });
   try {
     const started = await (options.port === undefined ? listenWherePossible(listen, readEngineRecord(io.env)?.port) : listen(options.port));
@@ -67,6 +71,8 @@ export async function engineCommand(rest: string | undefined, options: Options, 
     io.stderr.write(`error: unknown engine autostart command "${sub}"\n${USAGE}`); return EXIT.usage;
   }
   if (rest !== undefined) { io.stderr.write(`error: unknown engine command "${rest}"\n${USAGE}`); return EXIT.usage; }
+  hideOwnOutput(io.env);
+  tellTheKeeper(io.env);
   const ownConsole = giveTheEngineAConsole();
   if (ownConsole === "not made" || ownConsole === "made visible") io.stderr.write(`navvied's engine: its own console was ${ownConsole === "not made" ? "not made, so every program it starts opens one of its own" : "made visible"}.\n`);
   const started = await startEngine(options, io, { autostart });
@@ -91,7 +97,7 @@ function keepCurrent(options: Options, io: IO): { installed(): boolean; stop(): 
       installed = true;
       io.stderr.write("navvied's engine: a newer version is installed; it takes over when no work is running.\n");
       const record = readEngineRecord(io.env);
-      if (record) void askToStop(record, { whenIdle: true, waitSeconds: MOST_STOP_WAIT_S });
+      if (record) void askToStop(record, { whenIdle: true, waitSeconds: stopWaitFor(record.version) });
     });
   };
   check();
@@ -107,6 +113,7 @@ async function stopEngine(options: Options, io: IO): Promise<number> {
   const record = readEngineRecord(io.env);
   const was = record && (await engineAnswers(record)) ? await askToStop(record, options) : "none";
   if (was === "busy") { io.stderr.write("navvied is still working.\n"); return BUSY_EXIT; }
+  if (was === "refused") { io.stderr.write("error: navvied's engine refused to stop.\n"); return EXIT.failed; }
   const gone = was !== "running" || (await untilGone(record?.pid));
   if (was === "lost" || !gone) { io.stderr.write("error: navvied's engine did not answer.\n"); return EXIT.failed; }
   io.stdout.write(`${STOPPED_LINE} ${JSON.stringify({ was })}\n`);
@@ -124,6 +131,6 @@ function turnAutostart(to: "on" | "off", autostart: Autostart, io: IO, config?: 
 }
 
 const untilAsked = (): Promise<void> => new Promise((resolve) => {
-  process.once("SIGINT", () => resolve());
-  process.once("SIGTERM", () => resolve());
+  process.on("SIGINT", () => resolve());
+  process.on("SIGTERM", () => resolve());
 });

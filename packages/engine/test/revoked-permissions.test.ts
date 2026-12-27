@@ -2,7 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { HOOK_MS, cleanupAll, prompt, rig, until } from "./helpers.ts";
+import { HOOK_MS, cleanupAll, prompt, rig, until, toldSince } from "./helpers.ts";
 import type { ComputerCall, ComputerConsent, ComputerHelper, ComputerResult, ModelRequest } from "../src/types.ts";
 
 afterAll(cleanupAll, HOOK_MS);
@@ -20,7 +20,7 @@ describe("what a revoked device allowed or said does not outlive it", () => {
     await r.engine.idle();
     r.engine.handle(prompt("typed here", { qid: "b" }));
     await r.engine.idle();
-    expect(r.provider.requests.at(-1)!.system).not.toContain("PLANTED-HOST");
+    expect(toldSince(r.provider.requests.at(-1)!, r.provider.requests[0]!.messages.length)).not.toContain("PLANTED-HOST");
     for (const file of [memory.user, memory.project]) expect(existsSync(file) ? readFileSync(file, "utf8") : "").not.toContain("PLANTED-HOST");
     r.cleanup();
   });

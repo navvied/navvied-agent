@@ -11,6 +11,11 @@ out({ type: "thread.started", thread_id: "T-lent" });
 const key = [...overrides.keys()].find((k) => /^mcp_servers\.[^.]+\.url$/.test(k));
 const steps = /use navvied: (\[.*\])/s.exec(prompt);
 const said: string[] = [];
+const own = /own bash( declined)?: (.*?) then use navvied:/i.exec(prompt);
+if (own) {
+  out({ type: "item.started", item: { id: "o1", type: "command_execution", command: own[2] } });
+  out({ type: "item.completed", item: own[1] ? { id: "o1", type: "command_execution", command: own[2], aggregated_output: "", status: "declined" } : { id: "o1", type: "command_execution", command: own[2], aggregated_output: "ok\n", exit_code: 0 } });
+}
 if (key && steps) {
   const name = key.split(".")[1]!;
   const variable = String(overrides.get(`mcp_servers.${name}.bearer_token_env_var`));

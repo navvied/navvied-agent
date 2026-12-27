@@ -29,7 +29,7 @@ describe("the program", () => {
   test("--version prints a version and exits 0", async () => {
     const p = spawn(["--version"]);
     expect(await p.exited).toBe(0);
-    expect(await new Response(p.stdout).text()).toMatch(/^\d+\.\d+\.\d+\n$/);
+    expect(await new Response(p.stdout).text()).toMatch(/^\d+(?:\.\d+){2,3}\n$/);
   });
 
   test("run: the answer is alone on stdout, so it can be piped; exit 0", async () => {

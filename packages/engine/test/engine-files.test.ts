@@ -15,7 +15,7 @@ afterAll(cleanupAll, HOOK_MS);
 const attachments = mkdtempSync(join(tmpdir(), "navvied-attachments-test-"));
 const send = (name: string, bytes: Buffer | string, mime = "application/octet-stream") => ({ name, mime, data: b64(bytes) });
 const lastUser = (r: { provider: { requests: { messages: Message[] }[] } }): Part[] => {
-  const m = r.provider.requests.at(-1)!.messages.filter((x) => x.role === "user").at(-1)!;
+  const m = r.provider.requests.at(-1)!.messages.filter((x) => x.role === "user" && !x.context).at(-1)!;
   return typeof m.content === "string" ? [{ type: "text", text: m.content }] : m.content ?? [];
 };
 const textOf = (parts: Part[]) => parts.map((p) => (p.type === "text" ? p.text : "")).join("");
@@ -149,7 +149,7 @@ describe("what each kind of service is given", () => {
   test("a chain of models reads PDFs as its first model does", () => {
     const reads = new MessagesApiProvider({ baseUrl: "http://x", model: "m", readsPdf: true });
     const plain = new ChatCompletionsProvider({ baseUrl: "http://x", model: "m" });
-    expect(new FallbackProvider([{ name: "a", provider: reads }, { name: "b", provider: plain }]).readsPdf).toBe(true);
-    expect(new FallbackProvider([{ name: "b", provider: plain }, { name: "a", provider: reads }]).readsPdf).toBe(false);
+    expect(new FallbackProvider([{ id: "a", name: "a", provider: reads }, { id: "b", name: "b", provider: plain }]).readsPdf).toBe(true);
+    expect(new FallbackProvider([{ id: "b", name: "b", provider: plain }, { id: "a", name: "a", provider: reads }]).readsPdf).toBe(false);
   });
 });

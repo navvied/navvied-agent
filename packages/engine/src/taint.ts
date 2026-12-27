@@ -14,10 +14,6 @@ const KEEP = 400_000;
 const flat = (t: string): string => t.replace(/\s+/g, " ");
 const strings = (v: unknown, depth = 0): string[] => (typeof v === "string" ? [v] : depth < 3 && typeof v === "object" && v !== null ? Object.values(v).flatMap((x) => strings(x, depth + 1)) : []);
 
-/**
- * Text kept so that a piece of it can be found word for word in something else: a run of `size` characters (with at least `alnum` letters and digits, so
- * that punctuation and padding are not a copy) is hashed at every position, and a hit is checked against the text itself.
- */
 class Corpus {
   #text = "";
   #index: Set<number> | undefined;
@@ -52,69 +48,57 @@ class Corpus {
   }
 }
 
-/**
- * What this turn has read from outside (a page, a search, a connected service), kept so that three things can be told: that something was read (what the
- * agent does next may have been put in its head by it), whether a call carries a long piece of it word for word, and, for an address or a script, whether it
- * carries what only this computer knows (a file read this turn). It also holds the person's words and the files this turn wrote, which are what a call may
- * repeat or run without a page having had a hand in it. One per turn: the next turn starts from the person's own words.
- */
 export class Outside implements Seen {
   #seen = false;
+  #from: string | undefined;
   readonly #page = new Corpus(40, 16);
   readonly #files = new Corpus(32, 20);
   #said = "";
   readonly #written = new Set<string>();
 
-  /** Whether any text from outside was read since the turn began. */
   get seen(): boolean { return this.#seen; }
 
-  note(text: string): void { this.#seen = true; this.#page.add(text); }
+  note(text: string, from?: string): void { this.#seen = true; this.#page.add(text); this.#from ??= from; }
 
-  /** The person's own words this turn. */
+  get from(): string | undefined { return this.#from; }
+
   say(text: string): void { this.#said = `${this.#said} ${flat(text)}`.slice(-KEEP); }
 
-  /** The text of a file this turn read. */
   read(text: string): void { this.#files.add(text); }
 
-  /** The files a call changes (a writing tool, a redirect, a download), so that a script made this turn can be told from one that was there before. */
   record(tool: string, args: Record<string, unknown>, cwd: string): void {
-    const paths = changedPaths(tool, args);
-    if (tool === "Bash" && typeof args.command === "string") for (const c of shellView(args.command).cmds) paths.push(...writes(c));
-    for (const p of paths) if (p && !/[$`]/.test(p)) this.#written.add(resolve(cwd, p));
+    for (const p of writtenBy(tool, args)) this.#written.add(resolve(cwd, p));
   }
 
-  /** What a file written this turn holds now, when it is one. */
   script(path: string, cwd: string): string | undefined {
     const file = resolve(cwd, path);
     if (!this.#written.has(file)) return undefined;
     try { return readFileSync(file, "utf8").slice(0, 200_000); } catch { return undefined; }
   }
 
-  reset(): void { this.#seen = false; this.#page.clear(); this.#files.clear(); this.#said = ""; this.#written.clear(); }
+  reset(): void { this.#seen = false; this.#from = undefined; this.#page.clear(); this.#files.clear(); this.#said = ""; this.#written.clear(); }
 
   mentions(text: string): boolean { return this.#said.includes(text) || this.#page.includes(text); }
   fromFiles(parts: string[]): boolean { return this.#files.copied(parts); }
   inFiles(value: string): boolean { return this.#files.includes(value); }
 
-  /** Whether a call's arguments hold a run of at least 40 characters that was read from outside, word for word (a short phrase is a coincidence; this is a copy). */
   copied(args: Record<string, unknown>): boolean { return this.#page.copied(strings(args)); }
 }
 
-/** The tools of a program that runs its own tools (its web tools, and the services connected to it), which have no `Tool` to say so. */
-export const fromOutsideName = (name: string): boolean => name === "WebFetch" || name === "WebSearch" || name.startsWith("mcp__");
+const CONNECTED_TOOL = /^mcp__|^[\w.-]+:[\w.-]+$/;
+export const fromOutsideName = (name: string): boolean => name === "WebFetch" || name === "WebSearch" || CONNECTED_TOOL.test(name);
 
-/** The words of a card for a call that holds text read from a web page. */
 export const withOrigin = (title: string, copied: boolean | undefined): string => (copied ? `From a web page: ${title}` : title);
 
-const risk = (key: string, what: string, phrase: string): Risk => ({ key: `outside:${key}`, reason: `Web text was read this turn, and now ${what}.`, phrase });
+const risk = (turn: Turn, key: string, what: string, doing: string): Risk => {
+  const from = turn.outside?.from;
+  return { key: `outside:${key}`, reason: from ? `This turn came from another agent, ${from}, and now ${what}.` : `Web text was read this turn, and now ${what}.`, phrase: `${doing} after ${from ? `a message from ${from}` : "the web was read"}` };
+};
 
-/** Programs that send what they are given to another computer, whatever the arguments. */
 const SENDERS = /^(scp|sftp|ssh|ftp|tftp|nc|ncat|netcat|socat|telnet|mail|mailx|sendmail|msmtp|mutt)$/;
-/** Programs that start something for later. */
 const LATER = /^(crontab|at|batch|schtasks)$/;
 const MODIFYING = /^(post|put|patch|delete)$/i;
 
-/** Whether one command sends data away: a request that carries a body or a changing method, a push, a copy to another computer. */
 function sends(head: string, w: string[]): boolean {
   const args = w.slice(1);
   const method = (re: RegExp): boolean => args.some((a, i) => re.test(a) && (MODIFYING.test(args[i + 1] ?? "") || MODIFYING.test(a.replace(/^[^=]*=|^-X/, ""))));
@@ -126,7 +110,6 @@ function sends(head: string, w: string[]): boolean {
   return SENDERS.test(head);
 }
 
-/** The places a command writes: redirects, the programs that write files, and where a download is saved. */
 function writes(c: Flat): string[] {
   const head = programName(c.words[0] ?? "");
   const args = c.words.slice(1);
@@ -140,43 +123,49 @@ function writes(c: Flat): string[] {
   return out;
 }
 
-/** What the turn knows, beyond the call itself, that decides whether a call carries what it should not. */
 export interface Turn {
-  outside?: Partial<Seen & Pick<Outside, "script">> | undefined;
-  /** The values this conversation knows as secrets. */
+  outside?: Partial<Seen & Pick<Outside, "script" | "from">> | undefined;
   secrets?: readonly string[] | undefined;
 }
 
 const seenOf = (o: Turn["outside"]): Seen => ({ mentions: (t) => o?.mentions?.(t) ?? false, fromFiles: (p) => o?.fromFiles?.(p) ?? false, inFiles: (v) => o?.inFiles?.(v) ?? false });
 
-/** Programs that fetch an address: a plain GET with data in its path or query string leaves as surely as a post. */
+const MODE_ONLY: ReadonlySet<string> = new Set(["chmod", "chown", "chgrp"]);
+export const changesContent = (c: Flat): boolean => !MODE_ONLY.has(programName(c.words[0] ?? ""));
+
+export function writtenBy(tool: string, args: Record<string, unknown>, counted: (c: Flat) => boolean = () => true): string[] {
+  const paths = changedPaths(tool, args);
+  if (tool === "Bash" && typeof args.command === "string") for (const c of shellView(args.command).cmds.filter(counted)) paths.push(...writes(c));
+  return paths.filter((p) => p && !/[$`]/.test(p));
+}
+
+export const reachesTheNetwork = (c: Flat): boolean => { const head = programName(c.words[0] ?? ""); return FETCHERS.test(head) || sends(head, c.words) || (head === "git" && /^(clone|fetch|pull|ls-remote|submodule)$/.test(gitParts(c.words).sub)); };
+
 const FETCHERS = /^(curl|wget|invoke-webrequest|iwr|invoke-restmethod|irm|http|https|xh|aria2c)$/;
 const SHELL_FILE = /\.(?:sh|bash|zsh|ksh)$/i;
 const WINDOWS_FILE = /\.(?:ps1|bat|cmd)$/i;
 
 const CODE = {
-  send: () => risk("send", "a program sends data over the network", "sending data away after the web was read"),
-  write: () => risk("write", "a program changes a file outside the project", "changes outside the project after the web was read"),
-  secret: () => risk("secret", "a program reads a file that holds secrets", "reading secret files after the web was read"),
+  send: (turn: Turn) => risk(turn, "send", "a program sends data over the network", "sending data away"),
+  write: (turn: Turn) => risk(turn, "write", "a program changes a file outside the project", "changes outside the project"),
+  secret: (turn: Turn) => risk(turn, "secret", "a program reads a file that holds secrets", "reading secret files"),
 };
 
-/** Whether a command fetches an address that carries something the page cannot have named: copied from a secret or a file, an encoded blob, or built while the command runs. */
 function fetchesCarrying(cmds: Flat[], turn: Turn): boolean {
   const seen = seenOf(turn.outside);
   return cmds.some((c) => FETCHERS.test(programName(c.words[0] ?? "")) && c.words.some((w, i) => urlsIn(w).some((u) => (c.dyn[i] && /^https?:\/\/[^/?#]*[/?#].*[$`]/i.test(u)) || carriesData(u, seen, turn.secrets ?? []))));
 }
 
-/** What a shell command line does that is asked about after outside text was read. `depth` stops a script that runs a script that runs the first. */
 function shellRisk(command: string, cwd: string, p: Paths, turn: Turn, mode: "posix" | "windows", depth: number): Risk | undefined {
   const view = shellView(command, mode);
   const { cmds } = view;
   const reads = cmds.filter((c) => !/^(echo|printf)$/.test(programName(c.words[0] ?? "")));
-  if (reads.some((c) => [...c.words.slice(1), ...c.redirects.filter((r) => r.op.includes("<")).map((r) => r.target)].some(secret))) return risk("secret", "a file that holds secrets is read", "reading secret files after the web was read");
-  if (cmds.some((c) => sends(programName(c.words[0] ?? ""), c.words))) return risk("send", "a command sends data over the network", "sending data away after the web was read");
-  if (fetchesCarrying(cmds, turn)) return risk("send", "a web address carries data copied from a secret or a file", "sending data away after the web was read");
-  if (cmds.some((c) => LATER.test(programName(c.words[0] ?? "")))) return risk("later", "something is set to run later", "scheduling after the web was read");
-  if (cmds.some((c) => writes(c).some((t) => away(t, cwd, p)))) return risk("write", "a file outside the project is changed", "changes outside the project after the web was read");
-  for (const code of view.code) { const kind = codeRisk(code, cwd, p); if (kind) return CODE[kind](); }
+  if (reads.some((c) => [...c.words.slice(1), ...c.redirects.filter((r) => r.op.includes("<")).map((r) => r.target)].some(secret))) return risk(turn, "secret", "a file that holds secrets is read", "reading secret files");
+  if (cmds.some((c) => sends(programName(c.words[0] ?? ""), c.words))) return risk(turn, "send", "a command sends data over the network", "sending data away");
+  if (fetchesCarrying(cmds, turn)) return risk(turn, "send", "a web address carries data copied from a secret or a file", "sending data away");
+  if (cmds.some((c) => LATER.test(programName(c.words[0] ?? "")))) return risk(turn, "later", "something is set to run later", "scheduling");
+  if (cmds.some((c) => writes(c).some((t) => away(t, cwd, p)))) return risk(turn, "write", "a file outside the project is changed", "changes outside the project");
+  for (const code of view.code) { const kind = codeRisk(code, cwd, p); if (kind) return CODE[kind](turn); }
   if (depth > 2) return undefined;
   const made = new Map(cmds.flatMap((c) => (c.stdin === undefined ? [] : c.redirects.filter((r) => /^>>?$/.test(r.op)).map((r): [string, string] => [r.target, c.stdin!]))));
   for (const file of view.files) {
@@ -184,24 +173,17 @@ function shellRisk(command: string, cwd: string, p: Paths, turn: Turn, mode: "po
     if (text === undefined) continue;
     const windows = WINDOWS_FILE.test(file);
     const kind = SHELL_FILE.test(file) || windows ? undefined : codeRisk(text, cwd, p);
-    const found = kind ? CODE[kind]() : SHELL_FILE.test(file) || windows ? shellRisk(text, cwd, p, turn, windows ? "windows" : "posix", depth + 1) : undefined;
+    const found = kind ? CODE[kind](turn) : SHELL_FILE.test(file) || windows ? shellRisk(text, cwd, p, turn, windows ? "windows" : "posix", depth + 1) : undefined;
     if (found) return found;
   }
   return undefined;
 }
 
-/**
- * What is asked about once a turn has read text from outside, even where the mode asks for nothing: a page can write instructions, and the
- * actions an instruction would need to do harm without touching the project are the ones named here. Writing inside the project, reading it, running
- * its programs and fetching a page are not in the list: that is the work a person asks for after "read this page". A fetch is asked about only when its
- * address carries data (see `carriesData`), and a program given inline or a script written this turn only when its text does one of the things above.
- * The reason is said to the person.
- */
 export function afterOutside(tool: Pick<Tool, "name" | "askAfterOutside">, args: Record<string, unknown>, cwd: string, p: Paths = nativePaths, turn: Turn = {}): Risk | undefined {
-  if (tool.askAfterOutside) return risk("later", "something is set to run later", "scheduling after the web was read");
-  if (readPaths(tool.name, args).some(secret)) return risk("secret", "a file that holds secrets is read", "reading secret files after the web was read");
-  if (changedPaths(tool.name, args).some((f) => away(f, cwd, p))) return risk("write", "a file outside the project is changed", "changes outside the project after the web was read");
-  if (tool.name === "WebFetch" && typeof args.url === "string" && carriesData(args.url, seenOf(turn.outside), turn.secrets ?? [])) return risk("send", "a web address carries data copied from a secret or a file", "sending data away after the web was read");
+  if (tool.askAfterOutside) return risk(turn, "later", "something is set to run later", "scheduling");
+  if (readPaths(tool.name, args).some(secret)) return risk(turn, "secret", "a file that holds secrets is read", "reading secret files");
+  if (changedPaths(tool.name, args).some((f) => away(f, cwd, p))) return risk(turn, "write", "a file outside the project is changed", "changes outside the project");
+  if (tool.name === "WebFetch" && typeof args.url === "string" && carriesData(args.url, seenOf(turn.outside), turn.secrets ?? [])) return risk(turn, "send", "a web address carries data copied from a secret or a file", "sending data away");
   if (tool.name !== "Bash" || typeof args.command !== "string") return undefined;
   return shellRisk(args.command, cwd, p, turn, "posix", 0);
 }

@@ -19,7 +19,6 @@
     button{font:inherit;color:inherit;cursor:pointer;height:36px;padding:0 16px;border-radius:999px;border:1px solid var(--border-strong,rgba(0,0,0,.12));background:transparent;white-space:nowrap}
     button.pri{background:var(--accent,#6d5cf0);border-color:var(--accent,#6d5cf0);color:var(--on-accent,#fff);font-weight:500}
     button:focus-visible{outline:2px solid var(--accent,#6d5cf0);outline-offset:2px}
-    label.chk{display:flex;gap:8px;align-items:center;color:var(--text-dim,#5d5d5d);margin-top:6px}
     .bar{height:6px;border-radius:3px;background:var(--border-strong,rgba(0,0,0,.12));overflow:hidden;margin:8px 0}.bar i{display:block;height:100%;background:var(--accent,#6d5cf0)}
     .set{display:flex;align-items:center;gap:16px;padding:14px 0;border-bottom:1px solid var(--border-strong,rgba(0,0,0,.12))}.set .t{flex:1}.set .t b{display:block;font-weight:500}.set .t small{display:block;color:var(--text-dim,#5d5d5d);font-size:13px;line-height:18px}
     .set input{width:38px;height:22px;accent-color:var(--accent,#6d5cf0)}
@@ -33,7 +32,7 @@
   </style><div class="banner" id="banner"></div><div class="layer" id="layer"></div>`;
   const layer = root.getElementById("layer"), banner = root.getElementById("banner");
   const el = (tag, props, ...kids) => { const n = document.createElement(tag); Object.assign(n, props || {}); n.append(...kids.filter((k) => k !== null && k !== undefined)); return n; };
-  const answer = (id, choice, checked) => invoke("shell_answer", { id, choice, checked: !!checked }).catch(() => {});
+  const answer = (id, choice) => invoke("shell_answer", { id, choice }).catch(() => {});
   let current = null, currentCard = null;
 
   function close() { layer.classList.remove("on"); layer.replaceChildren(); current = null; currentCard = null; }
@@ -60,14 +59,12 @@
       if (card.code) kids.push(el("div", { className: "code", textContent: card.code }));
       if (card.progress !== undefined) kids.push(el("div", { className: "bar", id: "bar" }, el("i", { style: `width:${Math.max(0, Math.min(100, card.progress))}%` })));
       if (card.toggles) kids.push(settingsRows(card));
-      let box = null;
-      if (card.checkbox) { box = el("input", { type: "checkbox" }); kids.push(el("label", { className: "chk" }, box, card.checkbox)); }
       const row = el("div", { className: "row" });
       for (const b of card.buttons || []) {
         const btn = el("button", { textContent: b.label, className: b.kind === "pri" ? "pri" : "" });
         btn.addEventListener("click", () => {
           if (b.choice === "copy") { navigator.clipboard.writeText(card.copy || card.code || "").catch(() => {}); return; }
-          close(); answer(card.id, b.choice, box && box.checked);
+          close(); answer(card.id, b.choice);
         });
         row.append(btn);
       }

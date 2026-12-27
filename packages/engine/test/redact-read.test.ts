@@ -56,7 +56,7 @@ describe("the secrets of a file are marks to the model", () => {
     expect(v.restore("x [hidden:7] [hidden] y").unknown).toEqual(["[hidden:7]", "[hidden]"]);
   });
 
-  test("a private key block and a value that looks like code are handled: the block is one mark, an identifier or a call is left alone", () => {
+  test("a private key block and a value that looks like code are handled: the block is one mark, a call is left alone, a public name stays", () => {
     const v = new Vault();
     const text = `-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n-----END PRIVATE KEY-----\nconst apiKey = getApiKey(env);\nTOKEN_FIELD=token_field_name\nauth_header="Bearer ${"a".repeat(30)}"`;
     const out = v.hide(text, []).text;

@@ -74,7 +74,7 @@ your standing instructions.
 bun install
 bun run typecheck
 bun test packages
-bun build --compile packages/cli/src/main.ts --outfile navvied
+bun run build:cli --outfile navvied
 ```
 
 ## License

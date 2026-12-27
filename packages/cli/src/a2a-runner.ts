@@ -1,12 +1,12 @@
 import { createHash } from "node:crypto";
 import type { AgentEngine } from "@navvied/engine";
-import type { EngineEvent, PermMode, Result } from "@navvied/protocol";
+import { startsAnswerAgain, type EngineEvent, type PermMode, type Result } from "@navvied/protocol";
 import type { RunJob, RunResult, TaskRunner } from "./a2a-server.ts";
 
 /** Makes an engine for one conversation with a peer. The engine says what it does to `emit`. */
-export type MakeEngine = (emit: (e: EngineEvent) => void, session: string) => Result<AgentEngine>;
+export type MakeEngine = (emit: (e: EngineEvent) => void, session: string) => Result<{ engine: AgentEngine; dispose(): void }>;
 
-interface Slot { engine: AgentEngine; sink: Sink | undefined; /** The conversation takes one task at a time: the next waits for the end of this one, however that ended. */ last: Promise<unknown> }
+interface Slot { engine: AgentEngine; dispose(): void; sink: Sink | undefined; /** The conversation takes one task at a time: the next waits for the end of this one, however that ended. */ last: Promise<unknown> }
 interface Sink { answer: string; error?: string; progress(text: string): void }
 
 /** The same conversation gets the same engine session after a restart: the name is made from who asked and the context, which the peer chose. */
@@ -25,18 +25,19 @@ export function engineRunner(make: MakeEngine, mode: PermMode, quiet: (what: str
     const key = keyOf(peer, context);
     const had = slots.get(key);
     if (had) return had;
-    const slot: Slot = { engine: undefined as never, sink: undefined, last: Promise.resolve() };
+    const slot: Slot = { engine: undefined as never, dispose: () => undefined, sink: undefined, last: Promise.resolve() };
     const made = make((e) => {
       const sink = slot.sink;
       if (e.ev === "approval") slot.engine.handle({ cmd: "approve", id: e.id, optionId: "deny", unasked: true });
       else if (e.ev === "question") slot.engine.handle({ cmd: "answer", id: e.id, answers: e.questions.map(() => []) });
       if (!sink) return;
       if (e.ev === "text") { sink.answer += e.text; sink.progress(e.text); }
-      else if (e.ev === "tool" && e.status === "running") sink.answer = "";
+      else if (startsAnswerAgain(e)) sink.answer = "";
       else if (e.ev === "error" && !sink.error) sink.error = e.msg;
     }, sessionOf(peer, context));
     if (!made.ok) { quiet(made.error); return undefined; }
-    slot.engine = made.value;
+    slot.engine = made.value.engine;
+    slot.dispose = made.value.dispose;
     slots.set(key, slot);
     return slot;
   };
@@ -63,11 +64,11 @@ export function engineRunner(make: MakeEngine, mode: PermMode, quiet: (what: str
     },
     drop(peer, context) {
       const key = keyOf(peer, context);
-      slots.get(key)?.engine.close();
+      slots.get(key)?.dispose();
       slots.delete(key);
     },
     close() {
-      for (const s of slots.values()) s.engine.close();
+      for (const s of slots.values()) s.dispose();
       slots.clear();
     },
   };

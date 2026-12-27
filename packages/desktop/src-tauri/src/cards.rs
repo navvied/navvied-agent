@@ -28,13 +28,20 @@ pub fn pick_folder(recent: &[std::path::PathBuf]) -> Value {
     })
 }
 
-pub fn close_question(menu_place: &str) -> Value {
-    json!({
-        "title": "navvied keeps working in the background",
-        "body": format!("Its icon stays {menu_place}. Long tasks can finish, and you can open the window again from the icon. Choose Quit navvied there to stop it completely."),
-        "checkbox": "Do not ask again",
-        "buttons": [button("Quit navvied", "quit", false), button("Keep it running", "keep", true)],
-    })
+pub struct CloseWords {
+    pub title: &'static str,
+    pub body: String,
+    pub quit: &'static str,
+    pub keep: &'static str,
+}
+
+pub fn close_question(menu_place: &str) -> CloseWords {
+    CloseWords {
+        title: "navvied keeps working in the background",
+        body: format!("Its icon stays {menu_place}. Long tasks can finish, and you can open the window again from the icon. Choose Quit navvied there to stop it completely."),
+        quit: "Quit navvied",
+        keep: "Keep it running",
+    }
 }
 
 pub fn folder_question(folder: &Path) -> Value {

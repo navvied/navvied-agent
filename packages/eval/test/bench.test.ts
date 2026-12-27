@@ -51,7 +51,7 @@ describe("every task can be solved by an agent run, not only by the validator", 
         console.log(`::warning title=benchmark missed ${task.id}::${noteText([r.reason, r.error, ...(r.why?.printed ?? []), r.why?.check].filter(Boolean).join("\n").slice(0, MOST_NOTE))}`);
         continue;
       }
-      expect(r.prompt!.systemChars + r.prompt!.toolChars, task.id).toBeLessThanOrEqual(NOT_SMALL_CHARS + PATH_ROOM);
+      expect(r.prompt!.systemChars + r.prompt!.contextChars + r.prompt!.toolChars, task.id).toBeLessThanOrEqual(NOT_SMALL_CHARS + PATH_ROOM);
       expect(r.prompt!.tools, task.id).toBeLessThanOrEqual(NOT_SMALL_TOOLS);
     }
     await Bun.spawn(["bun", CLI, "engine", "stop"], { env: { ...process.env, ...world }, stdout: "ignore", stderr: "ignore" }).exited;
@@ -85,7 +85,7 @@ describe("how heavy the first request is", () => {
     const fresh = join(home, "fresh");
     const r = await run(pick("fix-off-by-one"), "oracle", { ...world, HOME: fresh, XDG_STATE_HOME: fresh, XDG_CONFIG_HOME: fresh });
     expect(r.prompt!.tools).toBeLessThanOrEqual(NOT_SMALL_TOOLS);
-    expect(r.prompt!.systemChars + r.prompt!.toolChars).toBeLessThanOrEqual(NOT_SMALL_CHARS + PATH_ROOM);
+    expect(r.prompt!.systemChars + r.prompt!.contextChars + r.prompt!.toolChars).toBeLessThanOrEqual(NOT_SMALL_CHARS + PATH_ROOM);
   }, 60_000);
 });
 

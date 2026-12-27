@@ -282,6 +282,8 @@ describe("running a task end to end", () => {
     const skipped = await run(made({ requires: ["navvied-no-such-program"] }, { "a": "x" }, { "a": "y" }));
     expect(skipped).toMatchObject({ passed: false, reason: "skipped", error: "needs navvied-no-such-program", modelCalls: 0 });
     expect(await run(made({ setup: "exit 5" }, { "a": "x" }, { "a": "y" }))).toMatchObject({ passed: false, reason: "setup failed" });
+    const said = await run(made({ setup: "echo the port was taken >&2; echo the server ended; exit 1" }, { "a": "x" }, { "a": "y" }));
+    expect(said.error).toBe("the server ended | the port was taken");
   });
 
   test("the workspace can be kept for inspection, and is removed otherwise", async () => {

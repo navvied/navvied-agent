@@ -5,7 +5,7 @@ import { isAbsolute, join, relative, resolve } from "node:path";
 import { groupAlive, killTree, usesProcessGroups } from "../platform.ts";
 import { Redactor } from "../redact.ts";
 import { expandHome, followed, homeFrom } from "../where.ts";
-import { releaseChild, withGuardStdio } from "../sandbox/handshake.ts";
+import { handChild, handStdio, type Hand } from "../sandbox/handshake.ts";
 
 export type Args = Record<string, unknown>;
 
@@ -150,14 +150,14 @@ export class Capture {
 
 export interface RunResult { output: string; code: number | null; timedOut: boolean; interrupted: boolean; /** What ran out: the silence (no output for `idleMs`) or the whole time (`timeoutMs`). */ ranOut?: "silence" | "time" | "left"; /** The signal that ended the command, when one did. */ signal?: string; /** The command was not killed at its timeout: it was handed on (see `onTimeout`). */ adopted?: boolean; /** Where the whole output is, when it was too long to keep in memory. */ file?: string }
 
-export function run(argv: string[], opts: { cwd: string; signal: AbortSignal; timeoutMs: number; idleMs?: number; maxOutput?: number; env?: ChildEnv; onChunk?: (text: string) => void; onSpawn?: (child: ChildProcess) => void; guarded?: boolean; onTimeout?: (child: ChildProcess, printed: string) => boolean; onLeft?: (child: ChildProcess, code: number | null, printed: string) => boolean }): Promise<RunResult> {
+export function run(argv: string[], opts: { cwd: string; signal: AbortSignal; timeoutMs: number; idleMs?: number; maxOutput?: number; env?: ChildEnv; onChunk?: (text: string) => void; onSpawn?: (child: ChildProcess) => void; hand?: Hand; onTimeout?: (child: ChildProcess, printed: string) => boolean; onLeft?: (child: ChildProcess, code: number | null, printed: string) => boolean }): Promise<RunResult> {
   return new Promise((done) => {
     const [cmd, ...args] = argv;
     if (!cmd) return done({ output: "Error: empty command", code: null, timedOut: false, interrupted: false });
     if (opts.signal.aborted) return done({ output: "", code: null, timedOut: false, interrupted: true });
     // Nobody types to a command: its input is closed, so a program that reads (cat, read, a prompt) ends at once instead of waiting out the timeout.
-    const child = spawn(cmd, args, { cwd: opts.cwd, env: (opts.env ?? ChildEnv.scrubbed()).with(QUIET_ENV), detached: usesProcessGroups(), windowsHide: true, stdio: withGuardStdio(["ignore", "pipe", "pipe"], opts.guarded === true) });
-    if (opts.guarded) releaseChild(child);
+    const child = spawn(cmd, args, { cwd: opts.cwd, env: (opts.env ?? ChildEnv.scrubbed()).with(QUIET_ENV), detached: usesProcessGroups(), windowsHide: true, stdio: handStdio(["ignore", "pipe", "pipe"], opts.hand) });
+    handChild(child, opts.hand);
     opts.onSpawn?.(child);
     const output = new Capture(opts.maxOutput);
     let timedOut = false, interrupted = false, settled = false, adopted = false, ranOut: RunResult["ranOut"];

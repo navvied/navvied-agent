@@ -3,8 +3,8 @@ import { gitEnv } from "../src/git-env.ts";
 import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Checkpoints, Engine, type SessionStore, type Tool } from "../src/index.ts";
-import { cleanupAll, prompt, rig, ScriptedProvider, type Step } from "./helpers.ts";
+import { Checkpoints, Engine, pinRepository, type SessionStore, type Tool } from "../src/index.ts";
+import { cleanupAll, prompt, rig, ScriptedProvider, type Step, toldTo } from "./helpers.ts";
 import { stopAllJobs } from "../src/index.ts";
 import { HOOK_MS, hook, removeTrees } from "../../protocol/test/support/cleanup.ts";
 
@@ -22,7 +22,7 @@ describe("the conversation stays valid after a failure", () => {
     await r.turn(prompt("second"));
     const second = r.provider.requests[1]!.messages;
     expect(second.some((m) => m.role === "assistant")).toBe(false);
-    expect(second.filter((m) => m.role === "user")).toHaveLength(2);
+    expect(second.filter((m) => m.role === "user" && !m.context)).toHaveLength(2);
     r.cleanup();
   });
 
@@ -42,9 +42,10 @@ describe("the conversation stays valid after a failure", () => {
   test("a reply with neither text nor tool calls is not stored as an empty message", async () => {
     let n = 0;
     const r = rig(() => (n++ === 0 ? { text: "" } : { text: "fine" }));
-    await r.turn(prompt("one"));
+    const first = await r.turn(prompt("one"));
+    expect(first.filter((e) => e.ev === "error"), "a provider that says nothing of its cost counts as paid: one call, then the line").toMatchObject([{ fault: "empty" }]);
     await r.turn(prompt("two"));
-    expect(r.provider.requests[1]!.messages.map((m) => m.role)).toEqual(["user", "user"]);
+    expect(r.provider.requests[1]!.messages.filter((m) => !m.context).map((m) => m.role)).toEqual(["user", "user"]);
     r.cleanup();
   });
 
@@ -72,13 +73,13 @@ describe("a broken collaborator never takes the engine down", () => {
     const r = rig(() => ({ text: "ok" }), { instructions: () => { throw new Error("unreadable"); } });
     const t = await r.turn(prompt("hi"));
     expect(t.some((e) => e.ev === "error")).toBe(false);
-    expect(r.provider.requests[0]!.system).not.toContain("standing instructions");
+    expect(toldTo(r.provider.requests[0]!)).not.toContain("standing instructions");
     r.cleanup();
   });
 
   test("checkpoints whose git is missing or throws do not stop the work", async () => {
     const d = tmp();
-    const checkpoints = new Checkpoints({ dir: join(d, "cp"), session: "s", git: () => { throw new Error("git not installed"); } });
+    const checkpoints = new Checkpoints({ dir: join(d, "cp"), session: "s", repositoryOf: pinRepository, git: () => { throw new Error("git not installed"); } });
     const r = rig(() => ({ text: "ok" }), { cwd: d, checkpoints });
     expect((await r.turn(prompt("hi"))).at(-1)).toEqual({ ev: "done", stop: "end_turn" });
     expect((await r.turn({ cmd: "checkpoints" })).find((e) => e.ev === "checkpoints")).toEqual({ ev: "checkpoints", items: [] });
@@ -184,7 +185,7 @@ describe("files and paths", () => {
     writeFileSync(join(d, "a.txt"), "one\n");
     Bun.spawnSync(["git", "add", "-A"], { env: gitEnv(), cwd: d });
     Bun.spawnSync(["git", "commit", "-qm", "init"], { env: gitEnv(), cwd: d });
-    const c = new Checkpoints({ dir: join(tmp(), "cp"), session: "sym" });
+    const c = new Checkpoints({ dir: join(tmp(), "cp"), session: "sym", repositoryOf: pinRepository });
     const cp = c.begin("x", [d]);
     Bun.spawnSync(["ln", "-s", join(outside, "secret.txt"), join(d, "link")]);
     c.restore(cp.id);

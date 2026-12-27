@@ -89,10 +89,19 @@ export function guestEntries(server: string, listing: HostedModels & { tokensPer
   return entries;
 }
 
+const servedBy = (baseUrl: string | undefined, server: string | undefined): boolean => {
+  try { const at = new URL(baseUrl ?? "").origin; return [DEFAULT_SERVER, server].some((s) => s !== undefined && new URL(s).origin === at); } catch { return false; }
+};
+
 export function catalogOf(name: string, entry: ModelEntry): string | undefined {
   if (entry.catalog) return entry.catalog;
-  if (!name.startsWith(GUEST_PREFIX) || !entry.baseUrl) return undefined;
-  try { return new URL(entry.baseUrl).origin === new URL(DEFAULT_SERVER).origin ? name.slice(GUEST_PREFIX.length) || undefined : undefined; } catch { return undefined; }
+  return name.startsWith(GUEST_PREFIX) && servedBy(entry.baseUrl, undefined) ? name.slice(GUEST_PREFIX.length) || undefined : undefined;
+}
+
+export const navviedCatalogOf = (name: string, entry: ModelEntry, server: string | undefined): string | undefined => (servedBy(entry.baseUrl, server) ? catalogOf(name, entry) : undefined);
+
+export function includedModel(name: string, baseUrl: string | undefined, server: string | undefined): boolean {
+  return name.startsWith(HOSTED_PREFIX) && servedBy(baseUrl, server);
 }
 
 export const hasAccountFile = (file: string): boolean => existsSync(file);

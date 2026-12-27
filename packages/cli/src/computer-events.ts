@@ -1,3 +1,4 @@
+import { waitAskedMs } from "@navvied/protocol";
 import type { Account } from "./account.ts";
 
 export interface AccountDevice { key: string; name: string }
@@ -10,7 +11,8 @@ export type ComputerEvent =
   | { t: "memory" }
   | { t: "memory-keys" };
 
-export type StreamEnd = "ended" | "signed-out" | "not-connected";
+export type StreamEnd = "ended" | "signed-out" | "not-connected" | { retryAfterMs: number };
+const TOO_MANY = 429;
 
 const SILENCE_MS = 45_000;
 const MOST_LINE_CHARS = 262_144;
@@ -52,6 +54,8 @@ export async function followComputer(send: typeof fetch, account: Account, stop:
     const res = await send(`${account.server.replace(/\/+$/, "")}/api/account/computers/events`, { headers: { authorization: `Bearer ${account.token}`, accept: "text/event-stream" }, signal: AbortSignal.any([stop, silent.signal]) });
     if (res.status === 401) return "signed-out";
     if (res.status === 404) return "not-connected";
+    const asked = res.status === TOO_MANY ? waitAskedMs(res.headers.get("retry-after")) : 0;
+    if (asked > 0) return { retryAfterMs: asked };
     if (!res.ok || !res.body) return "ended";
     await readLines(res.body, (text) => {
       const event = text.startsWith("data: ") && !stop.aborted ? computerEventOf(text.slice(6)) : undefined;

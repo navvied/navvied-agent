@@ -1,5 +1,5 @@
 import { USER_AGENT } from "./user-agent.ts";
-import { whyUnreached } from "./web-errors.ts";
+import { whyUnreachedElseThrow } from "./web-errors.ts";
 import { parseJsonResults, type Backend, type Outcome, type SearchHit } from "./web-search-hits.ts";
 
 /**
@@ -13,7 +13,7 @@ async function post(url: string, headers: Record<string, string>, body: object, 
   try {
     const res = await fetch(url, { method: "POST", signal, headers: { "content-type": "application/json", "user-agent": USER_AGENT, ...headers }, body: JSON.stringify(body) });
     return { status: res.status, body: await res.text() };
-  } catch (e) { return { failed: whyUnreached(e) }; }
+  } catch (e) { return { failed: whyUnreachedElseThrow(e) }; }
 }
 
 /** A vendor's own sentence about why it said no, on one line and short, or nothing. */

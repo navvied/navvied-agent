@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { Media, defaultTools, type MediaProvider, type Provider } from "../src/index.ts";
 import { visionRoute } from "../src/media/vision.ts";
 import { tool, conversation } from "./files-support.ts";
-import { cleanupAll, prompt, rig } from "./helpers.ts";
+import { cleanupAll, prompt, rig, toldTo } from "./helpers.ts";
 import { PNG, cleanScratch, fakeLook, fakeService, program, remote, scratch } from "./media-support.ts";
 
 afterAll(async () => { await cleanScratch(); await cleanupAll(); });
@@ -203,7 +203,7 @@ describe("what is offered, and to whom", () => {
     const r = rig((_req, n) => (n === 0 ? { calls: [{ name: "Speak", args: { text: "x" } }] } : { text: "ok" }), { media: new Media() });
     await r.turn(prompt("read this aloud and draw a picture of a cat, transcribe the recording, look at pic.png and make a video clip"));
     expect(r.provider.requests[0]!.tools.map((t) => t.name).filter((n) => NAMES.includes(n))).toEqual([]);
-    expect(r.provider.requests[0]!.system).not.toContain("Speak");
+    expect(toldTo(r.provider.requests[0]!)).not.toContain("Speak");
     expect(existsSync(join(r.dir, "speech.wav"))).toBe(false);
     r.cleanup();
   });
@@ -231,8 +231,8 @@ describe("what is offered, and to whom", () => {
     await r.turn(prompt("read this aloud"));
     const first = r.provider.requests[0]!;
     expect(first.tools.map((t) => t.name)).not.toContain("Speak");
-    expect(first.system).toContain("Also available, by name:");
-    expect(first.system).toMatch(/Also available, by name: [^\n]*Speak/);
+    expect(toldTo(first)).toContain("Also available, by name:");
+    expect(toldTo(first)).toMatch(/Also available, by name: [^\n]*Speak/);
     r.cleanup();
   });
 

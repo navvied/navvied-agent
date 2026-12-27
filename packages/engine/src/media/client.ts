@@ -1,5 +1,5 @@
 import { readFileSync, statSync } from "node:fs";
-import { unreachedSentence, whyUnreached } from "../tools/web-errors.ts";
+import { unreachedSentence, whyUnreachedElseThrow } from "../tools/web-errors.ts";
 import { MediaError, type Answers, type MediaKind, type MediaProvider, type Requests } from "./types.ts";
 
 /** Where the media routes of a service are (up to and including `/v1/media` or `/api/media`) and the token to ask with. */
@@ -30,7 +30,7 @@ async function ask(server: MediaServer, f: typeof fetch, method: "GET" | "POST",
     });
   } catch (e) {
     if (signal.aborted) throw new MediaError("It was stopped.");
-    throw new MediaError(unreachedSentence(whyUnreached(e), "The media service"));
+    throw new MediaError(unreachedSentence(whyUnreachedElseThrow(e), "The media service"));
   }
   if (res.ok) return res;
   const said = ((await res.json().catch(() => undefined)) as { error?: { message?: unknown } } | undefined)?.error?.message;

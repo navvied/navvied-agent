@@ -2,7 +2,9 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseEvent, type Stamped } from "@navvied/protocol";
-import { defaultTools } from "@navvied/engine";
+import { defaultTools, keep } from "@navvied/engine";
+import { memoryPathsFor } from "../src/memory-ui.ts";
+import { projectTrustFor } from "../src/project-trust.ts";
 import { browserHere } from "../../engine/src/tools/browser.ts";
 import { createHub, type Attached, type Hub } from "../src/commands/hub.ts";
 import { startHttpServer, type HttpServer } from "../src/commands/serve-http.ts";
@@ -173,4 +175,108 @@ describe("a program that is the brain gets navvied's tools", () => {
     expect(readFileSync(join(r.work, "c.txt"), "utf8")).toBe("made by navvied\n");
     expect(r.results().map((e) => [e.name, e.status])).toEqual([["Bash", "error"], ["Write", "done"]]);
   }, 30_000);
+});
+
+describe("a program that is the brain learns only what navvied proved", () => {
+  const CHECK = "bun run test";
+  const LESSON = { name: "Remember", args: { note: "Build into dist before the check.", kind: "lesson" } };
+  const project = (r: Awaited<ReturnType<typeof rig>>, script: string): (() => number) => {
+    writeFileSync(join(r.work, "check.sh"), `echo ran >> ran.log\n${script}\n`);
+    writeFileSync(join(r.work, "package.json"), JSON.stringify({ scripts: { test: "sh check.sh" } }));
+    return () => (existsSync(join(r.work, "ran.log")) ? readFileSync(join(r.work, "ran.log"), "utf8").trim().split("\n").length : 0);
+  };
+  const lessonOf = (r: Awaited<ReturnType<typeof rig>>) => {
+    const done = r.events.findIndex((e) => e.ev === "done");
+    return r.events.slice(0, done).filter((e): e is Of<"memory.pending"> => e.ev === "memory.pending").at(-1)?.items.find((i) => i.text === LESSON.args.note);
+  };
+  const checkSteps = (r: Awaited<ReturnType<typeof rig>>) => { const ids = new Set(r.of("tool").filter((e) => (e.input as { command?: string } | undefined)?.command === CHECK).map((e) => e.id)); return r.of("tool").filter((e) => ids.has(e.id)); };
+  for (const brain of ["claude", "codex"] as const) {
+    test(`${brain}: after its turn navvied runs the declared check the program ran, shows it as a step while it runs, and the lesson carries the proof before the turn ends`, async () => {
+      const r = await rig(brain), runs = project(r, "exit 0");
+      r.ask([LESSON], "auto", `own bash: mkdir -p dist && ${CHECK} then `);
+      await r.finished(1);
+      expect(lessonOf(r)).toMatchObject({ kind: "lesson", proof: CHECK, evidence: `passed: ${CHECK}`, reason: `Proven by: ${CHECK}` });
+      expect(runs()).toBe(1);
+      const done = r.events.findIndex((e) => e.ev === "done"), step = checkSteps(r);
+      expect(step.map((e) => e.status)).toEqual(["running", "done"]);
+      expect(r.events.indexOf(step[1]!)).toBeLessThan(done);
+    }, 30_000);
+    test(`${brain}: when navvied's own run of the check fails, the check did run and the lesson waits unproven`, async () => {
+      const r = await rig(brain), runs = project(r, "exit 1");
+      r.ask([LESSON], "auto", `own bash: mkdir -p dist && ${CHECK} then `);
+      await r.finished(1);
+      expect(runs()).toBe(1);
+      expect(lessonOf(r)).toMatchObject({ kind: "lesson", reason: "Not proven by a project check that passed in this turn." });
+      expect(lessonOf(r)?.proof).toBeUndefined();
+    }, 30_000);
+    test(`${brain}: a check only named in a command, never run, is not run by navvied either`, async () => {
+      const r = await rig(brain), runs = project(r, "exit 0");
+      r.ask([LESSON], "auto", `own bash: mkdir -p dist && echo ${CHECK} then `);
+      await r.finished(1);
+      expect(runs()).toBe(0);
+      expect(lessonOf(r)?.proof).toBeUndefined();
+    }, 30_000);
+    test(`${brain}: Stop while navvied's check runs ends the turn with exactly one done, cancelled`, async () => {
+      const r = await rig(brain);
+      project(r, "sleep 20");
+      r.ask([LESSON], "auto", `own bash: mkdir -p dist && ${CHECK} then `);
+      await until(() => checkSteps(r).length > 0, 20_000);
+      r.own.command(JSON.stringify({ cmd: "cancel" }));
+      await until(() => r.of("done").length > 0, 20_000);
+      await new Promise((settle) => setTimeout(settle, 500));
+      expect(r.of("done").map((e) => e.stop)).toEqual(["cancelled"]);
+    }, 40_000);
+  }
+  test("claude: a command the person refused never ran, so it proves nothing and navvied runs no check", async () => {
+    const r = await rig("claude"), runs = project(r, "exit 0");
+    r.ask([LESSON], "ask", `own bash: mkdir -p dist && ${CHECK} then `);
+    await r.answerNext("deny", 1);
+    await until(() => r.of("approval").length >= 2 || r.of("done").length > 0, 20_000);
+    if (r.of("approval").length >= 2) r.own.command(JSON.stringify({ cmd: "approve", id: r.of("approval")[1]!.id, optionId: "allow" }));
+    await r.finished(1);
+    expect(runs()).toBe(0);
+    expect(lessonOf(r)?.proof).toBeUndefined();
+  }, 30_000);
+  test("codex: a command Codex declined never ran, so it proves nothing and navvied runs no check", async () => {
+    const r = await rig("codex"), runs = project(r, "exit 0");
+    r.ask([LESSON], "auto", `own bash declined: mkdir -p dist && ${CHECK} then `);
+    await r.finished(1);
+    expect(runs()).toBe(0);
+    expect(lessonOf(r)?.proof).toBeUndefined();
+  }, 30_000);
+});
+
+describe("a program that is the brain keeps the person's own words at once", () => {
+  for (const brain of ["claude", "codex"] as const) {
+    test(`${brain}: navvied's Remember, called by the program, knows what the person said, in every mode it runs in`, async () => {
+      const r = await rig(brain);
+      const modes = brain === "codex" ? ["edits", "auto", "bypass"] : ["ask", "edits", "auto", "bypass"];
+      for (const [i, mode] of modes.entries()) {
+        const asked = r.of("approval").length;
+        r.ask([{ name: "Remember", args: { note: `The staging box is called ${mode}${i}` } }], mode, `The staging box is called ${mode}${i}. `);
+        await until(() => r.of("approval").length > asked || r.of("done").length > i, 20_000);
+        if (r.of("approval").length > asked) r.own.command(JSON.stringify({ cmd: "approve", id: r.of("approval").at(-1)!.id, optionId: "allow" }));
+        await r.finished(i + 1);
+        expect([mode, r.results().at(-1)?.output]).toEqual([mode, expect.stringContaining("Remembered")]);
+      }
+      expect(r.of("memory.pending").flatMap((e) => e.items)).toEqual([]);
+    }, 60_000);
+  }
+});
+
+describe("a program that is the brain is told what went out of date", () => {
+  for (const brain of ["claude", "codex"] as const) {
+    test(`${brain}: a note whose line changed is named out of date to the person, and the corrected fact waits for them, before the turn ends`, async () => {
+      const r = await rig(brain);
+      projectTrustFor({ HOME: r.state, XDG_STATE_HOME: r.state }).trustFolder(r.work, true);
+      writeFileSync(join(r.work, "config.ts"), "export default {\n  port: 3000,\n};\n");
+      keep(memoryPathsFor(r.work, r.state, undefined, r.state), { action: "add", scope: "project", text: "The server listens on port 3000.", evidence: "config.ts:2" }, { today: "2026-12-26", origin: "self" });
+      writeFileSync(join(r.work, "config.ts"), "export default {\n  port: 4000,\n};\n");
+      r.ask([], "auto", "which port does the server listen on? ");
+      await r.finished(1);
+      const done = r.events.findIndex((e) => e.ev === "done"), before = r.events.slice(0, done);
+      expect(before.filter((e): e is Of<"notice"> => e.ev === "notice").map((e) => e.msg)).toContain("Out of date: The server listens on port 3000.");
+      expect(before.filter((e): e is Of<"memory.pending"> => e.ev === "memory.pending").at(-1)?.items).toMatchObject([{ action: "replace", text: "The server listens on port 4000." }]);
+    }, 30_000);
+  }
 });

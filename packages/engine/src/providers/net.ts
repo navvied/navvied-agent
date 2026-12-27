@@ -1,3 +1,4 @@
+import type { ModelFault } from "@navvied/protocol";
 import { ProviderError } from "./provider-error.ts";
 
 export const FIRST_ANSWER_MS = 180_000;
@@ -14,6 +15,8 @@ export class ModelSilent extends ProviderError {
     this.name = "ModelSilent";
   }
 
+  override get fault(): ModelFault { return "silent"; }
+
   words(model: string): string {
     return `${model} ${this.started ? "stopped answering" : "did not answer"}. Try again or pick another model.`;
   }
@@ -22,10 +25,39 @@ export class ModelSilent extends ProviderError {
 export const hostOf = (url: string): string => { try { return new URL(url).host; } catch { return url; } };
 const originOf = (url: string): string => { try { return new URL(url).origin; } catch { return url; } };
 
+type NetFault = Extract<ModelFault, "refused" | "unknown address" | "dropped" | "tls">;
+
+class ModelUnreachable extends ProviderError {
+  constructor(message: string, private readonly kind: Extract<NetFault, "refused" | "unknown address">) {
+    super(message);
+    this.name = "ModelUnreachable";
+  }
+
+  override get fault(): ModelFault { return this.kind; }
+}
+
+const NET_FAULTS: ReadonlyMap<string, NetFault> = new Map([
+  ["ECONNREFUSED", "refused"],
+  ["ENOTFOUND", "unknown address"],
+  ...["ECONNRESET", "ECONNABORTED", "EPIPE", "ETIMEDOUT", "EAI_AGAIN", "ENETUNREACH", "EHOSTUNREACH", "ENETDOWN", "UND_ERR_SOCKET", "UND_ERR_CLOSED", "UND_ERR_CONNECT_TIMEOUT", "UND_ERR_HEADERS_TIMEOUT", "UND_ERR_BODY_TIMEOUT"].map((code): [string, NetFault] => [code, "dropped"]),
+]);
+
+const TLS_CODE = /CERT|SELF_SIGNED|UNABLE_TO_VERIFY|UNABLE_TO_GET_ISSUER|HOSTNAME_MISMATCH|ERR_TLS|ERR_SSL/;
+
+const faultOfCode = (e: unknown): NetFault | undefined => {
+  const code = e instanceof Error ? (e as { code?: unknown }).code : undefined;
+  if (typeof code !== "string") return undefined;
+  return NET_FAULTS.get(code) ?? (TLS_CODE.test(code) ? "tls" : undefined);
+};
+
+export const netFault = (e: unknown): NetFault | undefined => (e instanceof ProviderError ? undefined : faultOfCode(e) ?? (e instanceof Error ? faultOfCode(e.cause) : undefined));
+
+export const connectionDropped = (e: unknown): boolean => netFault(e) === "dropped";
+
 function unreachable(e: unknown, url: string): ProviderError | undefined {
-  const code = (e as { code?: string }).code ?? (e as { cause?: { code?: string } }).cause?.code;
-  if (code === "ECONNREFUSED") return new ProviderError(`Nothing answers at ${originOf(url)}. Start the model server, then send again.`);
-  if (code === "ENOTFOUND") return new ProviderError(`The address ${originOf(url)} was not found. Check it in the settings, then send again.`);
+  const fault = netFault(e);
+  if (fault === "refused") return new ModelUnreachable(`Nothing answers at ${originOf(url)}. Start the model server, then send again.`, fault);
+  if (fault === "unknown address") return new ModelUnreachable(`The address ${originOf(url)} was not found. Check it in the settings, then send again.`, fault);
   return undefined;
 }
 

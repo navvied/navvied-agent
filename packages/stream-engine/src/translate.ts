@@ -1,16 +1,8 @@
-/**
- * Translates the output of an external agent that streams JSON lines (partial text, tool calls, results) into navvied
- * protocol events. Pure apart from its own bookkeeping: a line goes in, events come out — so it is tested without a process.
- */
 import type { EngineEvent } from "@navvied/protocol";
+import { arr, obj, text, type Json } from "./json-shape.ts";
 
-type Json = Record<string, unknown>;
-const obj = (v: unknown): Json => (typeof v === "object" && v !== null && !Array.isArray(v) ? (v as Json) : {});
-const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
-const text = (v: unknown): string => (typeof v === "string" ? v : "");
 const int = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) ? Math.trunc(v) : 0);
 
-/** The tool the agent uses to hand in a finished plan (plan mode). Shown as text plus a proposal, never as a tool card. */
 const PLAN_TOOL = "ExitPlanMode";
 const TOO_LONG = /^prompt is too long/i;
 
@@ -23,6 +15,7 @@ export interface TranslatorOptions {
   window: number;
   now?: () => number;
   onTaken?: (uuid: string) => void;
+  onCompacted?: () => void;
 }
 
 export class Translator {
@@ -32,9 +25,7 @@ export class Translator {
   #streamedText = false;
   #tooLong = false;
   #sessionId: string | undefined;
-  /** user-message uuid → the client's qid, for `taken` */
   #uuids = new Map<string, string>();
-  /** Set by the engine when the user cancelled: the turn's result then means "cancelled", not an error. */
   interrupting = false;
 
   constructor(private readonly opts: TranslatorOptions) {}
@@ -66,7 +57,7 @@ export class Translator {
         return [];
       }
       case "status": return [{ ev: "phase", name: text(o.status) === "compacting" ? "compacting" : "" }];
-      case "compact_boundary": return [{ ev: "phase", name: "" }];
+      case "compact_boundary": this.opts.onCompacted?.(); return [{ ev: "phase", name: "" }];
       default: return [];
     }
   }
@@ -80,7 +71,7 @@ export class Translator {
       this.#toolNames.set(id, name);
       if (name === PLAN_TOOL) { this.#hidden.add(id); return []; }
       this.#live.set(int(e.index), { id, name, bytes: 0, at: 0 });
-      return [{ ev: "tool", id, name, status: "running", progress: 0 }]; // the card appears while a long input is still being written
+      return [{ ev: "tool", id, name, status: "running", progress: 0 }];
     }
     if (kind !== "content_block_delta") return [];
     const d = obj(e.delta);
@@ -121,7 +112,7 @@ export class Translator {
         }
         case "text": {
           const t = text(c.text);
-          if (TOO_LONG.test(t.trim())) this.#tooLong = true; // reported at the end of the turn, not shown as an answer
+          if (TOO_LONG.test(t.trim())) this.#tooLong = true;
           else if (t && !this.#streamedText) out.push({ ev: "text", text: t });
           break;
         }
@@ -142,13 +133,12 @@ export class Translator {
       const c = obj(raw);
       if (text(c.type) !== "tool_result") continue;
       const id = text(c.tool_use_id);
-      if (this.#hidden.has(id)) continue; // the plan hand-in is not a step
+      if (this.#hidden.has(id)) continue;
       out.push({ ev: "tool", id, name: this.#toolNames.get(id) ?? "tool", status: c.is_error === true ? "error" : "done", output: resultText(c.content) });
     }
     return out;
   }
 
-  /** A sub-agent's steps are shown as children of the call that started it; its text never joins the main answer. */
   #subagent(type: string, o: Json, parent: string): EngineEvent[] {
     const out: EngineEvent[] = [];
     if (type === "assistant") {

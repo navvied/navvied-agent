@@ -3,7 +3,8 @@ import type { EngineEvent } from "@navvied/protocol";
 import { Presenter, plainModelError, type PresenterOptions } from "../src/presenter.ts";
 import { Renderer } from "../src/render.ts";
 import { resolveTheme, setTheme } from "../src/theme.ts";
-import { fakeIO } from "./helpers.ts";
+import { Journal } from "../src/journal.ts";
+import { fakeIO, remove, tempDir } from "./helpers.ts";
 
 beforeAll(() => setTheme(resolveTheme({ theme: "dark" }, { COLORTERM: "truecolor" })));
 /** The theme is shared by every test file, so it is put back for the ones that run after this one. */
@@ -25,6 +26,17 @@ function rig(opts: { live?: boolean; color?: boolean; thinking?: boolean; displa
 }
 
 describe("the person's message", () => {
+  test("in a terminal that reports no width, a short message stays on one line", () => {
+    const f = fakeIO({ interactive: true });
+    const reported = Object.getOwnPropertyDescriptor(process.stdout, "columns");
+    Object.defineProperty(process.stdout, "columns", { value: 0, configurable: true });
+    try {
+      new Presenter(f.io, new Renderer(f.io, { thinking: false }), { cwd: () => "/work/shop", thinking: false }).handle({ ev: "user", qid: "q", text: "hello from the browser" });
+    } finally {
+      if (reported) Object.defineProperty(process.stdout, "columns", reported); else delete (process.stdout as { columns?: number }).columns;
+    }
+    expect(f.err()).toContain("hello from the browser");
+  });
   test("is shown in a block of its own, with what they typed rather than what the engine was given", () => {
     const r = rig({ display: (qid) => (qid === "q1" ? "explain @a.ts" : undefined) });
     r.send({ ev: "user", qid: "q1", text: "explain @a.ts\n\n[file a.ts]\nsecret contents" });
@@ -456,7 +468,7 @@ describe("redirected steps", () => {
     r.send({ ev: "user", qid: "q", text: "go" }, { ev: "taken", qid: "q" });
     r.send({ ev: "tool", id: "a", name: "Bash", status: "running", input: { command: "ls" } });
     r.send({ ev: "tool", id: "a", name: "Bash", status: "done", output: "x\n[exit 0]", code: 0, ms: 50 });
-    r.send({ ev: "usage", ctx: 900, win: 32768, out: 1234, turn: { in: 900, out: 1234, calls: 1 } });
+    r.send({ ev: "usage", ctx: 900, win: 32768, out: 1234, turn: { in: 900, out: 1234, calls: 1, cacheRead: 0, cacheWrite: 0 } });
     r.send({ ev: "tool", id: "b", name: "Bash", status: "error", output: "[redirected]", outcome: "redirected", input: { command: "rm -rf x" } } as never);
     expect(r.lastLive().join("\n")).not.toContain("tokens");
     r.send({ ev: "text", text: "ok\n" }, { ev: "done", stop: "end_turn" });
@@ -467,13 +479,26 @@ describe("redirected steps", () => {
 });
 
 describe("common model errors, in plain words", () => {
-  test("a wrong or missing key, a model that did not answer, and no way to reach it at all", () => {
-    expect(plainModelError("the model endpoint answered 401: Incorrect API key provided.")).toBe("The model did not accept the key it was given. Check it, or run /model to connect a different one.");
-    expect(plainModelError("the model server answered 403")).toBe("The model did not accept the key it was given. Check it, or run /model to connect a different one.");
-    expect(plainModelError("the model endpoint answered 500")).toBe("The model did not answer properly just now. Try again in a moment.");
-    expect(plainModelError("the model returned an empty answer")).toBe("The model sent back nothing. Try again, or run /model to choose another one.");
-    expect(plainModelError("fetch failed")).toBe("Could not reach the model. Check that it is running, and your internet connection.");
-    expect(plainModelError("connect ECONNREFUSED 127.0.0.1:11434")).toBe("Could not reach the model. Check that it is running, and your internet connection.");
+  test("a wrong or missing key, and a model that did not answer, read from the status the model's server gave", () => {
+    expect(plainModelError("the model endpoint answered 401: Incorrect API key provided.", 401)).toBe("The model did not accept the key it was given. Check it, or run /model to connect a different one.");
+    expect(plainModelError("the model server answered 403", 403)).toBe("The model did not accept the key it was given. Check it, or run /model to connect a different one.");
+    for (const status of [500, 502, 503, 529]) expect(plainModelError("the model endpoint reported an error: Overloaded", status)).toBe("The model did not answer properly just now. Try again in a moment.");
+    expect(plainModelError("the model endpoint answered 404: no such model", 404)).toBe("The model endpoint answered 404: no such model");
+    expect(plainModelError("Raphael sent back nothing. Try again or pick another model.")).toBe("Raphael sent back nothing. Try again or pick another model.");
+    expect(plainModelError("the model returned an empty answer")).toBe("The model returned an empty answer");
+  });
+  test("a status that is only in the words is never read from them", () => {
+    expect(plainModelError("the tool answered 401 lines")).toBe("The tool answered 401 lines");
+    expect(plainModelError("the build answered 503 times")).toBe("The build answered 503 times");
+  });
+  test("the error event carries the status to the screen", () => {
+    const r = rig();
+    r.send({ ev: "user", qid: "q", text: "x" }, { ev: "error", msg: "the model endpoint answered 401: Incorrect API key provided.", status: 401 }, { ev: "done", stop: "error" });
+    expect(r.shown()).toContain("The model did not accept the key it was given. Check it, or run /model to connect a different one.");
+  });
+  test("words that only sound like the network are never taken for it: the engine has already put a real network fault in plain words", () => {
+    expect(plainModelError("fetch failed")).toBe("Fetch failed");
+    expect(plainModelError("undefined is not an object (evaluating 'network.socket')")).toBe("Undefined is not an object (evaluating 'network.socket')");
   });
   test("anything navvied does not recognise is still shown, as a sentence", () => {
     expect(plainModelError("raphael did not answer")).toBe("Raphael did not answer");
@@ -507,3 +532,51 @@ describe("a message with a picture or a file attached", () => {
   });
 });
 
+
+describe("a conversation opened again", () => {
+  const turn: EngineEvent[] = [
+    { ev: "user", qid: "q1", text: "look at my home folder" },
+    { ev: "taken", qid: "q1" },
+    { ev: "text", text: "Looking.\n" },
+    { ev: "tool", id: "t1", name: "Bash", status: "running", input: { command: "ls -la", description: "List home directory contents" } },
+    { ev: "tool", id: "t1", name: "Bash", status: "running", live: "total 8\n" },
+    { ev: "tool", id: "t1", name: "Bash", status: "done", output: "total 8\nnotes.txt\nplan.md", code: 1, ms: 40, startedAt: 1000, input: { command: "ls -la", description: "List home directory contents" } },
+    { ev: "tool", id: "t2", name: "Agent", status: "running", input: { description: "Look through the notes", prompt: "look" } },
+    { ev: "tool", id: "t2.1", name: "Grep", status: "running", input: { pattern: "todo", path: "notes.txt" }, parent: "t2" },
+    { ev: "tool", id: "t2.1", name: "Grep", status: "done", output: "notes.txt:1:todo", ms: 5, startedAt: 1050, parent: "t2" },
+    { ev: "tool", id: "t2", name: "Agent", status: "done", output: "found them", ms: 90, startedAt: 1045 },
+    { ev: "tool", id: "t3", name: "Edit", status: "running", input: { file_path: "/work/shop/notes.txt", old_string: "todo", new_string: "done" } },
+    { ev: "tool", id: "t3", name: "Edit", status: "done", output: "Edited notes.txt at line 1", ms: 3, startedAt: 1140 },
+    { ev: "text", text: "All of it is in **notes.txt**." },
+    { ev: "done", stop: "end_turn" },
+  ];
+
+  for (const steps of ["list", "all"] as const) {
+    test(`draws each saved step exactly as it was drawn live: its command, what it printed, how it ended, and a helper's steps under the helper (${steps})`, () => {
+      const live = rig({ steps });
+      live.send(...turn);
+      const dir = tempDir();
+      try {
+        const j = new Journal(dir);
+        j.record({ ev: "session", id: "s1" } as never);
+        for (const e of turn) j.record(e);
+        const again = rig({ steps });
+        again.send({ ev: "loaded", id: "s1", items: j.items("s1")! });
+        expect(again.shown()).toBe(live.shown());
+        expect(again.shown()).toContain("List home directory contents failed");
+        expect(again.shown()).toContain("exit 1");
+        expect(again.shown()).toContain("│ Searched for todo");
+        expect(again.presenter.steps).toEqual(live.presenter.steps);
+        expect(again.presenter.steps[0]).toMatchObject({ title: "List home directory contents", mark: "✗", input: "ls -la", output: "total 8\nnotes.txt\nplan.md", ms: 40 });
+      } finally { remove(dir); }
+    });
+  }
+
+  test("a group of saved steps says how long it took by the engine's clock, not how long drawing them took", () => {
+    const r = rig();
+    r.send(...turn);
+    const header = r.lines().find((l) => l.includes("└"))!;
+    expect(header).toContain("0.1 s");
+    expect(header).not.toContain("<0.1 s");
+  });
+});

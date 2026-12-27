@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { DEFAULT_SANDBOX, Jobs, Sandbox, defaultTools, sandboxAbility } from "../src/index.ts";
+import { handChild, handStdio } from "../src/sandbox/index.ts";
 import { refused } from "../src/sandbox/lookout.ts";
 import { HOOK_MS, hook, removeTree } from "../../protocol/test/support/cleanup.ts";
 import { until } from "./helpers.ts";
@@ -33,7 +34,8 @@ function confined(command: string, box: Sandbox = sandbox): Promise<{ code: numb
   if (!launch.confined) throw new Error(`not confined: ${launch.line}`);
   const env = { ...process.env, HOME: base, ...(launch.look ? { NAVVIED_LOOK: launch.look.dir, PATH: `${launch.look.bin}${delimiter}${process.env.PATH}` } : {}) };
   return new Promise((done) => {
-    const child = spawn(launch.argv[0]!, launch.argv.slice(1), { cwd: project, env, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(launch.argv[0]!, launch.argv.slice(1), { cwd: project, env, stdio: handStdio<["ignore", "pipe", "pipe"]>(["ignore", "pipe", "pipe"], launch) });
+    handChild(child, launch);
     let out = "";
     child.stdout!.on("data", (d) => { out += d; });
     child.stderr!.on("data", (d) => { out += d; });

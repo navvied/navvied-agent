@@ -42,7 +42,7 @@ describe("a page becomes text a small model can read", () => {
     answer = (url) => (url.pathname === "/old" ? new Response(null, { status: 301, headers: { location: "https://docs.example.com/new" } }) : html("<html><body><main><p>Hi</p></main></body></html>"));
     await fetchIt("https://docs.example.com/old");
     expect(asked.map((a) => new URL(a.url).pathname)).toEqual(["/old", "/new"]);
-    for (const a of asked) expect(a.agent, a.url).toMatch(/^navvied\/\d+\.\d+\.\d+ \(https:\/\/navvied\.com\)$/);
+    for (const a of asked) expect(a.agent, a.url).toMatch(/^navvied\/\d+(?:\.\d+){2,3} \(https:\/\/navvied\.com\)$/);
   });
 
   test("a long page is cut at a paragraph, the end of the answer says which characters and the exact call that reads on, and reading on costs no visit", async () => {
@@ -139,6 +139,15 @@ describe("what goes wrong shows the next call", () => {
     expect(await fetchIt("not an address")).toBe('Error: that is not a valid URL. Retry: WebFetch {"url":"https://example.com/page"}');
     web.fetch = async () => { throw new DOMException("timed out", "TimeoutError"); };
     expect(await fetchIt("https://slow.example.com/")).toBe("Error: no answer in 20 s. Try again, or another address.");
+  });
+  test("a site that cannot be reached is told from the error's code; a bug of our own is thrown on in its own words", async () => {
+    web.fetch = async () => { throw Object.assign(new TypeError("ECONNREFUSED: Unable to connect. Is the computer able to access the url?"), { code: "ECONNREFUSED" }); };
+    expect(await fetchIt("https://down.example.com/")).toStartWith("Error: That site could not be reached from this network.");
+    const bug = new TypeError("undefined is not an object (evaluating 'init.headers')");
+    web.fetch = async () => { throw bug; };
+    await expect(fetchIt("https://up.example.com/")).rejects.toBe(bug);
+    web.fetch = async () => { throw new Error("Unable to connect. Is the computer able to access the url?"); };
+    await expect(fetchIt("https://words.example.com/")).rejects.toThrow("Unable to connect");
   });
 });
 

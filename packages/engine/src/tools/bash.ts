@@ -1,6 +1,8 @@
 import { PASSED_CHECKS, PassedChecks } from "../passed-checks.ts";
+import { checkRun } from "../declared-checks.ts";
+import { staleByCommand } from "../memory.ts";
 import { ChildEnv } from "../process-start.ts";
-import type { Launch } from "../sandbox/index.ts";
+import type { Hand, Launch } from "../sandbox/index.ts";
 import { existsSync, readFileSync } from "node:fs";
 import { wrote } from "./file-state.ts";
 import { printedFiles } from "./shell-reads.ts";
@@ -20,6 +22,7 @@ const SCRIPT_RUNNER = `__nv_s=$${SCRIPT_VAR}; unset ${SCRIPT_VAR}; eval "$__nv_s
 const remembers = shell.name === "bash";
 
 const SILENCE_SECONDS = 45;
+const INTERRUPTED = "[interrupted]";
 
 export const bash: Tool = {
   name: "Bash",
@@ -32,7 +35,7 @@ export const bash: Tool = {
       cwd: { type: "string" },
       description: { type: "string" },
       timeout: { type: "number", description: "seconds without output, 45 if not given" },
-      run_in_background: { type: "boolean", description: "keep it running as a job" },
+      run_in_background: { type: "boolean", description: "keep running as a job" },
       notify: { type: "string", description: "text that wakes me, or off" },
       interactive: { type: "boolean", description: "type to it with BashInput" },
     },
@@ -46,6 +49,8 @@ async function runOne(a: Record<string, unknown>, ctx: ToolContext): Promise<str
   {
     const command = str(a.command);
     if (!command.trim()) return `Error: empty command, nothing was run. Retry: ${example({ command: "ls -la" })}`;
+    await ctx.sandbox?.free(ctx.signal);
+    if (ctx.signal?.aborted) return INTERRUPTED;
     let where: ReturnType<typeof localBackend.prepare>;
     const keep = remembers && ctx.shell && (!ctx.backend || ctx.backend.id === "local") ? ctx.shell : undefined;
     const explicit = a.cwd !== undefined && a.cwd !== "";
@@ -69,18 +74,18 @@ async function runOne(a: Record<string, unknown>, ctx: ToolContext): Promise<str
     const look = (base: Readonly<Record<string, string | undefined>>): Record<string, string> => { const l = current(); return l.confined && l.look ? { NAVVIED_LOOK: l.look.dir, PATH: `${l.look.bin}${delimiter}${base.PATH ?? process.env.PATH ?? ""}` } : {}; };
     const scriptEnv = (): Record<string, string> | undefined => { const e: Record<string, string> = { ...(hidden ? { [SCRIPT_VAR]: given } : {}), ...look(ctx.env?.vars ?? process.env) }; return Object.keys(e).length ? e : undefined; };
     const current = (): Launch => launch;
-    const guarded = (): boolean => { const l = current(); return l.confined && l.guarded; };
+    const hand = (): Hand | undefined => { const l = current(); return l.confined ? l : undefined; };
     const withLine = (text: string): string => { const l = current().line; return l ? `${text}\n${l}` : text; };
     if (a.interactive === true || a.run_in_background === true) ctx.jobs.forgetFinished();
     if (a.interactive === true) {
       if (ctx.backend && ctx.backend.id !== "local") return `Error: a program you type to runs on this computer only, and commands are set to run elsewhere. Retry without interactive: ${example({ command })}`;
-      const job = ctx.jobs.start(argv(false), where.cwd, str(a.description) || command.slice(0, 80), scriptEnv(), true, undefined, guarded());
+      const job = ctx.jobs.start(argv(false), where.cwd, str(a.description) || command.slice(0, 80), scriptEnv(), true, undefined, hand());
       ctx.report?.({ background: true });
       return withLine(`Started ${job.id}, a program you can type to. See what it prints with BashOutput (job_id "${job.id}", wait 2), type to it with BashInput, stop it with KillShell.`);
     }
     if (a.run_in_background === true) {
       const notify = str(a.notify).trim();
-      const job = ctx.jobs.start(argv(false), where.cwd, str(a.description) || command.slice(0, 80), scriptEnv(), false, notify || undefined);
+      const job = ctx.jobs.start(argv(false), where.cwd, str(a.description) || command.slice(0, 80), scriptEnv(), false, notify || undefined, hand());
       ctx.report?.({ background: true });
       const read = `BashOutput (job_id "${job.id}") reads what it prints, and KillShell stops it.`;
       const wake = !ctx.jobs.wakes ? `Read what it prints with BashOutput (job_id "${job.id}"), stop it with KillShell.` : notify === "off" ? `It will not wake you. ${read}` : `You are woken when it ends${notify ? ` or prints a line with "${notify.slice(0, 60)}"` : ""}: do other work or answer, do not poll. ${read}`;
@@ -89,23 +94,23 @@ async function runOne(a: Record<string, unknown>, ctx: ToolContext): Promise<str
     const seconds = Math.min(Math.max(1, num(a.timeout, SILENCE_SECONDS)), 600);
     let handedOn: string | undefined;
     const title = str(a.description) || command.slice(0, 80);
-    const r = await run(argv(keep !== undefined && !explicit), { cwd: where.cwd, signal: ctx.signal, idleMs: seconds * 1000, timeoutMs: 600_000, guarded: guarded(), onSpawn: (child) => { if (current().confined) child.once("exit", ctx.jobs.track(child.pid)); }, env: (ctx.env ?? ChildEnv.scrubbed()).with(scriptEnv()), ...(ctx.live ? { onChunk: ctx.live } : {}), onTimeout: (child, printed) => { handedOn = ctx.jobs.adopt(child, title, printed).id; return true; }, onLeft: (child, code, printed) => { handedOn = ctx.jobs.adoptLeft(child, code, title, printed).id; return true; } });
+    const r = await run(argv(keep !== undefined && !explicit), { cwd: where.cwd, signal: ctx.signal, idleMs: seconds * 1000, timeoutMs: 600_000, hand: hand(), onSpawn: (child) => { if (current().confined) child.once("exit", ctx.jobs.track(child.pid)); }, env: (ctx.env ?? ChildEnv.scrubbed()).with(scriptEnv()), ...(ctx.live ? { onChunk: ctx.live } : {}), onTimeout: (child, printed) => { handedOn = ctx.jobs.adopt(child, title, printed).id; return true; }, onLeft: (child, code, printed) => { handedOn = ctx.jobs.adoptLeft(child, code, title, printed).id; return true; } });
     const budget = outputBudget(ctx.window);
     const cleaned = cleanOutput(r.output);
     const full = redact(cleaned).trimEnd();
     if (r.code === 0 && !r.adopted && !r.interrupted && !r.timedOut && full.length <= budget && !r.file && full === cleaned.trimEnd() && (!ctx.backend || ctx.backend.id === "local")) {
-      for (const f of printedFiles(command, where.cwd)) { try { place(ctx, f); wrote(ctx, f, readFileSync(f)); } catch { /* outside the folder this conversation may use, or gone: not a read */ } }
+      for (const f of printedFiles(command, where.cwd)) { try { place(ctx, f); wrote(ctx, f, readFileSync(f)); } catch {} }
     }
     ctx.report?.({ code: r.code, truncated: full.length > budget, timedOut: r.timedOut && !r.adopted, ...(r.adopted ? { background: true } : {}) });
     const saved = ctx.root ? undefined : r.file ?? (full.length > budget ? spill(full) : undefined);
     const body = clip(full, budget, 0.3) + (saved ? `\n[the whole output is saved in ${saved}: read the part you need with Read]` : "");
-    if (r.interrupted) return `${body}\n[interrupted]`;
+    if (r.interrupted) return `${body}\n${INTERRUPTED}`;
     if (r.adopted && handedOn && r.ranOut === "left") return withLine([body, r.code === 0 ? "" : `[exit ${r.code}]`, `[what the command started with & still runs as ${handedOn}: BashOutput job_id "${handedOn}" shows what it prints, KillShell stops it]`].filter(Boolean).join("\n"));
     if (r.adopted && handedOn) return withLine(`${body}${body ? "\n" : ""}[still running as ${handedOn} after ${r.ranOut === "time" ? "10 minutes" : `${seconds}s without output`}: BashOutput job_id "${handedOn}" shows what it prints next (until:"text" waits for a line), KillShell stops it]`);
     const ran = current();
     const denied = ran.confined && r.code !== 0 ? ran.denial(full, where.cwd) : undefined;
     if (denied) ctx.report?.({ denied });
-        if (r.code === 0) ctx.keep?.(PASSED_CHECKS, () => new PassedChecks()).add(command);
+    if (r.code === 0 || (r.code !== null && !r.timedOut && !denied)) noteCheck(ctx, command, r.code === 0);
     const said = r.code === 0 ? maskedNote(command, r.code, full) : `[${r.code === null && r.signal ? r.signal : `exit ${r.code}`}${exitNote(command, r.code, full, r.signal)}]`;
     const moved = keep && !explicit ? whereNow(keep, ctx.cwd) : "";
     const lines = [body, moved, said, current().line].filter(Boolean);
@@ -189,3 +194,10 @@ export const killShell: Tool = {
     return v ? `${v.id} is ${before === "running" ? "stopping" : v.status}.` : unknownJob(id, ctx.jobs);
   },
 };
+
+function noteCheck(ctx: ToolContext, command: string, passed: boolean): void {
+  if (passed || !ctx.checks) return;
+  ctx.keep?.(PASSED_CHECKS, () => new PassedChecks()).failed(command, ctx.checks);
+  const run = checkRun(command, ctx.checks);
+  if (ctx.memory && run?.alone) staleByCommand(ctx.memory, run.check);
+}

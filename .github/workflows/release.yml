@@ -15,9 +15,9 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.4
-      - name: The tag must match the version in the code
-        run: test "v$(bun -p "require('./packages/cli/package.json').version")" = "$GITHUB_REF_NAME"
       - run: bun install --frozen-lockfile
+      - name: The tag must match the version in the code
+        run: bun packages/desktop/scripts/release-version.ts check "$GITHUB_REF_NAME"
       - name: Run the tests
         shell: bash
         run: |
@@ -32,7 +32,7 @@ jobs:
           mkdir dist
           bun packages/desktop/scripts/release-assets.ts targets > "$RUNNER_TEMP/targets"
           while read -r target ext; do
-            bun build --compile --target="bun-$target" packages/cli/src/main.ts --outfile "dist/navvied-$target$ext"
+            bun run build:cli --target="bun-$target" --outfile "dist/navvied-$target$ext"
           done < "$RUNNER_TEMP/targets"
           (cd dist && sha256sum navvied-* > SHA256SUMS)
           cp install.sh install.ps1 dist/

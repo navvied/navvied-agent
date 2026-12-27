@@ -3,6 +3,7 @@ import { chmodSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { HOOK_MS, hook, removeTree } from "../../protocol/test/support/cleanup.ts";
+import { shippedEval } from "../../protocol/test/support/shipped.ts";
 import { McpClient } from "../src/mcp.ts";
 import { ChildEnv, spawn, type ChildProcess } from "../src/process-start.ts";
 import { launch } from "../src/tools/browser/launch.ts";
@@ -24,10 +25,14 @@ const WAYS_AROUND: readonly RegExp[] = [
   /\b(import|require)\s*\(\s*["'`]bun["'`]\s*\)/,
 ];
 const startsByItself = (source: string): boolean => { const code = source.replace(TYPE_ONLY_IMPORT, ""); return WAYS_AROUND.some((way) => way.test(code)); };
-const productFiles = (): string[] => PRODUCT.flatMap((p) => sources(join(ROOT, p, "src"))).map((f) => relative(ROOT, f).replaceAll("\\", "/")).filter((f) => !f.endsWith("web-assets.ts"));
+const productFiles = (): string[] => [...PRODUCT.flatMap((p) => sources(join(ROOT, p, "src"))), ...shippedEval(ROOT)].map((f) => relative(ROOT, f).replaceAll("\\", "/")).filter((f) => !f.endsWith("web-assets.ts"));
 const textOf = (file: string): string => readFileSync(join(ROOT, file), "utf8");
 
 describe("programs are started through one door", () => {
+  test("the eval code inside the program is checked with the rest of it", () => {
+    expect(productFiles()).toEqual(expect.arrayContaining(["eval/src/unasked.ts", "eval/src/run.ts", "eval/src/workspace.ts"]));
+  });
+
   test("the check itself sees every way of starting a process, and lets a type-only import pass", () => {
     const around = [
       'import { spawn } from "child_process";', "import { spawn } from 'node:child_process';", 'export { execSync } from "node:child_process";', 'const cp = await import("node:child_process");', 'const cp = require(`child_process`);',
@@ -44,7 +49,7 @@ describe("programs are started through one door", () => {
   });
 
   test("only navvied starting itself is handed this program's whole environment", () => {
-    expect(productFiles().filter((f) => textOf(f).includes("forNavvied(")).sort()).toEqual(["cli/src/reach-engine.ts", ONE_DOOR].sort());
+    expect(productFiles().filter((f) => textOf(f).includes("forNavvied(")).sort()).toEqual(["cli/src/engine-log.ts", "cli/src/reach-engine.ts", ONE_DOOR].sort());
   });
 
   test("a whole process environment is not accepted as an addition: the type check refuses it", () => {

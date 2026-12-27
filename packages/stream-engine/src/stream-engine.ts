@@ -1,19 +1,15 @@
-/**
- * An engine that drives an external agent process instead of running its own loop — for example a vendor command-line
- * agent the user has already signed in to with their subscription. The login belongs to that program; this adapter never
- * sees or stores a token. It speaks the navvied protocol to the front-end and the agent's JSON-line stream to the process.
- */
 import { ChildEnv, bunSpawn, OriginBook, OriginWatch, ConversationGate, joinedOrigins, originsOf } from "@navvied/engine";
 import { StepClock } from "./step-clock.ts";
-import { LineSplitter, RecentIds, type Command, type Effort, type EngineEvent, type ModelInfo, type PermMode, type PromptCommand } from "@navvied/protocol";
-import { ALLOW, ALLOW_ALWAYS, DENY, EDIT, approvalChange, approvalOptions, fromOutsideName, hardBlock, judge, launch, secretsNow, withOrigin, type AgentEngine, type Rules } from "@navvied/engine";
+import { LineSplitter, RecentIds, type Command, type Effort, type EngineEvent, type ModelInfo, type PermMode, type PromptCommand, type PromptFrom } from "@navvied/protocol";
+import { ALLOW, ALLOW_ALWAYS, DENY, EDIT, approvalChange, approvalOptions, onceOptions, fromOutsideName, hardBlock, judge, launch, secretsNow, withOrigin, type AgentEngine, type OwnFolders, type Rules } from "@navvied/engine";
 import { AskServer, type AskReply, type AskedCall } from "./ask-channel.ts";
 import { buildArgv } from "./argv.ts";
 import { Translator } from "./translate.ts";
 import { Lending, type Lend } from "./lending.ts";
 import { writeMcpConfig, type McpConfigFile } from "./mcp-config-file.ts";
+import { TurnContext, type TurnSource } from "./turn-context.ts";
+import { ProgramSteps, turnNotEnded } from "./program-steps.ts";
 
-/** The id of the choice that leaves the model to the program itself: no model flag is given. */
 export const DEFAULT_MODEL = "default";
 
 export interface StreamEngineOptions {
@@ -22,40 +18,34 @@ export interface StreamEngineOptions {
   bornOf?: readonly string[];
   args?: string[];
   model?: string;
-  /** The models a person can switch to; `id` is what the program is given after its model flag. */
   models?: ModelInfo[];
-  /** The effort levels the program accepts; none when it has no such setting. */
   efforts?: Effort[];
-  /** The entry of the configuration this engine was made for: with no list of models, it is the one model every window is told is in use. */
   entry?: { id: string; name: string };
   cwd: string;
   window: number;
   emit: (event: EngineEvent) => void;
   sessionId?: string;
   persona?: string;
-  /** A command the program runs before each of its tools. */
   guard?: string;
-  /** The person's permission rules, which the hook's questions are judged by (with the mode). */
   rules?: Rules;
   env?: Record<string, string>;
   signIn?: readonly string[];
   base?: NodeJS.ProcessEnv;
-  /** How long to wait for the agent to stop after a cancel before killing it (ms, default 5000). */
   cancelGraceMs?: number;
   heartbeatMs?: number;
   gate?: ConversationGate;
   lend?: Lend;
+  context?: TurnSource;
+  trusted?: () => boolean;
+  own?: (conversation: string) => OwnFolders;
 }
 
 type Child = Bun.Subprocess<"pipe", "pipe", "pipe">;
 
-/** The call the engine makes of its own guard before it starts a program, to see that the guard starts and answers on this computer. */
 export const GUARD_PROBE = "navvied-guard-probe";
 
-/** The tools of the program that only look, so a mode that asks about everything else does not ask about them. */
 const READ_ONLY = new Set(["Read", "Glob", "Grep", "LS", "NotebookRead", "WebFetch", "WebSearch", "TodoWrite", "BashOutput"]);
 
-/** What a card says the program is about to do. */
 function titleOf(name: string, args: Record<string, unknown>): string {
   const text = (v: unknown): string => (typeof v === "string" ? v.split("\n")[0]!.slice(0, 200) : "");
   if (name === "Bash") return `Run ${text(args.command)}`;
@@ -70,10 +60,15 @@ export class StreamEngine implements AgentEngine {
   #sessionId: string;
   readonly #o: StreamEngineOptions;
   readonly #tr: Translator;
+  readonly #context: TurnContext;
+  #programTurn = false;
+  #epoch = 0;
+  #writes: Promise<void> = Promise.resolve();
+  #ending: Promise<void> = Promise.resolve();
+  #closingTurn = false;
   #child: Child | undefined;
-  /** The program was started and has not said anything yet. */
   #starting = false;
-  #running: { mode: PermMode; effort: Effort | undefined; model: string | undefined } | undefined;
+  #running: { mode: PermMode; effort: Effort | undefined; model: string | undefined; trusted: boolean } | undefined;
   #model: string | undefined;
   #effort: Effort | undefined;
   #busy = false;
@@ -86,17 +81,17 @@ export class StreamEngine implements AgentEngine {
   #mcpConfig: McpConfigFile | undefined;
   #endsAfterTurn = false;
   readonly #qids = new RecentIds();
-  /** uuids of messages written to the agent whose echo (`taken`) has not come back yet */
   #pending = new Set<string>();
-  #prompts = new Map<string, { qid: string; text: string; images: number }>();
+  #prompts = new Map<string, { qid: string; text: string; images: number; from?: PromptFrom }>();
   #waiters: (() => void)[] = [];
   #stderr = "";
   #killTimer: ReturnType<typeof setTimeout> | undefined;
   #heartbeat: ReturnType<typeof setInterval> | undefined;
   #closed = false;
   readonly #clock = new StepClock();
-  readonly #ask = new AskServer((call, gone) => this.#decide(call, gone));
-  /** The guard has been seen to start and answer: until then the program is not started. */
+  readonly #ask = new AskServer((call, gone) => this.#decided(call, gone));
+  readonly #steps = new ProgramSteps(() => this.#lending.tools);
+  #cancelledWhileClosing = false;
   #guardOk = false;
 
   constructor(opts: StreamEngineOptions) {
@@ -107,12 +102,13 @@ export class StreamEngine implements AgentEngine {
     this.#lending = new Lending(opts.lend, () => this.#refusal());
     this.#sessionId = opts.sessionId ?? "";
     this.#model = opts.model;
-    this.#tr = new Translator({ window: opts.window, onTaken: (uuid) => {
+    this.#context = new TurnContext(opts.context, opts.cwd, opts.window);
+    this.#tr = new Translator({ window: opts.window, onCompacted: () => this.#context.forget(), onTaken: (uuid) => {
       this.#pending.delete(uuid);
       const p = this.#prompts.get(uuid);
       if (!p) return;
       this.#prompts.delete(uuid);
-      this.#emit({ ev: "user", qid: p.qid, text: p.text, ...(p.images ? { images: p.images } : {}) });
+      this.#emit({ ev: "user", qid: p.qid, text: p.text, ...(p.images ? { images: p.images } : {}), ...(p.from ? { from: p.from } : {}) });
     } });
     const every = opts.heartbeatMs ?? 15_000;
     if (every > 0) { this.#heartbeat = setInterval(() => { if (this.#busy) this.#emit({ ev: "alive" }); }, every); this.#heartbeat.unref?.(); }
@@ -203,11 +199,10 @@ export class StreamEngine implements AgentEngine {
     this.#ask.close();
     if (this.#heartbeat) clearInterval(this.#heartbeat);
     if (this.#killTimer) clearTimeout(this.#killTimer);
-    try { this.#child?.kill("SIGKILL"); } catch { /* already gone */ }
+    try { this.#child?.kill("SIGKILL"); } catch {  }
     this.#settle();
   }
 
-  /** Messages written to the program that it never took: windows are told, so they do not show them as waiting for ever. */
   #dropPending(): void {
     const qids = [...this.#pending].flatMap((uuid) => { const q = this.#prompts.get(uuid)?.qid; return q ? [q] : []; });
     this.#pending.clear();
@@ -218,13 +213,10 @@ export class StreamEngine implements AgentEngine {
     if (cmd.qid && !this.#qids.isNew(cmd.qid)) return;
     const mode: PermMode = cmd.mode ?? this.#mode;
     const effort = cmd.effort ?? this.#effort;
-    // The mode and effort are process flags: change them only between turns, by restarting the agent on the same session.
-    if (!this.#busy && this.#child && (mode !== this.#running?.mode || effort !== this.#running?.effort || this.#model !== this.#running?.model)) this.#stopChild();
+    if (!this.#busy && this.#child && (mode !== this.#running?.mode || effort !== this.#running?.effort || this.#model !== this.#running?.model || this.#trusted() !== this.#running?.trusted)) this.#stopChild();
     if (cmd.mode) this.#gate.mode.choose(mode, origins);
     this.#effort = effort;
 
-    // A program is not started until its guard has been seen to work on this computer: a guard that cannot start is, to the program, an error
-    // that does not stop the tool, so nothing would stand in the way. That is checked once; messages that come meanwhile wait their turn.
     if (!this.#child && this.#o.guard && !this.#guardOk) {
       this.#busy = true;
       this.#checked = this.#checked.then(async () => {
@@ -249,23 +241,47 @@ export class StreamEngine implements AgentEngine {
 
   #checked: Promise<void> = Promise.resolve();
 
+  #trusted(): boolean { return this.#o.trusted?.() === true; }
+
   #sendPrompt(cmd: PromptCommand, origins: readonly string[]): void {
     if (!this.#child && !this.#start()) { this.#busy = false; this.#settle(); return; }
     const uuid = crypto.randomUUID();
-    if (this.#lending.tools) this.#lending.tools.programHeard(cmd.text, origins);
-    else this.#gate.outside.say(cmd.text);
     this.#tr.expect(uuid, cmd.qid);
-    if (cmd.qid) { this.#prompts.set(uuid, { qid: cmd.qid, text: cmd.text, images: cmd.images?.length ?? 0 }); this.#emit({ ev: "queued", qid: cmd.qid, text: cmd.text, ...(cmd.images?.length ? { images: cmd.images.length } : {}) }); }
+    if (cmd.qid) { this.#prompts.set(uuid, { qid: cmd.qid, text: cmd.text, images: cmd.images?.length ?? 0, ...(cmd.from ? { from: cmd.from } : {}) }); this.#emit({ ev: "queued", qid: cmd.qid, text: cmd.text, ...(cmd.images?.length ? { images: cmd.images.length } : {}), ...(cmd.from ? { from: cmd.from } : {}) }); }
     this.#pending.add(uuid);
     this.#busy = true;
-    const content = [...(cmd.text ? [{ type: "text", text: cmd.text }] : []), ...(cmd.images ?? []).map(imageBlock)];
-    this.#write({ type: "user", uuid, message: { role: "user", content } });
+    const epoch = this.#epoch;
+    this.#writes = this.#writes.then(async () => {
+      await this.#ending;
+      if (!this.#stillWanted(epoch, uuid)) return;
+      this.#heard(cmd, origins);
+      const context = await this.#context.changed(cmd.text);
+      if (!this.#stillWanted(epoch, uuid)) return;
+      const content = [...(context ? [{ type: "text", text: context }] : []), ...(cmd.text ? [{ type: "text", text: cmd.text }] : []), ...(cmd.images ?? []).map(imageBlock)];
+      this.#programTurn = true;
+      this.#write({ type: "user", uuid, message: { role: "user", content } });
+    });
+  }
+
+  #stillWanted(epoch: number, uuid: string): boolean { return epoch === this.#epoch && !this.#tr.interrupting && this.#pending.has(uuid); }
+
+  #heard(cmd: PromptCommand, origins: readonly string[]): void {
+    if (this.#lending.tools) this.#lending.tools.programHeard(cmd.text, origins, cmd);
+    else { this.#gate.outside.say(cmd.text); if (cmd.from) this.#gate.outside.note(cmd.text, cmd.from.name); }
+  }
+
+  #endUnwritten(): void {
+    this.#endHostTurn();
+    this.#epoch++;
+    this.#dropPending();
+    this.#emit({ ev: "done", stop: "cancelled" });
+    this.#busy = false;
+    this.#settle();
   }
 
   #useModel(id: string): void {
     if (!this.#o.models?.length) { this.#emit({ ev: "error", msg: "This engine has only one model." }); return; }
     if (!this.#o.models.some((m) => m.id === id)) { this.#emit({ ev: "error", msg: `There is no model "${id}".` }); return; }
-    // Chosen at once; a turn that is being answered finishes with the model it started with, and the next message uses the new one.
     this.#model = id === DEFAULT_MODEL ? undefined : id;
     this.#announce();
   }
@@ -280,9 +296,11 @@ export class StreamEngine implements AgentEngine {
     this.#gate.approvals.denyAll();
     this.#lending.tools?.handle({ cmd: "cancel" });
     if (!this.#busy || !this.#child) return;
+    if (this.#closingTurn) { this.#cancelledWhileClosing = true; return; }
+    if (!this.#programTurn) { this.#endUnwritten(); return; }
     this.#tr.interrupting = true;
     this.#write({ type: "control_request", request_id: crypto.randomUUID(), request: { subtype: "interrupt" } });
-    this.#killTimer = setTimeout(() => { try { this.#child?.kill("SIGKILL"); } catch { /* gone */ } }, this.#o.cancelGraceMs ?? 5000);
+    this.#killTimer = setTimeout(() => { try { this.#child?.kill("SIGKILL"); } catch {  } }, this.#o.cancelGraceMs ?? 5000);
   }
 
   #handed(): ChildEnv { return ChildEnv.scrubbed(this.#o.base ?? process.env, this.#o.signIn ? { keep: this.#o.signIn } : {}).with(this.#o.env); }
@@ -297,8 +315,9 @@ export class StreamEngine implements AgentEngine {
     this.#endLending();
     const lent = this.#lending.open();
     this.#mcpConfig = lent && writeMcpConfig(lent);
-    const persona = this.#lending.persona(this.#o.persona);
+    const persona = this.#lending.persona(this.#o.persona), trusted = this.#trusted();
     const argv = buildArgv({
+      trusted,
       ...(this.#mcpConfig ? { mcpConfig: this.#mcpConfig.path } : {}),
       command: this.#o.command, ...(this.#o.args ? { args: this.#o.args } : {}), ...(this.#model ? { model: this.#model } : {}),
       mode: this.#mode, ...(this.#effort ? { effort: this.#effort } : {}), ...(this.#sessionId ? { resume: this.#sessionId } : {}),
@@ -314,9 +333,8 @@ export class StreamEngine implements AgentEngine {
       return false;
     }
     this.#child = child;
-    this.#running = { mode: this.#mode, effort: this.#effort, model: this.#model };
+    this.#running = { mode: this.#mode, effort: this.#effort, model: this.#model, trusted };
     this.#stderr = "";
-    // The program is starting: until it says anything, the person is told so (then "thinking" begins), as when a conversation is opened on a new machine.
     this.#starting = true;
     this.#emit({ ev: "phase", name: "starting" });
     void this.#read(child);
@@ -325,28 +343,25 @@ export class StreamEngine implements AgentEngine {
     return true;
   }
 
-  /**
-   * Runs the guard once the way the program will (through a shell, with the engine's address in the environment) with a call of no consequence,
-   * and says why not if it cannot start, ends with an error, or does not answer in time. Nothing is allowed by it: the engine answers that call "say nothing".
-   */
   async #checkGuard(): Promise<string | undefined> {
     const shell = process.platform === "win32" ? (Bun.which("bash") ? ["bash", "-c"] : ["cmd", "/d", "/s", "/c"]) : ["sh", "-c"];
     let child: Bun.Subprocess<Uint8Array, "pipe", "pipe">;
     try {
       child = bunSpawn([...shell, this.#o.guard!], { cwd: this.#o.cwd, env: this.#handed().with(this.#ask.listen()), stdin: new TextEncoder().encode(JSON.stringify({ tool_name: GUARD_PROBE, tool_input: {}, cwd: this.#o.cwd })), stdout: "pipe", stderr: "pipe" });
     } catch (e) { return e instanceof Error ? e.message : String(e); }
-    const timer = setTimeout(() => { try { child.kill(); } catch { /* gone */ } }, 20_000);
+    const timer = setTimeout(() => { try { child.kill(); } catch {  } }, 20_000);
     const [out, err, code] = await Promise.all([new Response(child.stdout as ReadableStream).text(), new Response(child.stderr as ReadableStream).text(), child.exited]);
     clearTimeout(timer);
     if (code === 0 && !out.trim()) return undefined;
     return (err.trim().split("\n").pop() || out.trim().split("\n").pop() || `it ended with code ${code}`).slice(0, 300);
   }
 
-  /**
-   * What a program's hook asks before each tool it runs: judged by the same rules as the built-in engine's (`judge`), and where the person is
-   * to be asked, asked in the same card with the same answers. A tool that is let through is said so out loud, which is what lets the program
-   * run it without asking itself; in Plan and Bypass the program's own mode stays in charge and nothing is said.
-   */
+  async #decided(call: AskedCall, gone: AbortSignal): Promise<AskReply> {
+    const reply = await this.#decide(call, gone);
+    if (typeof call.tool_use_id === "string") { if (reply.decision === "deny") this.#steps.refused(call.tool_use_id); else this.#steps.allowed(call.tool_use_id); }
+    return reply;
+  }
+
   async #decide(call: AskedCall, gone: AbortSignal): Promise<AskReply> {
     const asked = typeof call.tool_name === "string" ? call.tool_name : "";
     if (asked === GUARD_PROBE) return { decision: "pass" };
@@ -358,7 +373,7 @@ export class StreamEngine implements AgentEngine {
     const mode = this.#mode;
     const settled: AskReply = mode === "plan" || mode === "bypass" ? { decision: "pass" } : { decision: "allow" };
     this.#gate.outside.record(name, args, cwd);
-    const judged = judge({ mode, tool: { name, readOnly: READ_ONLY.has(asked) }, args, cwd, rules: this.#o.rules, allowed: this.#gate.allowed, knownUrl: () => true, outside: this.#gate.outside, secrets: secretsNow });
+    const judged = judge({ mode, tool: { name, readOnly: READ_ONLY.has(asked) }, args, cwd, rules: this.#o.rules, allowed: this.#gate.allowed, knownUrl: () => true, outside: this.#gate.outside, secrets: secretsNow, own: this.#o.own?.(this.#sessionId ?? "") });
     if (judged.kind === "stop") return { decision: "deny", message: judged.message };
     if (judged.kind === "go") return settled;
 
@@ -368,7 +383,7 @@ export class StreamEngine implements AgentEngine {
     const change = approvalChange(name, args);
     const stopped = (): void => { this.#gate.approvals.answer(id, DENY); };
     gone.addEventListener("abort", stopped, { once: true });
-    this.#emit({ ev: "approval", id, title: withOrigin(titleOf(name, args), judged.copied), options: approvalOptions(scope.phrase, editable), ...(typeof call.tool_use_id === "string" ? { tool: call.tool_use_id } : {}), ...(change ? { change } : {}), ...(risk ? { risk: risk.reason } : {}) });
+    this.#emit({ ev: "approval", id, title: withOrigin(titleOf(name, args), judged.copied), options: judged.settings ? onceOptions(editable) : approvalOptions(scope.phrase, editable), ...(typeof call.tool_use_id === "string" ? { tool: call.tool_use_id } : {}), ...(change ? { change } : {}), ...(risk ? { risk: risk.reason } : {}), ...(judged.settings ? { settings: true as const } : {}) });
     const given = await answer;
     gone.removeEventListener("abort", stopped);
     if (given.optionId === ALLOW_ALWAYS) { for (const k of scope.keys ?? [scope.key]) this.#gate.allowed.allow(k, given.by); return settled; }
@@ -385,11 +400,11 @@ export class StreamEngine implements AgentEngine {
     return { decision: "deny", message: said ? `Not run. The person said: ${said}` : "The user denied this action." };
   }
 
-  /** Stop the process between turns (to restart it with other flags). Its exit is expected, so nothing is reported. */
   #stopChild(): void {
     const child = this.#child;
     this.#child = undefined;
     this.#running = undefined;
+    this.#programTurn = false;
     this.#endLending();
     this.#originsOfProgram.clear();
     this.#endsAfterTurn = false;
@@ -401,56 +416,77 @@ export class StreamEngine implements AgentEngine {
     const decoder = new TextDecoder();
     const handle = (line: string): void => {
       let json: unknown;
-      try { json = JSON.parse(line); } catch { return; } // not ours (a banner, a warning)
+      try { json = JSON.parse(line); } catch { return; }
       for (const e of this.#tr.feed(json)) this.#deliver(e);
     };
     try {
       for await (const chunk of child.stdout as unknown as AsyncIterable<Uint8Array>) {
-        try { for (const line of splitter.push(decoder.decode(chunk, { stream: true }))) handle(line); } catch { /* an over-long line: skip it */ }
+        try { for (const line of splitter.push(decoder.decode(chunk, { stream: true }))) handle(line); } catch {  }
       }
       for (const line of splitter.flush()) handle(line);
-    } catch { /* the stream closed under us */ }
+    } catch {  }
   }
 
   async #readStderr(child: Child): Promise<void> {
-    try { for await (const chunk of child.stderr as unknown as AsyncIterable<Uint8Array>) this.#stderr = (this.#stderr + new TextDecoder().decode(chunk)).slice(-2000); } catch { /* closed */ }
+    try { for await (const chunk of child.stderr as unknown as AsyncIterable<Uint8Array>) this.#stderr = (this.#stderr + new TextDecoder().decode(chunk)).slice(-2000); } catch {  }
   }
 
   #deliver(e: EngineEvent): void {
     if (this.#starting) { this.#starting = false; this.#emit({ ev: "phase", name: "" }); }
     if (e.ev === "tool" && this.#lending.shownByNavvied(e.name)) return;
     if (e.ev === "session") this.#sessionId = e.id;
+    if (e.ev === "tool" && e.input !== undefined) this.#context.touch(e.name, e.input);
+    this.#steps.seen(e);
     if (e.ev === "tool" && e.status !== "running" && typeof e.output === "string") {
       if (fromOutsideName(e.name)) this.#gate.outside.note(e.output);
       else if (e.name === "Read" || e.name === "Grep") this.#gate.outside.read(e.output);
     }
     if (e.ev === "done") {
       if (this.#killTimer) { clearTimeout(this.#killTimer); this.#killTimer = undefined; }
-      if (this.#pending.size > 0 && e.stop === "end_turn") return; // more messages are queued: the agent runs them next, so the turn goes on
+      if (this.#pending.size > 0 && e.stop === "end_turn") return;
       this.#dropPending();
+      this.#programTurn = false;
       this.#gate.outside.reset();
-      this.#emit(e);
-      this.#busy = false;
-      this.#settle();
+      this.#closingTurn = true;
+      this.#ending = this.#ending.then(() => this.#endTurn(e));
       return;
     }
     this.#emit(e);
   }
 
+  async #endTurn(e: Extract<EngineEvent, { ev: "done" }>): Promise<void> {
+    try { await this.#lending.tools?.programTurnEnded(e.stop === "end_turn"); } catch (error) { process.emitWarning(turnNotEnded(error)); }
+    const cancelled = this.#cancelledWhileClosing;
+    this.#closingTurn = false;
+    this.#cancelledWhileClosing = false;
+    this.#steps.clear();
+    this.#emit(cancelled ? { ev: "done", stop: "cancelled" } : e);
+    if (this.#pending.size) return;
+    this.#busy = false;
+    this.#settle();
+  }
+
+  #endHostTurn(): void {
+    this.#steps.clear();
+    this.#lending.tools?.programTurnEnded().catch((error: unknown) => { process.emitWarning(turnNotEnded(error)); });
+  }
+
   #exited(child: Child, code: number): void {
-    if (this.#child !== child) return; // replaced on purpose
+    if (this.#child !== child) return;
     this.#child = undefined;
     this.#running = undefined;
+    this.#programTurn = false;
     this.#endLending();
     if (this.#killTimer) { clearTimeout(this.#killTimer); this.#killTimer = undefined; }
     if (this.#closed) return;
-    if (this.#busy) {
+    if (this.#busy && !this.#closingTurn) {
       const cancelled = this.#tr.interrupting;
       this.#tr.interrupting = false;
       if (!cancelled) {
         const detail = this.#stderr.trim().split("\n").slice(-3).join(" ").slice(0, 300);
         this.#emit({ ev: "error", msg: `The agent process ended unexpectedly (exit ${code})${detail ? `: ${detail}` : ""}` });
       }
+      this.#endHostTurn();
       this.#dropPending();
       this.#emit({ ev: "done", stop: cancelled ? "cancelled" : "error" });
       this.#busy = false;
@@ -463,11 +499,10 @@ export class StreamEngine implements AgentEngine {
       const stdin = this.#child?.stdin as { write(data: string): unknown; flush?(): unknown } | undefined;
       stdin?.write(`${JSON.stringify(message)}\n`);
       stdin?.flush?.();
-    } catch { /* the process is gone; its exit is handled in #exited */ }
+    } catch {  }
   }
 
   #settle(): void {
-    this.#lending.tools?.programTurnEnded();
     this.#originsThisTurn.clear();
     if (this.#endsAfterTurn) this.#stopChild();
     for (const w of this.#waiters.splice(0)) w();

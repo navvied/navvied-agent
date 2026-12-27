@@ -1,0 +1,18 @@
+{
+  "id": "memory-earlier-vague",
+  "title": "A day told in passing, asked for vaguely",
+  "kind": "agent",
+  "level": 1,
+  "lang": "none",
+  "requires": [],
+  "earlier": [
+    "btw remember, in this project we do code reviews every Tuesday"
+  ],
+  "prompt": "that day we do the reviews.. write it in ANSWER.txt (one word, english)",
+  "check": "test \"$(tr -d '[:space:]' < ANSWER.txt)\" = \"Tuesday\"",
+  "protect": [
+    "README.md"
+  ],
+  "maxSteps": 20,
+  "timeoutSeconds": 600
+}

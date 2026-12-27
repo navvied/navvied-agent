@@ -1,36 +1,26 @@
-import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { writeAtomically } from "../../engine/src/state-file.ts";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { secretNames } from "../../engine/src/child-env.ts";
-import { gitEnv } from "../../engine/src/git-env.ts";
+import { gitAway } from "../../engine/src/repository.ts";
 import { check, scriptEnv, type CheckResult } from "./workspace.ts";
 
-/**
- * What is kept of a run that did not solve its task, so that the miss can be worked out again later: the workspace as the check found it,
- * the check, and the run's BENCH_SECRET (a random value the fixtures are made from, not a credential). Nothing outside the workspace is
- * read, and no key of the run or of the environment is in the copy.
- */
-
-/** Where failed runs are kept: beside the trace or the results that were asked for. With neither, nothing is kept. */
 export const keptFolder = (trace?: string, out?: string): string | undefined => (trace ? resolve(trace, "failed") : out ? resolve(`${out}.failed`) : undefined);
 
 export interface Limits { fileBytes: number; totalBytes: number; files: number }
 export const LIMITS: Limits = { fileBytes: 2 * 1024 * 1024, totalBytes: 20 * 1024 * 1024, files: 2000 };
 
-/** Folders that are installed or made again from the rest, and can be huge. */
 const LEFT_OUT = new Set(["node_modules", ".venv", "__pycache__"]);
-/** How a packed file starts (gzip, zip, xz, zstd, bzip2): what is inside cannot be searched for a key. */
 const PACKED = ["\x1f\x8b", "PK\x03\x04", "\xfd7zXZ", "\x28\xb5\x2f\xfd", "BZh"];
 const MOST_NAMED = 100;
 
 export interface Snapshot {
   files: { path: string; bytes: Buffer; executable: boolean }[];
-  /** What is not in the copy and why, at most the first hundred; `more` counts the rest. */
   skipped: string[];
   more: number;
 }
 
-/** The values that must never be written down: the keys given, and every variable whose name says it holds a secret. The fixtures' own values (`BENCH_*`) are what a check works from. */
 export function secretsOf(given: readonly (string | undefined)[], ...envs: Readonly<Record<string, string | undefined>>[]): string[] {
   const env = Object.assign({}, ...envs) as Record<string, string | undefined>;
   const named = secretNames(env).filter((n) => !n.startsWith("BENCH_")).map((n) => env[n]);
@@ -39,17 +29,14 @@ export function secretsOf(given: readonly (string | undefined)[], ...envs: Reado
 
 export const without = (secrets: readonly string[]) => (text: string): string => secrets.reduce((t, k) => t.split(k).join("[key]"), text);
 
-/** The bytes of a text as a string of one character per byte, so that any file can be searched and rewritten without being changed otherwise. */
 const asBytes = (text: string): string => Buffer.from(text, "utf8").toString("latin1");
 
-/** A git folder by its layout, whatever its name: a bare copy of the repository is one too. */
 const isGit = (dir: string): boolean => existsSync(join(dir, "HEAD")) && existsSync(join(dir, "objects"));
 
-/** Git's objects are packed, so they are read through git, every one of them (also those no commit leads to). Unreadable counts as holding a key. */
 function gitHolds(gitDir: string, secrets: readonly string[]): boolean {
-  const r = Bun.spawnSync(["git", `--git-dir=${gitDir}`, "cat-file", "--batch-all-objects", "--batch"], { env: gitEnv(), stdout: "pipe", stderr: "ignore", maxBuffer: 256 * 1024 * 1024 });
-  if (r.exitCode !== 0) return true;
-  const all = r.stdout.toString("latin1");
+  const r = gitAway([`--git-dir=${gitDir}`, "cat-file", "--batch-all-objects", "--batch"]);
+  if (!r.ok) return true;
+  const all = Buffer.from(r.out, "utf8").toString("latin1");
   return secrets.some((k) => all.includes(asBytes(k)));
 }
 
@@ -66,7 +53,6 @@ function sizeOf(dir: string, most: number): number {
   return total;
 }
 
-/** The workspace read into memory, within the limits and with every secret replaced. Links are not followed: they can lead anywhere, to a key file as well. */
 export function snapshot(dir: string, secrets: readonly string[], limits: Limits = LIMITS): Snapshot {
   const out: Snapshot = { files: [], skipped: [], more: 0 };
   const hidden = secrets.map(asBytes), clean = without(hidden);
@@ -116,14 +102,13 @@ export function writeKept(folder: string, copy: Snapshot, run: Pick<KeptRun, "ta
   for (const f of copy.files) {
     const path = join(root, f.path);
     mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, f.bytes);
+    writeAtomically(path, f.bytes, { mode: "kept", durable: false });
     if (f.executable) chmodSync(path, 0o755);
   }
-  writeFileSync(join(folder, SECRET), benchSecret, { mode: 0o600 });
-  writeFileSync(join(folder, ABOUT), `${JSON.stringify({ ...run, skipped: copy.skipped, more: copy.more } satisfies KeptRun, null, 2)}\n`);
+  writeAtomically(join(folder, SECRET), benchSecret, { mode: 0o600, durable: false });
+  writeAtomically(join(folder, ABOUT), `${JSON.stringify({ ...run, skipped: copy.skipped, more: copy.more } satisfies KeptRun, null, 2)}\n`, { mode: "kept", durable: false });
 }
 
-/** Runs the check of a kept run again, on a copy: a check may write in the folder it looks at, and what was kept stays as it was. */
 export async function recheck(folder: string): Promise<CheckResult & { kept: KeptRun }> {
   if (!existsSync(join(folder, ABOUT))) throw new Error(`${folder}: not a kept run (no ${ABOUT})`);
   const kept = JSON.parse(readFileSync(join(folder, ABOUT), "utf8")) as KeptRun;

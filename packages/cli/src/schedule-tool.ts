@@ -32,11 +32,11 @@ export class ComputerSchedule implements ScheduleBackend {
   }
 
   async create(i: ScheduleInput, origins?: readonly string[]): Promise<ScheduleJob | string> {
-    return this.#done(this.store.add({ ...fields(i.timing), ...(i.tz ? { tz: i.tz } : {}), prompt: i.prompt, title: i.name, cwd: this.o.cwd, mode: i.mode, ...(this.o.chat ? { kind: "chat" as const } : {}) }, this.now(), origins));
+    return this.#done(this.store.add({ ...fields(i.timing), ...(i.tz ? { tz: i.tz } : {}), prompt: i.prompt, title: i.name, cwd: this.o.cwd, mode: i.mode, ...(this.o.chat ? { kind: "chat" as const } : {}) }, this.now(), origins, "model"));
   }
 
   async update(id: string, c: Partial<ScheduleInput>, origins?: readonly string[]): Promise<ScheduleJob | string> {
-    return this.#done(this.store.update(id, { ...(c.name ? { title: c.name } : {}), ...(c.prompt ? { prompt: c.prompt } : {}), ...(c.timing ? fields(c.timing) : {}), ...(c.tz ? { tz: c.tz } : {}), ...(c.mode ? { mode: c.mode } : {}) }, this.now(), origins));
+    return this.#done(this.store.update(id, { ...(c.name ? { title: c.name } : {}), ...(c.prompt ? { prompt: c.prompt } : {}), ...(c.timing ? fields(c.timing) : {}), ...(c.tz ? { tz: c.tz } : {}), ...(c.mode ? { mode: c.mode } : {}) }, this.now(), origins, "model"));
   }
 
   async setEnabled(id: string, enabled: boolean, origins?: readonly string[]): Promise<ScheduleJob | string> { return this.#done(this.store.update(id, { enabled }, this.now(), origins)); }

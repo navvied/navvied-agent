@@ -1,15 +1,10 @@
 import type { Socket, SocketHandler } from "bun";
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
-import { redact } from "../redact.ts";
+import { isPublicKeyName, isSecretKeyName, lastKeyWord, secretInAddress, secretsNow } from "../redact.ts";
 import { isPrivateHost } from "./hosts.ts";
-import { whyUnreached } from "./web-errors.ts";
+import { whyUnreachedElseThrow } from "./web-errors.ts";
 
-/**
- * Asks the addresses one after the other, each as the address itself with the name in the `host` header and in the certificate check (the name is what is verified, so a
- * certificate that is not the site's own is still refused). The runtime never looks the name up again, so a name that changes its answer between the check and the visit
- * (DNS rebinding) reaches nothing the check did not allow. A network that does not connect moves on to the next address; any other failure is the answer.
- */
 async function pinned(url: URL, init: RequestInit, addresses: readonly string[]): Promise<Response> {
   let last: unknown;
   const tried = addresses.slice(0, 4);
@@ -18,44 +13,77 @@ async function pinned(url: URL, init: RequestInit, addresses: readonly string[])
     at.hostname = address.includes(":") ? `[${address}]` : address;
     const headers = new Headers(init.headers);
     headers.set("host", url.host);
-    // An address that never answers (a dead one in a list, an IPv6 route that goes nowhere) must not use up the time of the ones behind it: all but the last are given a short time to begin answering.
     const own = new AbortController();
     const timer = i < tried.length - 1 ? setTimeout(() => own.abort(), web.attemptMs) : undefined;
     const signal = init.signal ? AbortSignal.any([init.signal, own.signal]) : own.signal;
     try { const res = await fetch(at, { ...init, headers, signal, ...(url.protocol === "https:" ? { tls: { serverName: url.hostname } } : {}) } as RequestInit); clearTimeout(timer); return res; }
-    catch (e) { clearTimeout(timer); last = e; if (own.signal.aborted && !init.signal?.aborted) continue; if (whyUnreached(e) !== "network") throw e; }
+    catch (e) { clearTimeout(timer); last = e; if (own.signal.aborted && !init.signal?.aborted) continue; if (whyUnreachedElseThrow(e) !== "network") throw e; }
   }
   throw last;
 }
 
-/** What the web tools reach the network with, so a test can stand in for it. `pin` are the addresses the guard found public: they, and no other, are connected to. */
 export const web = {
-  /** How long an address that is not the last may take to begin answering before the next one is tried. */
   attemptMs: 5_000,
   fetch: (input: URL, init: RequestInit, pin: readonly string[] = []): Promise<Response> => (pin.length ? pinned(input, init, pin) : fetch(input, init)),
   addresses: async (host: string): Promise<string[]> => (await lookup(host, { all: true })).map((a) => a.address),
-  /** A raw connection to one of the addresses the guard found public (the browser's proxy dials with it). */
   dial: <D>(address: string, port: number, socket: SocketHandler<D>, data: D): Promise<Socket<D>> => Bun.connect<D>({ hostname: address, port, socket, data }),
 };
 
-/** A request that goes through a proxy is connected by the proxy, which has its own rules: it cannot be pinned. */
 const proxied = (url: URL): boolean => (url.protocol === "https:" ? ["HTTPS_PROXY", "https_proxy"] : ["HTTP_PROXY", "http_proxy"]).concat(["ALL_PROXY", "all_proxy"]).some((n) => process.env[n]);
 
-/** A key or a token in an address ends up in the logs of every server and proxy on the way, and in the hands of a page that was told to send it. */
-function carriesSecret(url: URL): boolean {
-  const parts = [url.search, `${url.username}:${url.password}`];
-  return parts.some((p) => { let plain = p; try { plain = decodeURIComponent(p); } catch { /* read as written */ } return redact(p) !== p || redact(plain) !== plain; });
+const DECODE_DEPTH = 3;
+const decodedOnce = (text: string): string => { try { return decodeURIComponent(text); } catch { return text; } };
+function decoded(text: string): string {
+  let out = text;
+  for (let n = 0; n < DECODE_DEPTH; n++) { const next = decodedOnce(out); if (next === out) break; out = next; }
+  return out;
+}
+
+const ANONYMOUS_USERS: ReadonlySet<string> = new Set(["anonymous", "ftp"]);
+const SIGNING_PARAMETERS: ReadonlySet<string> = new Set([
+  "x-amz-algorithm", "x-amz-credential", "x-amz-date", "x-amz-expires", "x-amz-signedheaders", "x-amz-signature", "x-amz-security-token",
+  "x-goog-algorithm", "x-goog-credential", "x-goog-date", "x-goog-expires", "x-goog-signedheaders", "x-goog-signature",
+]);
+const STORAGE_HOST = /(?:^|\.)amazonaws\.com$|^(?:[\w.-]+\.)?storage\.googleapis\.com$/;
+const NAMED_SECRET_WORDS: ReadonlySet<string> = new Set(["key", "token", "secret"]);
+const NAMED_SECRET_MIN = 8;
+const PLAIN_VALUE = /^(?:true|false|yes|no|on|off|null|none|-?\d+(?:\.\d+)?)$/i;
+const passwordGiven = (url: URL): boolean => url.password !== "" && !ANONYMOUS_USERS.has(decoded(url.username));
+const signingParameter = (url: URL, name: string): boolean => STORAGE_HOST.test(url.hostname) && SIGNING_PARAMETERS.has(name.toLowerCase());
+const holds = (part: string, secrets: readonly string[]): boolean => secretInAddress(part, secrets) || secretInAddress(decoded(part), secrets);
+
+const ACCESS_KEY_ID = /^(?:AKIA|ASIA)[0-9A-Z]{16}(?=\/|$)/;
+
+function secretPair(name: string, value: string, secrets: readonly string[], depth = 0, signing = false): boolean {
+  if (holds(name, secrets)) return true;
+  if (value === "") return false;
+  if (!signing && !isPublicKeyName(name)) {
+    if (isSecretKeyName(name) && !PLAIN_VALUE.test(value)) return true;
+    if (NAMED_SECRET_WORDS.has(lastKeyWord(name)) && value.length >= NAMED_SECRET_MIN) return true;
+  }
+  const checked = signing ? decoded(value).replace(ACCESS_KEY_ID, "") : value;
+  if (holds(checked, secrets)) return true;
+  const inner = decoded(value);
+  if (depth >= DECODE_DEPTH || !inner.includes("=")) return false;
+  return [...new URLSearchParams(inner.slice(inner.indexOf("?") + 1))].some(([n, v]) => secretPair(n, v, secrets, depth + 1));
+}
+
+const typedIn = (url: URL, secrets: readonly string[]): boolean => {
+  const address = decoded(url.href), lower = address.toLowerCase();
+  return secrets.some((s) => address.includes(s) || lower.includes(s.toLowerCase()));
+};
+
+function carriesSecret(url: URL, secrets: readonly string[]): boolean {
+  if (passwordGiven(url) || typedIn(url, secrets)) return true;
+  if ([...url.searchParams].some(([name, value]) => secretPair(name, value, secrets, 0, signingParameter(url, name)))) return true;
+  return [url.hostname, url.username, ...url.pathname.split("/").filter(Boolean)].some((part) => holds(part, secrets));
 }
 
 export type Vetted = { refused: string } | { pin: string[] };
 
-/**
- * Whether a page may be fetched, and if so which addresses to connect to. The name is not enough: it is looked up, and every address it has must be public. A name
- * that does not resolve is refused, never let through. Run for the first address and again for every hop of a redirect.
- */
-export async function vet(url: URL, allowPrivate: boolean): Promise<Vetted> {
+export async function vet(url: URL, allowPrivate: boolean, secrets: readonly string[] = secretsNow()): Promise<Vetted> {
   if (url.protocol !== "http:" && url.protocol !== "https:") return { refused: "only http(s) addresses can be fetched." };
-  if (carriesSecret(url)) return { refused: "the address carries what looks like a key or a token, and secrets do not belong in addresses; it was not fetched." };
+  if (carriesSecret(url, secrets)) return { refused: "the address carries what looks like a key or a token, and secrets do not belong in addresses; it was not fetched." };
   if (allowPrivate) return { pin: [] };
   if (isPrivateHost(url.hostname)) return { refused: "fetching local or private network addresses is not allowed." };
   const host = url.hostname.replace(/^\[|\]$/g, "");
@@ -67,8 +95,7 @@ export async function vet(url: URL, allowPrivate: boolean): Promise<Vetted> {
   return { pin: proxied(url) ? [] : found };
 }
 
-/** Why a page may not be fetched, or nothing. */
-export async function refusal(url: URL, allowPrivate: boolean): Promise<string | undefined> {
-  const v = await vet(url, allowPrivate);
+export async function refusal(url: URL, allowPrivate: boolean, secrets: readonly string[] = secretsNow()): Promise<string | undefined> {
+  const v = await vet(url, allowPrivate, secrets);
   return "refused" in v ? v.refused : undefined;
 }

@@ -11,7 +11,7 @@ describe("what every brain is told about navvied", () => {
     expect(text).toContain("You are navvied");
     expect(text).toContain('"raphael"');
     expect(text).toContain("not your name");
-    expect(text).not.toContain("standing instructions for this work");
+    expect(text).not.toContain("Standing instructions; follow them");
   });
   test("it never names a slash command: they are the person's, and adding one changes nothing it is told", () => {
     const brains = [{ label: "x" }, { label: "x", small: true }, { label: "x", tools: ["Read"] }, { label: "x", program: true }];
@@ -39,12 +39,5 @@ describe("what every brain is told about navvied", () => {
     const small = soulFor({ label: "a small model", small: true });
     expect(words(small)).toBeLessThan(130);
     expect(small).not.toContain("How navvied works");
-  });
-  test("it carries the user's standing instructions, shortened when very long", () => {
-    expect(soulFor({ label: "x" }, "Use tabs.")).toContain("Use tabs.");
-    expect(soulFor({ label: "x" }, "   ")).not.toContain("standing instructions for this work");
-    const long = soulFor({ label: "x" }, "a".repeat(20_000));
-    expect(long).toContain("[notes shortened]");
-    expect(long.length).toBeLessThan(11_000);
   });
 });

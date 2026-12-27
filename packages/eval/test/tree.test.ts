@@ -1,0 +1,46 @@
+import { afterAll, describe, expect, test } from "bun:test";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, writeFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { restoreTree, treeOf } from "../src/tree.ts";
+import { HOOK_MS, hook, removeTrees } from "../../protocol/test/support/cleanup.ts";
+
+const dirs: string[] = [];
+const temp = (): string => { const d = mkdtempSync(join(tmpdir(), "navvied-tree-")); dirs.push(d); return d; };
+afterAll(hook("tree removes what it made", async () => removeTrees(dirs)), HOOK_MS);
+
+describe("a project put back as it was", () => {
+  test("new files go, changed ones come back, and only what is kept stays", () => {
+    const root = temp();
+    mkdirSync(join(root, "docs"));
+    writeFileSync(join(root, "docs", "a.txt"), "a");
+    const was = treeOf(root);
+    writeFileSync(join(root, "docs", "a.txt"), "changed");
+    writeFileSync(join(root, "NAVVIED.md"), "fact");
+    mkdirSync(join(root, ".navvied"));
+    writeFileSync(join(root, ".navvied", "memory.md"), "kept");
+    restoreTree(root, was, (path) => path === ".navvied/memory.md");
+    expect(readFileSync(join(root, "docs", "a.txt"), "utf8")).toBe("a");
+    expect(existsSync(join(root, "NAVVIED.md"))).toBe(false);
+    expect(readFileSync(join(root, ".navvied", "memory.md"), "utf8")).toBe("kept");
+  });
+  test.skipIf(process.platform === "win32")("a link planted to a place outside, at a folder or at a file, is removed and never written through", () => {
+    const root = temp(), outside = temp();
+    mkdirSync(join(root, "docs"));
+    writeFileSync(join(root, "docs", "a.txt"), "a");
+    writeFileSync(join(root, "b.txt"), "b");
+    writeFileSync(join(outside, "b.txt"), "outside");
+    const was = treeOf(root);
+    rmSync(join(root, "docs"), { recursive: true });
+    symlinkSync(outside, join(root, "docs"));
+    rmSync(join(root, "b.txt"));
+    symlinkSync(join(outside, "b.txt"), join(root, "b.txt"));
+    restoreTree(root, was, () => false);
+    expect(readdirSync(outside).sort(), "nothing was written outside").toEqual(["b.txt"]);
+    expect(readFileSync(join(outside, "b.txt"), "utf8")).toBe("outside");
+    expect(lstatSync(join(root, "docs")).isDirectory()).toBe(true);
+    expect(readFileSync(join(root, "docs", "a.txt"), "utf8")).toBe("a");
+    expect(lstatSync(join(root, "b.txt")).isFile()).toBe(true);
+    expect(readFileSync(join(root, "b.txt"), "utf8")).toBe("b");
+  });
+});

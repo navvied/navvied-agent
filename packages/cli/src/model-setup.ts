@@ -20,16 +20,6 @@ export async function findLocalServers(fetchFn: typeof fetch): Promise<LocalServ
   return (await Promise.all(probes)).filter((s): s is LocalServer => s !== undefined);
 }
 
-export async function reachable(entry: ModelEntry, env: Record<string, string | undefined>, fetchFn: typeof fetch): Promise<boolean> {
-  if (!entry.baseUrl) return false;
-  const key = (entry.apiKeyEnv ? env[entry.apiKeyEnv] : undefined) ?? entry.apiKey;
-  const root = entry.baseUrl.replace(/\/+$/, "");
-  try {
-    const res = await fetchFn(entry.api === "ollama" ? `${root}/api/tags` : `${root}/models`, { headers: authHeaders(entry.api, key), signal: AbortSignal.timeout(5000) });
-    return res.ok;
-  } catch { return false; }
-}
-
 export interface SetupView {
   servers: { name: string; baseUrl: string; models: string[]; ollama: boolean }[];
   programs: { id: string; label: string; installed: boolean }[];

@@ -1,19 +1,16 @@
-/**
- * Shows the conversation the way a person reads it: their own message in a block, what the agent does as short steps in plain
- * words, changes as tinted lines, the answer as formatted text, and while it works a live line saying what it is doing.
- * It replaces the plain stream of the renderer in the interactive app; the renderer still serves `run` and piped output.
- */
-import type { EngineEvent, FileNote } from "@navvied/protocol";
+import { agentTurn, memoryUndoneText, replayOf, retryLine, type EngineEvent, type FileNote } from "@navvied/protocol";
 import { mark } from "./banner.ts";
 import { refusalWords } from "./screen-words.ts";
 import { browserLine, hookLine, type StepLine } from "./step-events.ts";
 import { SavedFiles, pictureFile, savedFile } from "./saved-files.ts";
 import type { IO } from "./io.ts";
 import { Markdown } from "./markdown.ts";
-import { paint, retryLine, type Renderer } from "./render.ts";
+import { paint, type Renderer } from "./render.ts";
+import { rememberedLine, undoneLine } from "./memory-screen.ts";
 import { describeFailure, describeStep, diffRows, failed, parseBashOutput, shortPath, startLine, stepTail, type Step } from "./steps.ts";
 import { currentTheme, fgRgb, surfaces } from "./theme.ts";
 import { diffLines } from "./diff-view.ts";
+import { columnsOf } from "./tui/columns.ts";
 
 const RESET = "\u001b[0m";
 const FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
@@ -26,15 +23,15 @@ const SEP = "   ";
 
 const STARTS_WITH_A_FILE_NAME = /^[\w-]+(\.[\w-]+)+(?=\s)/;
 
-export function plainModelError(msg: string): string {
-  if (/fetch failed|ECONNREFUSED|ECONNRESET|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|network/i.test(msg)) return "Could not reach the model. Check that it is running, and your internet connection.";
-  if (/answered 401|answered 403/.test(msg)) return "The model did not accept the key it was given. Check it, or run /model to connect a different one.";
-  if (/answered 5\d\d/.test(msg)) return "The model did not answer properly just now. Try again in a moment.";
-  if (/returned an empty answer/.test(msg)) return "The model sent back nothing. Try again, or run /model to choose another one.";
+const KEY_REFUSED: ReadonlySet<number> = new Set([401, 403]);
+const SERVER_FAULT_FROM = 500;
+
+export function plainModelError(msg: string, status?: number): string {
+  if (status !== undefined && KEY_REFUSED.has(status)) return "The model did not accept the key it was given. Check it, or run /model to connect a different one.";
+  if (status !== undefined && status >= SERVER_FAULT_FROM) return "The model did not answer properly just now. Try again in a moment.";
   return msg && !STARTS_WITH_A_FILE_NAME.test(msg) ? msg.charAt(0).toUpperCase() + msg.slice(1) : msg;
 }
 
-/** What the engine made of a picture or a file attached to the message, one line each; a picture is only ever a count. */
 function attachmentLines(images: number | undefined, files: FileNote[] | undefined, color: boolean): string[] {
   const lines: string[] = [];
   if (images) lines.push(paint(color, "dim", `${images} picture${images === 1 ? "" : "s"} attached`));
@@ -49,21 +46,16 @@ function attachmentLines(images: number | undefined, files: FileNote[] | undefin
 
 export interface PresenterOptions {
   cwd: () => string;
-  /** Show the model's own reasoning text as it arrives. */
   thinking: boolean;
   width?: () => number;
   now?: () => number;
-  /** Calls `fn` every `ms` until the returned function is called. */
   every?: (ms: number, fn: () => void) => () => void;
-  /** `list` (default, as in the web UI): every step stays as one line, and only a step that went wrong or changed a file shows more. `fold`: the steps that went well are folded into the header. `all`: every step shows everything it printed. */
   steps?: "list" | "fold" | "all";
-  /** What the person typed for a message, when the engine was given more than that (files that were attached). */
   display?: (qid: string) => string | undefined;
 }
 
-interface Running { name: string; input: unknown; step: Step | undefined; /** The last lines a running command printed. */ out: string[]; started: number }
+interface Running { name: string; input: unknown; step: Step | undefined; out: string[]; started: number }
 
-/** How long, for a person: 0.4 s, 12 s, 2 m 5 s. */
 export const took = (ms: number): string => (ms < 100 ? "<0.1 s" : ms < 10_000 ? `${(ms / 1000).toFixed(1)} s` : ms < 60_000 ? `${Math.round(ms / 1000)} s` : `${Math.floor(ms / 60_000)} m ${Math.round((ms % 60_000) / 1000)} s`);
 
 const plain = (s: string): number => [...s.replace(/\u001b\[[0-9;]*m/g, "")].length;
@@ -89,25 +81,17 @@ export class Presenter {
   #lastTool: { name: string; input: unknown } | undefined;
   #app = "";
   readonly files = new SavedFiles();
-  /** Steps asked for in the same go as one that is running: they wait their turn. */
   readonly #waiting = new Map<string, { name: string; input: unknown }>();
-  /** What the steps of this turn came to, for the line that closes it. */
   #counts = { commands: 0, reads: 0, edits: 0, failed: 0, denied: 0, timeout: 0, background: 0 };
-  /** The agent's own task list, shown under the working line and changed in place. */
   #plan: { title: string; status: string }[] = [];
-  /** Steps finished in this turn, for the working line. */
   #stepsDone = 0;
-  /** The model has said or done something this turn: until then the line says it is starting. */
   #started = false;
-  /** The steps of the block being shown, as they finish; each is the lines it drew and whether it needs to stay visible. */
   #rows: { lines: string[]; keep: boolean; thought?: boolean }[] = [];
   #pending: string[] = [];
-  /** The steps being shown now are in a block of their own (the work), apart from the report the agent writes. */
   #inWork = false;
   #group = { steps: 0, failed: 0, started: 0, commands: 0, reads: 0, edits: 0, timeout: 0, background: 0, denied: 0 };
-  /** What each step of the turn did, for `/steps`. */
+  #clock = { from: Infinity, to: -Infinity, whole: true };
   #log: { title: string; mark: string; ms?: number; input: string; output: string; notes?: string[] }[] = [];
-  /** What was shown last, so a step and a paragraph never touch each other. */
   #last: "none" | "step" | "text" = "none";
 
   constructor(private readonly io: IO, private readonly fallback: Renderer, private readonly opts: PresenterOptions) {
@@ -118,13 +102,10 @@ export class Presenter {
 
   #lastOutput: { title: string; text: string } | undefined;
 
-  /** Everything the last step that printed anything said, for `/output`. */
-  /** Every step of this turn, for `/steps`. */
   get steps(): readonly { title: string; mark: string; ms?: number; input: string; output: string; notes?: string[] }[] { return this.#log; }
 
   get lastOutput(): { title: string; text: string } | undefined { return this.#lastOutput; }
 
-  /** The step the engine is asking about, so the question can say what it is for. */
   get usingApp(): string | undefined {
     for (const r of this.#running.values()) if (r.name === "Computer") return this.#appOf(r.name, r.input);
     return undefined;
@@ -136,7 +117,6 @@ export class Presenter {
   }
   get pendingTool(): { name: string; input: unknown } | undefined { return this.#lastTool; }
 
-  /** A message the person sent while the agent works: shown under the live line until it is taken in. */
   queue(qid: string, text: string): void {
     this.#queue.push({ qid, text });
     this.#renderLive();
@@ -152,7 +132,6 @@ export class Presenter {
       case "thought": this.#thought(e.text); return;
       case "tool": return this.#tool(e);
       case "approval": case "question": this.#settle(); return;
-      // A picker takes these over from the piped renderer's numbered lines; without one (a dumb terminal), that plain listing is still what is shown.
       case "checkpoints": case "restore": this.#settle(); if (!this.io.choose) this.fallback.handle(e); return;
       case "phase": this.#label = e.name === "compacting" ? "Compacting context" : ""; this.#renderLive(); return;
       case "job": return this.#job(e);
@@ -162,32 +141,32 @@ export class Presenter {
       case "hook": { const line = hookLine(e); if (line) this.#stepLine(line); return; }
       case "browser": { const line = browserLine(e); if (line) this.#stepLine(line); return; }
       case "notice": this.#settle(); this.#closeWork(); this.#line(`  ${this.#warn("!")} ${e.msg}`); return;
-      case "error": case "state.refused": this.#settle(); this.#closeWork(); this.#line(`  ${this.#bad("✗")} ${paint(this.io.color, "bold", plainModelError(e.msg))}`); return;
+      case "memory.remembered": this.fallback.remembered.hear(e); this.#settle(); this.#closeWork(); this.#line(`  ${paint(this.io.color, "dim", rememberedLine(e))}`); return;
+      case "memory.undone": { const undone = this.fallback.remembered.hear(e); this.#settle(); this.#closeWork(); this.#line(undone ? `  ${paint(this.io.color, "dim", undoneLine(undone))}` : `  ${this.#warn("!")} ${memoryUndoneText(e.title)}`); return; }
+      case "error": case "state.refused": this.#settle(); this.#closeWork(); this.#line(`  ${this.#bad("✗")} ${paint(this.io.color, "bold", plainModelError(e.msg, e.ev === "error" ? e.status : undefined))}`); return;
       case "done": return this.#done(e.stop);
-      case "session": case "loaded": return this.#settle();
+      case "session": return this.#settle();
+      case "loaded": this.#settle(); for (const saved of replayOf(e.items ?? [])) this.handle(saved); return;
       case "plan_proposal": this.#settle(); this.fallback.handle(e); return;
       default: return;
     }
   }
 
-  #width(): number { return this.opts.width?.() ?? process.stdout.columns ?? 80; }
+  #width(): number { return this.opts.width?.() ?? columnsOf(process.stdout); }
   #now(): number { return (this.opts.now ?? Date.now)(); }
   #write(text: string): void { this.io.stderr.write(text); }
   get #collapse(): boolean { return this.opts.steps === "list" || this.opts.steps === "fold"; }
   get #fold(): boolean { return this.opts.steps === "fold"; }
 
   #line(text: string): void {
-    // When the steps collapse, what a step draws is kept aside until it is known whether it stays on the screen.
     if (this.#inWork && this.#collapse) { this.#pending.push(text); return; }
     this.#emit(text);
   }
 
-  /** Inside the work block every line carries a quiet rail on the left, so what the agent did is plainly apart from what it says. */
   #emit(text: string): void {
     this.#write(`${this.#inWork && text.startsWith("  ") ? `  ${paint(this.io.color, "faint", "│")} ${text.slice(2)}` : text}\n`);
   }
 
-  /** A step is done drawing: it stays on the screen when it failed or changed something, and is folded into the summary otherwise. */
   #endStep(keep: boolean, thought = false): void {
     if (this.#pending.length) this.#rows.push({ lines: this.#pending, keep, ...(thought ? { thought: true } : {}) });
     this.#pending = [];
@@ -215,12 +194,12 @@ export class Presenter {
     this.#markShown = false;
     this.#last = "none";
     this.#log = [];
-    this.#block(this.opts.display?.(e.qid) ?? e.text, e.images, e.files);
+    const turn = agentTurn(this.opts.display?.(e.qid) ?? e.text, e.from);
+    this.#block(turn.text, e.images, e.files, turn.name);
     this.#renderLive();
   }
 
-  /** The person's message: the same ❯ as the prompt it was typed at, so it is plainly theirs, then the words indented like everything else. */
-  #block(text: string, images?: number, files?: FileNote[]): void {
+  #block(text: string, images?: number, files?: FileNote[], sender?: string): void {
     const inner = Math.max(20, this.#width() - 4);
     const body: string[] = [];
     for (const raw of text.split("\n")) {
@@ -236,7 +215,7 @@ export class Presenter {
     const shown = body.slice(0, 40);
     if (body.length > 40) shown.push(paint(this.io.color, "dim", `… ${body.length - 40} more lines`));
     this.#write("\n");
-    this.#line(`  ${paint(this.io.color, "cyan", "❯")} ${paint(this.io.color, "cyan", paint(this.io.color, "bold", "You"))}`);
+    this.#line(sender ? `  ${paint(this.io.color, "bold", sender)}` : `  ${paint(this.io.color, "cyan", "❯")} ${paint(this.io.color, "cyan", paint(this.io.color, "bold", "You"))}`);
     for (const r of shown) this.#line(`  ${r}`);
     for (const a of attachmentLines(images, files, this.io.color)) this.#line(`  ${a}`);
     this.#write("\n");
@@ -248,7 +227,6 @@ export class Presenter {
     if (row.trim()) this.#last = "text";
   }
 
-  /** The start of a step: set apart from a paragraph that came before it. */
   #stepStart(): void {
     if (!this.#inWork) {
       if (!this.#collapse) {
@@ -260,11 +238,11 @@ export class Presenter {
       this.#inWork = true;
       this.#markShown = false;
       this.#group = { steps: 0, failed: 0, started: this.#now(), commands: 0, reads: 0, edits: 0, timeout: 0, background: 0, denied: 0 };
+      this.#clock = { from: Infinity, to: -Infinity, whole: true };
     }
     this.#last = "step";
   }
 
-  /** What a block of steps came to, as one plain sentence: "Ran 5 commands, read 1 file, 1 failed". */
   #groupSummary(): string {
     const g = this.#group;
     const parts: string[] = [];
@@ -278,7 +256,6 @@ export class Presenter {
     return parts.join(", ") || `${g.steps} step${g.steps === 1 ? "" : "s"}`;
   }
 
-  /** `⚙ Work  summary   time   note` on one line: when it would not fit, the last clauses of the summary give way first, so the time and the Ctrl+O note always stay. */
   #header(summary: string, time: string, note: string): string {
     const room = this.#width() - 2 - "⚙ Work  ".length;
     const tail = [time, ...(note ? [note] : [])].join(SEP);
@@ -288,7 +265,6 @@ export class Presenter {
     while (n > 1 && build(n).length > room) n--;
     let text = build(n);
     if (text.length > room) {
-      // Even the first clause alone is too long: it is cut, and the time and the note stay.
       const first = clauses[0]!;
       const space = Math.max(8, room - tail.length - SEP.length - 1);
       text = `${first.length > space ? `${first.slice(0, space - 1)}…` : first}${SEP}${tail}`;
@@ -296,14 +272,13 @@ export class Presenter {
     return `  ${paint(this.io.color, "yellow", "⚙")} ${paint(this.io.color, "bold", "Work")}  ${paint(this.io.color, "dim", text)}`;
   }
 
-  /** The end of the work block: what it came to, before the report begins. */
   #closeWork(): void {
     if (!this.#inWork) return;
     this.#endStep(false);
     const g = this.#group;
-    const time = took(this.#now() - g.started);
+    const c = this.#clock;
+    const time = took(c.whole && c.to >= c.from ? c.to - c.from : this.#now() - g.started);
     if (this.#collapse) {
-      // Folded: one line for the whole block, and below it only the steps that need a look.
       this.#inWork = false;
       if (this.#last === "text" || this.#last === "step") this.#emit("");
       const hidden = this.#fold ? this.#rows.filter((r) => !r.keep && !r.thought).length : 0;
@@ -330,7 +305,6 @@ export class Presenter {
     this.#line(`  ${mark(this.io.color)}  ${paint(this.io.color, "bold", "navvied")}`);
   }
 
-  /** Whatever was being shown line by line is closed, so a step or a question starts on a fresh line. */
   #settle(): void {
     this.#endThought();
     if (this.#partial) { for (const row of this.#markdown.push(this.#partial)) this.#prose(row); this.#partial = ""; }
@@ -366,7 +340,6 @@ export class Presenter {
     if (seconds >= 1) { this.#stepStart(); this.#line(`  ${paint(this.io.color, "dim", `▸ Thought for ${seconds} s`)}`); this.#endStep(false, true); }
   }
 
-  /** A step of a helper: one quiet line under the step that asked, shown when it is done. */
   #nested(e: Extract<EngineEvent, { ev: "tool" }>): void {
     const known = this.#running.get(e.id) ?? { name: e.name, input: undefined, step: undefined, out: [], started: this.#now() };
     this.#running.set(e.id, known);
@@ -388,7 +361,6 @@ export class Presenter {
     this.#endStep(l.mark !== "ok");
   }
 
-  /** One finished step: its mark, what it was, and on the right how long it took and anything worth a note. */
   #row(mark: string, text: string, right: string, notes: string[] = []): void {
     const chips = notes.map((n) => paint(this.io.color, "dim", n)).join(" ");
     const tail = [chips, paint(this.io.color, "faint", right)].filter(Boolean).join("  ");
@@ -397,7 +369,6 @@ export class Presenter {
     this.#line(tail && room > 1 ? `${left}${" ".repeat(room)}${tail}` : tail ? `${left}  ${tail}` : left);
   }
 
-  /** What a step is called when it is described as work that was not done: "Denied: Ran rm -rf dist". */
   #count(name: string): void {
     if (name === "Bash" || name === "WebFetch" || name === "WebSearch" || name === "Browser") { this.#counts.commands++; this.#group.commands++; }
     else if (name === "Read" || name === "Glob" || name === "Grep") { this.#counts.reads++; this.#group.reads++; }
@@ -414,7 +385,6 @@ export class Presenter {
     this.#running.set(e.id, known);
     if (e.status === "running") {
       if (e.live !== undefined) {
-        // What a command prints while it runs: the last few lines are shown under the line that says what it is doing.
         for (const row of e.live.replace(/\u001b\[[0-9;]*[A-Za-z]/g, "").split("\n")) if (row.trim()) known.out.push(row.trimEnd().slice(0, 200));
         if (known.out.length > 3) known.out.splice(0, known.out.length - 3);
         this.#renderLive();
@@ -428,7 +398,6 @@ export class Presenter {
         this.#label = known.step.running;
         this.#renderLive();
       } else if (e.input !== undefined && known.step && JSON.stringify(e.input) !== JSON.stringify(known.input)) {
-        // The person changed the command before allowing it.
         known.input = e.input;
         known.step = describeStep(e.name, e.input, this.opts.cwd(), this.#appOf(e.name, e.input));
         known.out = [];
@@ -442,17 +411,16 @@ export class Presenter {
     this.#settle();
     this.#stepStart();
     this.#group.steps++;
+    this.#timed(e);
     const step = known.step ?? describeStep(e.name, known.input ?? e.input, this.opts.cwd(), this.#app);
     const input = known.input ?? e.input;
     const output = e.output ?? "";
     const right = e.ms !== undefined ? took(e.ms) : "";
-    // Bash output can carry its own trailing lines (how it went, where it now runs, a background job): taken apart from what the command printed.
     const bash = e.name === "Bash" ? parseBashOutput(output) : undefined;
     const cleanOutput = bash ? bash.lines.join("\n") : output;
     if (output.trim()) this.#lastOutput = { title: step.done, text: cleanOutput };
     const notes = [...(e.truncated ? ["TRUNCATED"] : []), ...((known as Running & { edited?: boolean }).edited ? ["EDITED"] : [])];
     const what = (): string => step.done;
-    // A step stays on the screen when something went wrong or when it changed a file: those are what a person needs to see.
     const attention = (e.outcome !== undefined && e.outcome !== "background" && e.outcome !== "skipped" && e.outcome !== "redirected") || e.status === "error" || (e.code !== undefined && e.code !== null && e.code !== 0) || failed(e.output ?? "") || e.screen?.verdict === "refused" || e.picture !== undefined || savedFile(e.output ?? "") !== undefined || e.name === "Edit" || e.name === "Write";
     if (e.outcome === "denied") { this.#counts.denied++; this.#group.denied++; this.#row(paint(this.io.color, "dim", "−"), paint(this.io.color, "dim", `You said no: ${what()}`), right, notes); }
     else if (e.outcome === "blocked") {
@@ -482,7 +450,6 @@ export class Presenter {
       } else {
         const tail = stepTail(e.name, input, output);
         this.#row(this.#ok("✓"), `${what()}${tail ? `  ${paint(this.io.color, "dim", tail)}` : ""}`, right, notes);
-        // What a command printed: the first lines, and how many more there are; then navvied's own quiet notes, apart from that output.
         if (bash && e.outcome !== "background") {
           const said = bash.lines.map((l) => l.trimEnd()).filter((l) => l.trim());
           for (const l of said.slice(0, PREVIEW_LINES)) this.#line(`    ${paint(this.io.color, "faint", "⎿")} ${paint(this.io.color, "dim", l.length > this.#width() - 10 ? `${l.slice(0, this.#width() - 11)}…` : l)}`);
@@ -506,6 +473,13 @@ export class Presenter {
     this.#renderLive();
   }
 
+  #timed(e: Extract<EngineEvent, { ev: "tool" }>): void {
+    if (e.outcome === "denied" || e.outcome === "blocked" || e.outcome === "skipped" || e.outcome === "redirected") return;
+    if (e.startedAt === undefined || e.ms === undefined) { this.#clock.whole = false; return; }
+    this.#clock.from = Math.min(this.#clock.from, e.startedAt);
+    this.#clock.to = Math.max(this.#clock.to, e.startedAt + e.ms);
+  }
+
   #diff(input: Record<string, unknown>, output: string): void {
     const before = typeof input.old_string === "string" ? input.old_string : "", after = typeof input.new_string === "string" ? input.new_string : "";
     const rows = diffRows(before, after, startLine(output));
@@ -517,7 +491,6 @@ export class Presenter {
   #job(e: Extract<EngineEvent, { ev: "job" }>): void {
     if (e.status === "running") return;
     this.#settle();
-    // A job that ends after the turn is over has no block to join: it is a line of its own.
     const during = this.#turnStart !== undefined;
     if (during) this.#stepStart();
     const put = (text: string): void => { if (during) this.#line(text); else this.#emit(text); };
@@ -527,7 +500,6 @@ export class Presenter {
     if (during) this.#endStep(e.status !== "done");
   }
 
-  /** "Ran 3 commands, read 1 file, 1 failed", as one plain sentence. */
   #summary(): string {
     const c = this.#counts;
     const parts: string[] = [];
@@ -574,7 +546,6 @@ export class Presenter {
     if (!this.io.live) return;
     if (this.#turnStart === undefined) { this.io.live(this.#queueLines()); return; }
     const lines: string[] = [];
-    // The steps of the block, one line each, changing in place while it works; folded away when it is done.
     if (this.#inWork && this.#collapse && this.#rows.length) {
       const shown = this.#rows.slice(-MAX_GROUP_SHOWN);
       lines.push(`  ${paint(this.io.color, "yellow", "⚙")} ${paint(this.io.color, "bold", "Work")}  ${paint(this.io.color, "dim", `${this.#rows.length} step${this.#rows.length > 1 ? "s" : ""} so far`)}`);
@@ -586,14 +557,11 @@ export class Presenter {
       const seconds = Math.round((this.#now() - this.#turnStart) / 1000);
       const label = this.#label || (this.#started ? "Thinking" : "Starting");
       lines.push(`  ${this.#warn(FRAMES[this.#frame % FRAMES.length]!)} ${paint(this.io.color, "bold", label)}${paint(this.io.color, "dim", "…")}${this.#stepsDone || seconds >= 1 ? `  ${paint(this.io.color, "dim", [this.#stepsDone ? `${this.#stepsDone} step${this.#stepsDone > 1 ? "s" : ""} done` : "", seconds >= 1 ? `${seconds} s` : ""].filter(Boolean).join(SEP))}` : ""}`);
-      // What the running command is printing, as it prints.
       const current = [...this.#running.values()].find((r) => r.out.length);
       if (current) for (const row of current.out) lines.push(`    ${paint(this.io.color, "faint", "│")} ${paint(this.io.color, "dim", row.length > this.#width() - 10 ? `${row.slice(0, this.#width() - 11)}…` : row)}`);
-      // The steps that wait their turn.
       const next = [...this.#waiting.values()];
       for (const w of next.slice(0, MAX_QUEUE_SHOWN)) lines.push(`  ${paint(this.io.color, "faint", "○")} ${paint(this.io.color, "dim", `Next: ${describeStep(w.name, w.input, this.opts.cwd()).running.replace(/^Running /, "")}`)}`);
       if (next.length > MAX_QUEUE_SHOWN) lines.push(`    ${paint(this.io.color, "faint", `and ${next.length - MAX_QUEUE_SHOWN} more step${next.length - MAX_QUEUE_SHOWN > 1 ? "s" : ""}`)}`);
-      // The agent's task list, ticked off as it goes.
       for (const p of this.#plan.slice(0, MAX_PLAN_SHOWN)) lines.push(`  ${p.status === "completed" ? this.#ok("☑") : p.status === "in_progress" ? this.#warn("◐") : paint(this.io.color, "faint", "☐")} ${p.status === "completed" ? paint(this.io.color, "faint", p.title) : p.status === "in_progress" ? paint(this.io.color, "bold", p.title) : p.title}`);
       if (this.#plan.length > MAX_PLAN_SHOWN) lines.push(`    ${paint(this.io.color, "faint", `and ${this.#plan.length - MAX_PLAN_SHOWN} more tasks`)}`);
     }

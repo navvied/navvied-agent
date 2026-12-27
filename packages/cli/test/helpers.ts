@@ -8,13 +8,23 @@ import { startEngine } from "../src/commands/engine.ts";
 import { readEngineRecord } from "../src/engine-registry.ts";
 import { engineAnswers } from "../src/reach-engine.ts";
 import { removeNow } from "../../protocol/test/support/cleanup.ts";
+import { waitUntil } from "../../protocol/test/support/test-end.ts";
+import { CONTEXT_FRAME } from "../../engine/src/tools/untrusted.ts";
+import { CUT_NOTE } from "../../engine/src/connection-cut.ts";
+
+const PROGRAM_NOTE = new RegExp(`\\s*<${CONTEXT_FRAME}>[\\s\\S]*?</${CONTEXT_FRAME}>`, "g");
+export const withoutProgramNotes = <M extends { role: string; content?: unknown }>(messages: M[]): M[] => messages.flatMap((m) => {
+  if (m.role !== "user" || typeof m.content !== "string") return [m];
+  const said = m.content.split(PROGRAM_NOTE).map((part) => part.trim()).filter(Boolean).at(-1);
+  return said ? [{ ...m, content: said }] : [];
+});
 
 const engines: (() => Promise<void>)[] = [];
 export const stopEngines = async (): Promise<void> => { await Promise.all(engines.splice(0).map((stop) => stop())); };
-async function engineInThisProgram(io: IO): Promise<{ port: number; token: string }> {
+async function engineInThisProgram(io: IO, log: IO["stderr"]): Promise<{ port: number; token: string }> {
   const running = readEngineRecord(io.env);
   if (running && await engineAnswers(running)) return running;
-  const started = await startEngine({ json: false, yes: false, thinking: false }, { ...io, interactive: false });
+  const started = await startEngine({ json: false, yes: false, thinking: false }, { ...io, interactive: false, stderr: log });
   if (!started.ok) throw new Error(started.error);
   let ending: Promise<void> | undefined;
   const stop = (): Promise<void> => (ending ??= started.stop());
@@ -23,7 +33,6 @@ async function engineInThisProgram(io: IO): Promise<{ port: number; token: strin
   return readEngineRecord(io.env)!;
 }
 
-/** Text chunks you can push into standard input while a command is running. */
 export class InputQueue implements AsyncIterable<string> {
   #buffer: string[] = [];
   #waiting: ((r: IteratorResult<string>) => void) | undefined;
@@ -46,11 +55,8 @@ export class InputQueue implements AsyncIterable<string> {
 
 export interface FakeSystem extends System {
   opened: string[];
-  /** What was put on the clipboard, in order. */
   copied: string[];
-  /** Programs "installed": name to path. */
   installed: Record<string, string>;
-  /** Answers for programs it is asked to run, by the start of the command line. */
   runs: Record<string, (argv: string[], on: (line: string) => void, input: { onLine(listener: (line: string) => void): void }) => { code: number; output: string } | Promise<{ code: number; output: string }>>;
   ran: string[][];
 }
@@ -74,7 +80,7 @@ export function fakeSystem(over: Partial<Pick<FakeSystem, "installed" | "runs">>
 }
 
 export function fakeIO(opts: { interactive?: boolean; color?: boolean; env?: Env; stdin?: string; fetch?: typeof fetch; system?: System; dock?: IO["dock"] } = {}) {
-  const out: string[] = [], err: string[] = [];
+  const out: string[] = [], err: string[] = [], engineLog: string[] = [];
   const input = new InputQueue();
   if (opts.stdin !== undefined) { input.push(opts.stdin); input.end(); }
   const handlers = new Set<() => void>();
@@ -85,7 +91,6 @@ export function fakeIO(opts: { interactive?: boolean; color?: boolean; env?: Env
     stdin: input,
     interactive: opts.interactive ?? false,
     color: opts.color ?? false,
-    // A test computer never asks navvied.com for its free models.
     env: (opts.env ??= {}),
     system: opts.system ?? fakeSystem(),
     fetch: opts.fetch ?? globalThis.fetch,
@@ -101,29 +106,27 @@ export function fakeIO(opts: { interactive?: boolean; color?: boolean; env?: Env
     })(),
     prompt: (text) => { if (opts.interactive) err.push(text); },
     ...(opts.dock ? { dock: opts.dock } : {}),
-    reach() { return engineInThisProgram(this); },
+    reach() { return engineInThisProgram(this, { write: (s) => { engineLog.push(s); } }); },
   };
-  return { io, input, out: () => out.join(""), err: () => err.join(""), listening: () => handlers.size > 0, interrupt: () => { for (const h of [...handlers]) h(); } };
+  return { io, input, out: () => out.join(""), err: () => err.join(""), engineLog: () => engineLog.join(""), listening: () => handlers.size > 0, interrupt: () => { for (const h of [...handlers]) h(); } };
 }
 
 export const tempDir = (): string => mkdtempSync(join(tmpdir(), "navvied-cli-"));
-/** Windows lets go of a folder a moment after the program that used it has ended, so a removal is retried. */
 export const remove = (d: string): void => removeNow(d);
 
-/** A scripted model server (chat-completions API over SSE). It answers from keywords in the latest user message. */
 export const LONG_ANSWER = Array.from({ length: 2000 }, (_, i) => `word${i}`).join(" ");
+export const CUT_SAID = "The cause is the init ";
+export const CUT_REST = "binary of the wrong version.";
 
 export function startMockModel() {
   const requests: any[] = [];
   const enc = new TextEncoder();
-  /** Answers still being streamed: a test waits for this state, not for a time to pass. */
   let open = 0;
   let finished = 0;
-  /** Held answers wait here until a test lets them go (or the reader goes away). */
   let gate: Promise<void> = new Promise(() => {}), letGo = (): void => {};
   const closeGate = (): void => { gate = new Promise((r) => { letGo = r; }); };
   closeGate();
-  const sse = (chunks: unknown[], delay = 0, held = false) => {
+  const sse = (chunks: unknown[], delay = 0, held = false, cut = false) => {
     let gone: () => void = () => {};
     const away = new Promise<void>((r) => { gone = r; });
     return new Response(new ReadableStream({
@@ -135,10 +138,11 @@ export function startMockModel() {
             if (held) { held = false; await Promise.race([gate, away]); }
             else if (delay) await Bun.sleep(delay);
           }
+          if (cut) { c.error(undefined); return; }
           c.enqueue(enc.encode("data: [DONE]\n\n"));
           c.close();
           finished++;
-        } catch { /* the reader went away */ } finally { open--; }
+        } catch {} finally { open--; }
       },
       cancel() { gone(); },
     }), { headers: { "content-type": "text/event-stream" } });
@@ -160,22 +164,43 @@ export function startMockModel() {
     async fetch(req) {
       const body: any = await req.json();
       requests.push({ auth: req.headers.get("authorization"), body });
-      const messages: any[] = body.messages;
+      const messages: any[] = withoutProgramNotes(body.messages);
       const system = String(messages[0]?.content ?? "");
       const last = messages.at(-1);
       const user = String([...messages].reverse().find((m) => m.role === "user")?.content ?? "");
       if (!body.stream) return Response.json({ choices: [{ message: { content: "SUMMARY" } }] });
       if (/\bfail\b/.test(user)) return new Response("model is down", { status: 500 });
-      // A model reads a file it is going to replace, as the tools require.
       const write = /\bwrite (\S+)/.exec(user);
       const justRead = last?.role === "tool" && messages.at(-2)?.tool_calls?.[0]?.function?.name === "Read";
       if (write && justRead) return call("Write", { file_path: write[1], content: "hello from the agent\n" });
       if (last?.role === "tool") return text(`done: ${String(last.content).replace(/\s+/g, " ").slice(0, 60)}`);
       if (system.includes("PLAN MODE") && /\bplan\b/.test(user)) return call("ExitPlanMode", { plan: "1. First step\n2. Second step" });
       if (write) return existsSync(write[1]!) ? call("Read", { file_path: write[1] }) : call("Write", { file_path: write[1], content: "hello from the agent\n" });
+      const spoken = /\bsay the password (\S+)/.exec(user);
+      if (spoken) return call("Bash", { command: `echo my password is ${spoken[1]}` });
+      const runIt = /^run the command: (.+)$/m.exec(user);
+      if (runIt) return call("Bash", { command: runIt[1] });
+      const readIt = /\bread the file (\S+)/.exec(user);
+      if (readIt) return call("Read", { file_path: readIt[1] });
       if (/\bbash\b/.test(user)) return call("Bash", { command: /\bmark\b/.test(user) ? "echo mark=$ONLY_IN_THIS_TERMINAL key=$ONLY_IN_THIS_TERMINAL_API_KEY." : "echo from-shell" });
       const fetchUrl = /\bfetch (\S+)/.exec(user);
       if (fetchUrl) return call("WebFetch", { url: fetchUrl[1] });
+      const remembering = /\bremember for this project: (.+)/.exec(user);
+      if (remembering) return call("Remember", { action: "add", scope: "project", note: remembering[1] });
+      if (/\blist the agents\b/.test(user)) return call("Agents", { action: "list" });
+      const taking = /\btake task (\d+)/.exec(user);
+      if (taking) return call("Agents", { action: "take", task: Number(taking[1]) });
+      const assigned = /\bassign agent (.+?) to (.+)/.exec(user);
+      if (assigned) return call("Agents", { action: "assign", to: assigned[1], text: assigned[2] });
+      const spawned = /\bspawn agent (\S+)(?: on (\S+) at (\S+))? to (.+)/.exec(user);
+      if (spawned) return call("Agents", { action: "spawn", to: spawned[1], text: spawned[4], ...(spawned[2] ? { model: spawned[2], effort: spawned[3] } : {}) });
+      const waitingFor = /\bwait for agent (.+)/.exec(user);
+      if (waitingFor) return call("Agents", { action: "wait", to: waitingFor[1] });
+      const toAgent = /\bmessage agent (\S+) (.+)/.exec(user);
+      if (toAgent) return call("Agents", { action: "message", to: toAgent[1], text: toAgent[2] });
+      if (/\bwhere are you working\b/.test(user)) return call("Bash", { command: "pwd" });
+      if (user.includes(CUT_NOTE)) return text(CUT_REST);
+      if (/\bcut short\b/.test(user)) return sse([{ choices: [{ delta: { content: CUT_SAID } }] }], 0, true, true);
       if (/\bheld\b/.test(user)) return text("answer that waits to be let go", 100, 0, true);
       if (/\bslow\b/.test(user)) return text("thinking for a long while before answering", 100, 400);
       if (/\ba long answer\b/.test(user)) return text(LONG_ANSWER);
@@ -185,14 +210,10 @@ export function startMockModel() {
   return { url: `http://127.0.0.1:${server.port}/v1`, requests, streaming: () => open, finished: () => finished, release: () => { letGo(); closeGate(); }, stop: () => server.stop(true) };
 }
 
-/** Ends a hub whose answers the test no longer needs: they are cancelled, not waited for (`stop()` lets running turns finish, which a slow answer makes take seconds). */
 export async function endHub(hub: { cancel(): void; stop(): Promise<void> }): Promise<void> { hub.cancel(); await hub.stop(); }
 
 export const wait = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
-export async function until(pred: () => boolean, ms = 20_000): Promise<void> {
-  const end = Date.now() + ms;
-  while (!pred()) { if (Date.now() > end) throw new Error("condition not met in time"); await wait(10); }
-}
+export const until = (pred: () => boolean, ms = 20_000): Promise<void> => waitUntil(pred, ms);
 
 export async function savingInTheFolderOf(file: string): Promise<{ done(): Promise<void> }> {
   const folder = tempDir();

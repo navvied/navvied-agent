@@ -1,6 +1,6 @@
 import { Opener, Sealer, offerLink, signRelayHello } from "@navvied/protocol";
 import type { ComputerIdentity } from "./computer-identity.ts";
-import type { SocketLike } from "./relay-link.ts";
+import { PING_EVERY_MS, type SocketLike } from "./relay-link.ts";
 
 export interface Talk {
   url: string;
@@ -9,7 +9,9 @@ export interface Talk {
   send: object[];
   until: (event: Record<string, unknown>) => { ok: boolean; msg?: string } | undefined;
   timeoutMs?: number;
+  pingMs?: number;
   open?: (url: string) => SocketLike;
+  signal?: AbortSignal;
 }
 
 const WAIT_MS = 20_000;
@@ -26,8 +28,11 @@ export async function talkToComputer(t: Talk): Promise<{ ok: boolean; msg?: stri
     let sent = false;
     let incoming: Promise<void> = Promise.resolve();
     let outgoing: Promise<void> = Promise.resolve();
-    const finish = (result: { ok: boolean; msg?: string }): void => { if (over) return; over = true; clearTimeout(timer); socket.close(); resolve(result); };
+    const finish = (result: { ok: boolean; msg?: string }): void => { if (over) return; over = true; clearTimeout(timer); clearInterval(keepHeard); socket.close(); resolve(result); };
     const timer = setTimeout(() => finish({ ok: false, msg: waiting && !channel ? "unreachable" : "no-answer" }), t.timeoutMs ?? WAIT_MS);
+    const keepHeard = setInterval(() => { if (channel) wire({ t: "ping" }); }, t.pingMs ?? PING_EVERY_MS);
+    t.signal?.addEventListener("abort", () => finish({ ok: true, msg: "stopped" }), { once: true });
+    if (t.signal?.aborted) finish({ ok: true, msg: "stopped" });
     const wire = (value: object): void => { try { socket.send(JSON.stringify(value)); } catch { finish({ ok: false, msg: "unreachable" }); } };
     const queue = (value: object): void => { outgoing = outgoing.then(async () => wire({ t: "d", d: await channel!.sealer.seal(JSON.stringify(value)) })); };
     const heard = async (frame: string): Promise<void> => {

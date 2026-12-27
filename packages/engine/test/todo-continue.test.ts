@@ -79,7 +79,7 @@ describe("a task list that was left open", () => {
     await r.turn(prompt("go"));
     const last = r.provider.requests.at(-1)!;
     expect(r.provider.requests).toHaveLength(4);
-    expect(last.messages.filter((m) => m.role === "user" && String(m.content).startsWith("[")).map((m) => m.content)).toEqual([OPEN]);
+    expect(last.messages.filter((m) => m.role === "user" && !m.context && String(m.content).startsWith("[")).map((m) => m.content)).toEqual([OPEN]);
     expect(r.of("done")).toHaveLength(1);
     r.cleanup();
   });

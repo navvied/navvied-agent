@@ -4,6 +4,7 @@ import { realSystem, type System } from "./system.ts";
 import { runInline } from "./tui/inline.ts";
 import { Menu, Secret, workLines, type Chip, type Choice, type Frame, type Suggest, type Watch, type WorkContext } from "./tui/menu.ts";
 import { Tui } from "./tui/terminal.ts";
+import { columnsOf } from "./tui/columns.ts";
 
 export type { Chip, Choice, Frame, Watch, WorkContext } from "./tui/menu.ts";
 
@@ -118,7 +119,7 @@ export function processIO(): IO {
     work: interactive ? (async <T>(title: string, frame: Frame, task: (context: WorkContext) => Promise<T>) => {
       const t = live();
       if (t) return t.work(title, frame, task);
-      process.stderr.write(`${workLines(title, frame, [], process.stderr.columns ?? 80, color).slice(0, -1).join("\n")}\n`);
+      process.stderr.write(`${workLines(title, frame, [], columnsOf(process.stderr), color).slice(0, -1).join("\n")}\n`);
       return task({ signal: new AbortController().signal, log: (line) => { process.stderr.write(`    ${line}\n`); } });
     }) as IO["work"] : undefined,
     keys: interactive ? (handler) => live()?.onIdleKey(handler) ?? (() => {}) : undefined,

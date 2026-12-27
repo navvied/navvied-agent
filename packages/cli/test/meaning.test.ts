@@ -90,7 +90,7 @@ describe("the embeddings call, in each shape", () => {
   });
   test("secrets are hidden before anything is sent, and a long text is cut", async () => {
     const s = serve();
-    await embed(s.chat(), ["use sk-abcdefghijklmnopqrstuvwxyz0123 for it", "my password is Zx9!kQ7mPw today", `long ${"word ".repeat(1_000)}`]);
+    await embed(s.chat(), ["use sk-abcdefghijklmnopqrstuvwxyz0123456789 for it", "my password is Zx9!kQ7mPw today", `long ${"word ".repeat(1_000)}`]);
     const sent = s.seen[0]!.body.input;
     expect(sent[0]).not.toContain("sk-abcdefgh");
     expect(sent[1]).not.toContain("Zx9!kQ7mPw");

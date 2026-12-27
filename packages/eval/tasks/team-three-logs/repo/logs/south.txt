@@ -1,0 +1,3 @@
+ERROR auth
+ok
+ok

@@ -59,24 +59,37 @@ describe("latest.json", () => {
 });
 
 describe("the manifest the updater reads", () => {
-  const assemble = (drop: (file: string) => boolean, dir = mkdtempSync(join(tmpdir(), "t28-manifest-"))) => {
-    for (const [system, f] of Object.entries(updateFiles("1.2.3"))) {
+  const assemble = (drop: (file: string) => boolean, dir = mkdtempSync(join(tmpdir(), "t28-manifest-")), release = "1.2.3") => {
+    for (const [system, f] of Object.entries(updateFiles(release))) {
       if (!drop(f)) writeFileSync(join(dir, f), "artifact");
       if (!drop(`${f}.sig`)) writeFileSync(join(dir, `${f}.sig`), `dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmb3Ig${system}`);
     }
-    const run = Bun.spawnSync(["bun", join(scripts, "assemble-update-manifest.ts"), "v1.2.3"], { cwd: dir, stdout: "pipe", stderr: "pipe" });
+    const run = Bun.spawnSync(["bun", join(scripts, "assemble-update-manifest.ts"), `v${release}`], { cwd: dir, stdout: "pipe", stderr: "pipe" });
     return { code: run.exitCode, manifest: existsSync(join(dir, "latest.json")) ? JSON.parse(readFileSync(join(dir, "latest.json"), "utf8")) : undefined };
   };
   test("names the version without its v, one signature and one URL per system, and every URL points at the tag", () => {
     const r = assemble(() => false);
     expect(r.code).toBe(0);
     expect(r.manifest.version).toBe("1.2.3");
+    expect(r.manifest.release).toBe("1.2.3");
     expect(Object.keys(r.manifest.platforms).sort()).toEqual(Object.keys(updateFiles("1.2.3")).sort());
     for (const p of Object.values<any>(r.manifest.platforms)) {
       expect(p.signature).toMatch(/^dW50cnVzdGVk/);
       expect(p.url).toMatch(/^https:\/\/github\.com\/navvied\/navvied-agent\/releases\/download\/v1\.2\.3\//);
     }
     expect(new Date(r.manifest.pub_date).toISOString()).toBe(r.manifest.pub_date);
+  });
+  test("a four-number release gives the updater the desktop's semver and the command line the release name, with files named by the release", () => {
+    const r = assemble(() => false, undefined, "0.4.5.1");
+    expect(r.code).toBe(0);
+    expect(r.manifest.version).toBe("0.4.5+1");
+    expect(r.manifest.release).toBe("0.4.5.1");
+    expect(r.manifest.platforms["windows-x86_64"].url).toBe("https://github.com/navvied/navvied-agent/releases/download/v0.4.5.1/navvied-desktop-0.4.5.1-windows-x64-setup.exe");
+  });
+  test("a tag that is not a release name writes nothing", () => {
+    const r = assemble(() => false, undefined, "0.4.5.0");
+    expect(r.code).not.toBe(0);
+    expect(r.manifest).toBeUndefined();
   });
   test("is not written when any system's artifact, signature or both are missing", () => {
     const f = "navvied-desktop-1.2.3-macos-x64.app.tar.gz";

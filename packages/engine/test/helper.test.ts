@@ -76,7 +76,7 @@ describe("a helper", () => {
   test("a helper that writes no answer is told so, and one that hits a problem reports it", async () => {
     const quiet = rig((req) => (isMain(req) ? (req.messages.at(-1)?.role === "tool" ? { text: `got: ${last(req)}` } : { calls: [{ name: "Agent", args: { prompt: "x" } }] }) : { text: "" }));
     await quiet.turn(prompt("go and research it"));
-    expect(quiet.text()).toContain("The helper wrote no answer.");
+    expect(quiet.text()).toContain("sent back nothing. Try again or pick another model.");
     const broken = rig((req) => (isMain(req) ? (req.messages.at(-1)?.role === "tool" ? { text: `got: ${last(req)}` } : { calls: [{ name: "Agent", args: { prompt: "x" } }] }) : { fail: "the model is down" }));
     await broken.turn(prompt("go and research it"));
     expect(broken.text()).toContain("the helper had a problem");

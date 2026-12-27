@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { MEMORY_FILE, alike, closest, distance, fold, fuse, memoryText, terms, wordsOf } from "../src/index.ts";
 import { Jobs, defaultTools } from "../src/index.ts";
 import type { Recall, ToolContext } from "../src/types.ts";
+import { WordIndex } from "../src/text-match.ts";
 import { cleanupAll, prompt, rig } from "./helpers.ts";
 import { HOOK_MS, hook, removeTrees } from "../../protocol/test/support/cleanup.ts";
 
@@ -32,6 +33,13 @@ describe("looser matching of words", () => {
     expect(alike("test", "tests")).toBe(true);
     expect(closest("recipx", ["recipe", "receipt"])).toBe("recipe");
     expect(closest("tabx", ["tabs"])).toBeUndefined();
+  });
+  test("an index of words gives exactly the words that are alike to an asked word", () => {
+    const vocabulary = [...new Set(terms("Deploy deploys deployment delpoy depl dep tests test tabs tabx formatting formatter format topic2 topic4 topics recipe receipt 数据库迁移 café cafes naïve release releases relase reléase internationalisation internationalization a ab abc abcd abcde"))];
+    const index = new WordIndex(vocabulary);
+    for (const asked of ["deploy", "dep", "depl", "deplo", "test", "tabs", "tabx", "formating", "format", "topic3", "topic2", "recipx", "数据", "cafe", "naive", "relese", "internationalisatoin", "abcd", "abc", "zzzz", "x"]) {
+      expect(index.alikeTo(asked).sort()).toEqual(vocabulary.filter((word) => alike(asked, word)).sort());
+    }
   });
   test("lists are fused by place: a thing high in one list and in the other comes before one that is only in the middle of both", () => {
     const score = fuse([["a", "b", "c"], ["c", "b"]]);

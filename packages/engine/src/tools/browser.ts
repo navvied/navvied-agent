@@ -120,7 +120,7 @@ export const browser: Tool = {
   name: "Browser",
   readOnly: false,
   offeredWhen: ({ small }) => !small && browserHere(),
-  description: "Use a real web browser. Read the page as numbered text (frames too), then act by number; numbers expire when the page changes. Actions: open (url), read, click/hover (ref, or x y of the last screenshot), drag (ref or x y, to or x2 y2), type (ref, text, submit), fill (fields), choose (ref, text), press (text: key), scroll (direction), back, screenshot, dialog (accept, text), tabs, switch/new/close (tab, url), wait (text, selector, seconds), upload (ref, path), console, eval (text). A login the person gave may be typed on the site they named.",
+  description: "Use a real browser. Read the page as numbered text (frames too), act by number; numbers expire when it changes. Actions: open (url), read, click/hover (ref or screenshot x y), drag (ref or x y, to or x2 y2), type (ref, text, submit), fill (fields), choose (ref, text), press (text: key), scroll (direction), back, screenshot, dialog (accept, text), tabs, switch/new/close (tab, url), wait (text, selector, seconds), upload (ref, path), console, eval (text). A given login may be typed on its site.",
   parameters: {
     type: "object",
     properties: {

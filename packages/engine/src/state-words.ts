@@ -1,9 +1,17 @@
 export const STATE_WORDS = {
+  outOfDate: (title: string): string => `Out of date: ${title}`,
+  notMarkedStale: (title: string, why: string): string => `the note "${title}" could not be marked out of date (${why})`,
+  useNotCounted: (why: string): string => `how often notes were used was not counted (${why})`,
+  toldNotKept: (why: string): string => `that the person was told a note is out of date was not saved, so they may be told once more (${why})`,
+  notToldOutOfDate: (why: string): string => `the notes that went out of date could not be told (${why})`,
+  lineNotKept: (why: string): string => `the line a note was proven by was not kept (${why})`,
+  endCheckNotRun: (why: string): string => `the project's check at the end of the turn could not be run (${why})`,
   damaged: (file: string): string => `${file} is damaged, so navvied did not use it or change it. Fix it or remove it.`,
   unreadable: (file: string): string => `${file} could not be read, so navvied did not use it or change it. Check that you may open it.`,
   notSaved: (file: string, reason: string): string => `${file} was not saved: ${reason}`,
   notDeleted: (file: string, code: string): string => `${file} was not deleted: the system refused it (${code}).`,
   refusedBySystem: (code: string): string => `the system refused it (${code}). Nothing was changed.`,
+  leavesTheProject: "its place in the project's .navvied folder leads outside the project. Nothing was changed.",
   folderNotLocked: (why: string): string => `the system would not lock its folder (${why}).`,
   anotherIsSaving: "another navvied that is still running is saving there. Try again.",
   titleNotSaved: (file: string): string => `The conversation is saved, but its title is not, because ${file} could not be changed.`,
@@ -20,4 +28,5 @@ export const STATE_WORDS = {
   browserNotOpened: (why: string): string => `the page could not be opened (${why})`,
   relayNotStarted: (why: string): string => `sharing with your other devices did not start (${why})`,
   noteNotLearned: (why: string): string => `nothing was added to memory from this message (${why})`,
+  ledgerNotKept: (why: string): string => `the note is kept, but which notes are your own could not be recorded, so it reads as project content until it is written again (${why})`,
 } as const;

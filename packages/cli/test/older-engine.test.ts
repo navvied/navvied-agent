@@ -1,8 +1,9 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { readEngineRecord, writeEngineRecord } from "../src/engine-registry.ts";
-import { OLDER_ENGINE_BUSY, engineAnswers, reachEngine } from "../src/reach-engine.ts";
+import { OLDER_ENGINE_BUSY, OLDER_ENGINES_STOP_WAIT_S, engineAnswers, reachEngine, stopWaitFor } from "../src/reach-engine.ts";
+import { askToStop } from "../src/stop-engine.ts";
 import { isOlder } from "../src/version-order.ts";
-import { PROTOCOL_VERSION } from "@navvied/protocol";
+import { MOST_STOP_WAIT_S, PROTOCOL_VERSION } from "@navvied/protocol";
 import { fakeIO, remove, startMockModel, stopEngines, tempDir, until } from "./helpers.ts";
 
 const mock = startMockModel();
@@ -19,6 +20,16 @@ async function runningOlder() {
 }
 
 describe("an engine of the version before", () => {
+  test("an engine from before the week-long wait is asked to wait no longer than it accepts", () => {
+    expect([stopWaitFor("0.4.3"), stopWaitFor("0.4.4"), stopWaitFor("0.4.5"), stopWaitFor("0.4.6")]).toEqual([OLDER_ENGINES_STOP_WAIT_S, OLDER_ENGINES_STOP_WAIT_S, MOST_STOP_WAIT_S, MOST_STOP_WAIT_S]);
+  });
+
+  test("a stop request the engine refuses is said to be refused, not taken for silence", async () => {
+    const { at } = await runningOlder();
+    const record = { ...at, version: "0.0.1", protocol: PROTOCOL_VERSION, pid: at.pid ?? 0 };
+    expect(await askToStop(record, { whenIdle: true, waitSeconds: MOST_STOP_WAIT_S + 1, listenMs: 5_000 })).toBe("refused");
+  });
+
   test("versions are compared by their numbers", () => {
     expect([isOlder("0.4.1", "0.4.2"), isOlder("0.9.0", "0.10.0"), isOlder("0.4.2", "0.4.2"), isOlder("0.5.0", "0.4.9"), isOlder("1.0", "1.0.1")]).toEqual([true, true, false, false, true]);
   });

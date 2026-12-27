@@ -33,9 +33,9 @@ describe("the list of models", () => {
     const rows = modelRows(caps({ models: [{ id: "a", name: "A", current: true }, { id: "prog", name: "A program", handover: true }] }), "a", null);
     expect(rows[1]!.action).toEqual({ kind: "switch", id: "prog", handover: true });
   });
-  test("a model that is locked says so and can still be seen", () => {
-    const rows = modelRows(caps({ models: [{ id: "a", name: "A", current: true }, { id: "b", name: "B", locked: true }] }), "a", null);
-    expect(rows[1]!.hint).toBe("Not available yet.");
+  test("a model this session may not use can be seen, as on the web, but choosing it does nothing and is never offered as a new conversation", () => {
+    const rows = modelRows(caps({ models: [{ id: "a", name: "A", current: true }, { id: "b", name: "B", locked: true }] }), "a", { models: { a: file.models.raphael!, b: { ...file.models.raphael!, display: { name: "B", locked: true } }, c: { ...file.models.raphael!, display: { name: "C", locked: true } } } });
+    expect(rows.map((r) => [r.label, r.hint, r.action])).toEqual([["A", "In use now.", { kind: "current" }], ["B", "Not available yet.", { kind: "unavailable" }], ["Add model", undefined, { kind: "connect" }]]);
   });
   test("only a connect row when nothing is configured", () => {
     expect(modelRows(undefined, "x", null).map((r) => r.label)).toEqual(["x", "Add model"]);

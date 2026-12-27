@@ -1,32 +1,15 @@
 import { lockedChange, readState, removeState, writeAtomically } from "./state-file.ts";
 import { isNumber, isText, listOf, shaped } from "./state-shape.ts";
 import { STATE_WORDS } from "./state-words.ts";
-import { ChildEnv, bunSpawnSync } from "./process-start.ts";
-import { existsSync, rmSync, statSync } from "node:fs";
+import { rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { basename, isAbsolute, join, resolve, sep } from "node:path";
 import type { CheckpointInfo, RestoreEntry } from "@navvied/protocol";
-import { gitEnv } from "./git-env.ts";
+import { gitNow, type Repository } from "./repository.ts";
 
-export type Git = (cwd: string, args: string[], opts?: { env?: Record<string, string>; input?: string }) => { ok: boolean; out: string };
+export type Git = (repo: Repository, args: string[], opts?: { env?: Record<string, string>; input?: string }) => { ok: boolean; out: string };
 
-const EXACT = ["-c", "core.autocrlf=false", "-c", "core.safecrlf=false"];
-
-export const spawnGit: Git = (cwd, args, opts = {}) => {
-  try {
-    const p = bunSpawnSync(["git", ...EXACT, ...args], {
-      cwd,
-      env: ChildEnv.scrubbed(gitEnv()).with({ GIT_OPTIONAL_LOCKS: "0", LC_ALL: "C", ...opts.env }),
-      stdin: opts.input !== undefined ? new TextEncoder().encode(opts.input) : undefined,
-      stdout: "pipe",
-      stderr: "pipe",
-      timeout: 60_000,
-    });
-    return { ok: p.exitCode === 0, out: p.stdout ? new TextDecoder().decode(p.stdout) : "" };
-  } catch {
-    return { ok: false, out: "" };
-  }
-};
+export const spawnGit: Git = (repo, args, opts = {}) => { const r = gitNow(repo, args, opts); return { ok: r.ok, out: r.out }; };
 
 export interface RepoSnapshot { root: string; commit: string }
 export interface Checkpoint { id: string; at: number; label: string; repos: RepoSnapshot[] }
@@ -34,6 +17,7 @@ export interface Checkpoint { id: string; at: number; label: string; repos: Repo
 export interface CheckpointsOptions {
   dir: string;
   session: string;
+  repositoryOf: (path: string) => Repository | undefined;
   git?: Git;
   now?: () => number;
   limit?: number;
@@ -48,22 +32,23 @@ export function forgetCheckpoints(dir: string, session: string): void {
 }
 
 export class Checkpoints {
-  readonly #git: Git;
+  readonly #run: Git;
   readonly #o: CheckpointsOptions;
 
   constructor(opts: CheckpointsOptions) {
     if (!SAFE.test(opts.session)) throw new Error("invalid session id");
     this.#o = opts;
-    this.#git = opts.git ?? spawnGit;
+    this.#run = opts.git ?? spawnGit;
   }
 
   repoOf(path: string): string | null {
-    if (!isAbsolute(path)) return null;
-    let dir = resolve(path);
-    while (dir !== dirname(dir) && !existsSync(dir)) dir = dirname(dir);
-    try { if (!statSync(dir).isDirectory()) dir = dirname(dir); } catch { return null; }
-    const r = this.#git(dir, ["rev-parse", "--show-toplevel"]);
-    return r.ok && r.out.trim() ? r.out.trim() : null;
+    return isAbsolute(path) ? this.#o.repositoryOf(path)?.workTree ?? null : null;
+  }
+
+  #git(root: string, args: string[], opts?: { env?: Record<string, string>; input?: string }): { ok: boolean; out: string } {
+    const repo = this.#o.repositoryOf(root);
+    if (!repo || repo.workTree !== root) return { ok: false, out: "" };
+    try { return this.#run(repo, args, opts); } catch { return { ok: false, out: "" }; }
   }
 
   begin(label: string, paths: readonly string[]): Checkpoint {
@@ -155,7 +140,7 @@ export class Checkpoints {
     if (!restore.length) return undefined;
     const r = this.#git(repo.root, ["checkout", repo.commit, "--pathspec-from-file=-", "--pathspec-file-nul"], { input: `${restore.join("\0")}\0` });
     if (!r.ok) return `could not restore files in ${repo.root}`;
-    this.#git(repo.root, ["reset", "-q"]); // checkout stages what it restores; leave the index as it was
+    this.#git(repo.root, ["reset", "-q"]);
     return undefined;
   }
 

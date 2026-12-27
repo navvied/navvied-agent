@@ -1,9 +1,10 @@
-import { dirname, resolve } from "node:path";
+import { resolve } from "node:path";
 import { checkOutdated, installPlugin, removePlugin, updatePlugin, type Pack, type PluginChange } from "@navvied/engine";
 import type { Options } from "../args.ts";
-import { configPath, loadConfig, pluginStatePath, skillTrustPath } from "../config.ts";
+import { configPath, loadConfig, personalFolder, pluginStatePath } from "../config.ts";
 import type { IO } from "../io.ts";
-import { PluginState, SkillTrust, packInfo, packTrustKey, pluginId, pluginPlaces, readPacks } from "../plugins.ts";
+import { projectTrustFor } from "../project-trust.ts";
+import { PluginState, packInfo, packTrustKey, pluginId, pluginPlaces, readPacks } from "../plugins.ts";
 import { EXIT } from "./run.ts";
 
 const USAGE = `usage:
@@ -33,7 +34,6 @@ const showChange = (c: PluginChange): string[] => {
   ];
 };
 
-/** `navvied plugin …`: the plugins on this computer. Installing never runs anything and never switches anything on. */
 export async function pluginCommand(rest: string | undefined, options: Options, io: IO): Promise<number> {
   const words = (rest ?? "").trim().split(/\s+/).filter(Boolean);
   const sub = words.shift();
@@ -42,10 +42,11 @@ export async function pluginCommand(rest: string | undefined, options: Options, 
   const file = configPath(io.env, options.config);
   const cfg = loadConfig(file, io.env);
   const cwd = resolve(options.cwd ?? process.cwd());
-  const places = pluginPlaces(file);
+  const folder = personalFolder(io.env, options.config);
+  const places = pluginPlaces(folder);
   const state = new PluginState(pluginStatePath(io.env));
-  const trust = new SkillTrust(skillTrustPath(io.env));
-  const packs = (): Pack[] => readPacks(dirname(file), places.lock, cwd);
+  const trust = projectTrustFor(io.env);
+  const packs = (): Pack[] => readPacks(folder, places.lock, cwd);
 
   if (sub === "install") {
     const [from, fingerprint] = words;

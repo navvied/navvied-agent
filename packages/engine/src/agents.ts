@@ -1,5 +1,6 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
+import { EFFORTS, type Effort } from "@navvied/protocol";
 
 /**
  * A helper the person defined: a Markdown file whose top lines say what it is (`description`, and `tools` to name the tools it may
@@ -12,6 +13,9 @@ export interface AgentDef {
   tools?: string[];
   /** `worktree`: when it may change files it works in a copy of the project (a git worktree), so its changes stay apart from this one. */
   isolation?: "worktree";
+  /** The model it runs on, one of the person's models; without this it runs on the conversation's. */
+  model?: string;
+  effort?: Effort;
   /** How it works: its instructions. */
   prompt: string;
 }
@@ -32,7 +36,8 @@ export function parseAgent(text: string, fileName: string): AgentDef | undefined
   const prompt = match[2]!.trim().slice(0, 12_000);
   if (!NAME.test(name) || !description || !prompt) return undefined;
   const tools = fields.tools ? fields.tools.replace(/^\[|\]$/g, "").split(",").map((t) => t.trim()).filter(Boolean) : undefined;
-  return { name, description, ...(tools?.length ? { tools } : {}), ...(fields.isolation?.toLowerCase() === "worktree" ? { isolation: "worktree" as const } : {}), prompt };
+  const effort = fields.effort?.toLowerCase() as Effort | undefined;
+  return { name, description, ...(tools?.length ? { tools } : {}), ...(fields.isolation?.toLowerCase() === "worktree" ? { isolation: "worktree" as const } : {}), ...(fields.model ? { model: fields.model } : {}), ...(effort && EFFORTS.includes(effort) ? { effort } : {}), prompt };
 }
 
 /**

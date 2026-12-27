@@ -5,7 +5,6 @@ export const VERSION: string = pkg.version;
 
 const WIDTH = 100;
 
-/** A row of a help table: the left column at `col` (grown to fit a long label), the right column wrapped and hanging under it. */
 function row(left: string, desc: string, col: number): string {
   const c = Math.max(col, left.length + 4);
   return wrap(desc, Math.max(20, WIDTH - c)).map((l, i) => (i === 0 ? `  ${left}${" ".repeat(c - 2 - left.length)}${l}` : `${" ".repeat(c)}${l}`)).join("\n");
@@ -20,6 +19,7 @@ const USAGE = rows([
   ["navvied serve --http", "serve the agent over a WebSocket. --port and --host set the address, --web <folder> replaces the built-in web page, --ready-line tells a program that starts this one."],
   ["navvied serve --a2a", "let other agents ask this computer, with a token you make (navvied a2a add <name>). Off until started. --port and --host set the address."],
   ["navvied a2a add|list|revoke", "the tokens of the agents that may ask this computer"],
+  ["navvied trust [folder]", "trust a folder; --off to stop trusting it"],
   ["navvied engine", "run this computer's engine; engine reach, engine stop, engine autostart on|off"],
   ["navvied web", "open the web page, already connected to the agent on this computer (--site <address>)"],
   ["navvied init", "add a model: opens Providers"],
@@ -42,6 +42,7 @@ const OPTIONS = rows([
   ["--thinking", "show the model's reasoning text"],
   ["--json", "run: print protocol events as JSON lines"],
   ["-y, --yes", "run: allow tool calls that ask for approval"],
+  ["--trust", "use this folder's instructions, skills and plugins for this run only"],
   ["--no-color", "plain output"],
   ["-h, --help", "this help"],
   ["-v, --version", "print the version"],

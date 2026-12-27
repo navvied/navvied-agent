@@ -2447,7 +2447,7 @@ dependencies = [
 
 [[package]]
 name = "navvied-desktop"
-version = "0.4.5"
+version = "0.4.6"
 dependencies = [
  "arboard",
  "base64 0.22.1",
@@ -2469,10 +2469,11 @@ dependencies = [
 
 [[package]]
 name = "navvied-desktop-core"
-version = "0.4.5"
+version = "0.4.6"
 dependencies = [
  "getrandom 0.3.4",
  "libc",
+ "semver",
  "serde",
  "serde_json",
  "windows-sys 0.60.2",

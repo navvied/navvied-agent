@@ -10,7 +10,7 @@ import { installedModels, removeModel } from "../src/model-files.ts";
 import { SandboxState, sandboxSetting } from "../src/sandbox.ts";
 import { TerminalState, backendFor } from "../src/terminal.ts";
 import { ToolUsage } from "../src/tools-info.ts";
-import { PluginState, SkillTrust } from "../src/plugins.ts";
+import { PluginState } from "../src/plugins.ts";
 import { SessionMetaFile } from "../src/session-meta.ts";
 import { OriginBook } from "@navvied/engine";
 import { ScheduleStore, runInfos } from "../src/schedules.ts";
@@ -21,6 +21,7 @@ import { plainModelError } from "../src/presenter.ts";
 import { devicesPath, draftsPath, foldersPath, localDir, pluginStatePath, schedulesPath, sessionsDir, terminalStatePath } from "../src/config.ts";
 import { main } from "../src/main.ts";
 import { fakeIO, remove, startMockModel, tempDir, until } from "./helpers.ts";
+
 
 let mock: ReturnType<typeof startMockModel>;
 const dirs: string[] = [];
@@ -111,7 +112,6 @@ describe("every store reads by one rule: damaged is refused and left as it is", 
       ["meta.json", '{"titles":{"a":"A","b":7}}', (f) => new SessionMetaFile(f).read()],
       ["pins.json", '{"pinned":["a",3]}', (f) => new SessionMetaFile(f).update(() => undefined)],
       ["plugins.json", '{"disabled":["a",3]}', (f) => new PluginState(f).set("b", false)],
-      ["trust.json", '{"denied":[null]}', (f) => new SkillTrust(f).answer({ name: "s", hash: "h" }, true)],
       ["runs.json", '{"jobs":[{"id":"a","cron":"","every":60000,"prompt":"p","cwd":".","mode":"plan","created":1,"runs":"oops"}]}', (f) => new ScheduleStore(f, new OriginBook()).markRun("a", 5)],
       ["nowhere.json", '{"jobs":[{"id":"a","cron":"","prompt":"p","mode":"plan","created":1}]}', (f) => new ScheduleStore(f, new OriginBook()).list()],
     ];

@@ -17,9 +17,9 @@ fn from_app(webview: &Webview) -> bool {
 }
 
 #[tauri::command]
-pub fn shell_answer(app: AppHandle, webview: Webview, shell: State<Arc<Shell>>, id: String, choice: String, checked: bool) {
+pub fn shell_answer(app: AppHandle, webview: Webview, shell: State<Arc<Shell>>, id: String, choice: String) {
     if from_loopback(&webview, &shell) {
-        shell::answer(&app, &shell, &id, &choice, checked);
+        shell::answer(&app, &shell, &id, &choice);
     }
 }
 

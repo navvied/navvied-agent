@@ -2,41 +2,35 @@ import { paint } from "../render.ts";
 import type { Key } from "./keys.ts";
 import { clip, wrap } from "./wrap.ts";
 
-export interface Choice { label: string; hint?: string }
+export interface Choice { label: string; hint?: string; section?: string; subsection?: string }
 
-/** What to show around a list: a heading for the whole screen, and a notice about something that just went wrong. */
 export interface Frame {
   heading?: string[];
   notice?: string[];
-  /** Explanation shown under the title (steps, an address to open). */
   body?: string[];
-  /** What is going on, for a screen that waits: shown with a yellow dot. */
   status?: string;
-  /** Keys a waiting screen answers (a letter), shown beside Esc. */
   actions?: { key: string; label: string; run(): void }[];
-  /** A menu numbers its rows so a digit can jump to one; set false when the title already makes the choice obvious and a short list needs no numbers. */
   numbered?: boolean;
 }
 
 export type MenuOutcome = { done: number } | { back: true } | { cancel: true } | undefined;
 
-/** Key names in the accent colour with what they do beside them, separated by space instead of punctuation. */
 export const keyHints = (pairs: [string, string][], color: boolean): string =>
   pairs.map(([key, does]) => `${paint(color, "cyan", paint(color, "bold", key))} ${paint(color, "dim", does)}`).join("   ");
 
 const FILTER_FROM = 12;
 
-/** Explanation under a title: steps or a sentence, in the quiet colour, wrapped to the width. */
+interface Look { heads: boolean; hints: boolean }
+const LOOKS: readonly Look[] = [{ heads: true, hints: true }, { heads: false, hints: true }, { heads: false, hints: false }];
+
 function bodyRows(body: string[] | undefined, cols: number, color: boolean): string[] {
   return body?.length ? ["", ...body.flatMap((line) => wrap(line, Math.max(20, cols - 6)).map((l) => `    ${paint(color, "dim", l)}`))] : [];
 }
 
-/** A notice about something that just went wrong: a yellow dot opens it, and later lines hang under the first. */
 function noticeRows(notice: string[] | undefined, cols: number, color: boolean): string[] {
   return (notice ?? []).flatMap((line, n) => wrap(line, Math.max(20, cols - 6)).map((l, i) => `  ${n === 0 && i === 0 ? paint(color, "yellow", "●") : " "} ${l}`));
 }
 
-/** A list to choose from with the arrow keys. Long lists can be narrowed by typing. */
 export class Menu {
   #at: number;
   #filter = "";
@@ -51,7 +45,8 @@ export class Menu {
 
   #visible(): number[] {
     const needle = this.#filter.toLowerCase();
-    return this.items.map((_, i) => i).filter((i) => !needle || this.items[i]!.label.toLowerCase().includes(needle));
+    const matches = (it: Choice): boolean => [it.label, it.section, it.subsection].some((t) => t?.toLowerCase().includes(needle));
+    return this.items.map((_, i) => i).filter((i) => !needle || matches(this.items[i]!));
   }
 
   apply(key: Key): MenuOutcome {
@@ -98,53 +93,71 @@ export class Menu {
     if (shown.length && !shown.includes(this.#at)) this.#at = shown[0]!;
   }
 
-  /** The rows to draw, at most `maxRows`, each already fitted to `cols`. */
   lines(cols: number, maxRows: number): string[] {
     const c = this.color;
     const shown = this.#visible();
     const withHints = this.items.some((it) => it.hint);
     const notice = noticeRows(this.frame.notice, cols, c);
+    const title = `  ${paint(c, "bold", this.title)}`;
     const header = [
       ...(this.frame.heading?.length ? [...this.frame.heading.map((l) => `  ${l}`), ""] : []),
       ...(notice.length ? [...notice, ""] : []),
-      `  ${paint(c, "bold", this.title)}`,
+      title,
       ...bodyRows(this.frame.body, cols, c),
       ...(this.filtering ? [`  ${paint(c, "dim", "Search")}  ${this.#filter || paint(c, "faint", "type to narrow the list")}`] : []),
       "",
     ];
     const footer = `  ${keyHints([["↑ ↓", "choose"], ["Enter", "confirm"], ["←", "back"], ["Esc", "cancel"]], c)}`;
-    const room = Math.max(1, maxRows - header.length - 2);
-    const per = withHints ? 2 : 1;
+    const full = maxRows - header.length - 2 >= 1;
+    const room = full ? maxRows - header.length - 2 : 1;
     const numbered = (this.frame.numbered ?? true) && !this.filtering && this.items.length <= 9;
-    const count = Math.max(1, Math.min(shown.length, Math.floor(room / per)));
-    const pos = Math.max(0, shown.indexOf(this.#at));
-    const top = Math.min(Math.max(0, pos - count + 1 + Math.floor(count / 2)), Math.max(0, shown.length - count));
-    const body: string[] = [];
-    if (!shown.length) body.push(paint(c, "dim", "  Nothing matches."));
-    for (const i of shown.slice(top, top + count)) {
+    const hintCols = Math.max(20, cols - 6 - (numbered ? 3 : 0));
+    const headsOf = (item: Choice, prev: Choice | undefined, first: boolean): string[] => {
+      const newSection = item.section !== undefined && (first || prev?.section !== item.section);
+      const newSub = item.subsection !== undefined && (newSection || first || prev?.subsection !== item.subsection);
+      return [...(newSection ? [...(first ? [] : [""]), `  ${paint(c, "cyan", item.section!)}`] : []), ...(newSub ? [`    ${paint(c, "dim", item.subsection!)}`] : [])];
+    };
+    const rowLines = (look: Look) => (i: number, prev: number | undefined): string[] => {
       const item = this.items[i]!;
       const on = i === this.#at;
       const label = numbered ? `${i + 1}  ${item.label}` : item.label;
-      body.push(`    ${on ? paint(c, "cyan", "›") : " "} ${on ? paint(c, "bold", label) : label}`);
-      if (withHints) {
-        const hintCols = Math.max(20, cols - 6 - (numbered ? 3 : 0));
-        const wrapped = item.hint ? wrap(item.hint, hintCols) : [];
-        // One column is kept free for the "…" itself, so adding it never pushes the row past `hintCols`.
-        const hintLine = wrapped.length > 1 ? `${wrap(item.hint!, hintCols - 1)[0]}…` : wrapped[0] ?? "";
-        body.push(`      ${numbered ? "   " : ""}${paint(c, "dim", hintLine)}`);
-      }
+      const wrapped = item.hint ? wrap(item.hint, hintCols) : [];
+      const hintLine = wrapped.length > 1 ? `${wrap(item.hint!, hintCols - 1)[0]}…` : wrapped[0] ?? "";
+      return [
+        ...(look.heads ? headsOf(item, prev === undefined ? undefined : this.items[prev], prev === undefined) : []),
+        `    ${on ? paint(c, "cyan", "›") : " "} ${on ? paint(c, "bold", label) : label}`,
+        ...(look.hints && withHints ? [`      ${numbered ? "   " : ""}${paint(c, "dim", hintLine)}`] : []),
+      ];
+    };
+    const drawnAs = (look: Look) => (from: number, to: number): string[] => shown.slice(from, to).flatMap((i, k) => rowLines(look)(i, k ? shown[from + k - 1] : undefined));
+    const pos = Math.max(0, shown.indexOf(this.#at));
+    const look = LOOKS.find((l) => drawnAs(l)(pos, pos + 1).length <= room) ?? LOOKS.at(-1)!;
+    const drawn = drawnAs(look);
+    let top = pos, end = Math.min(pos + 1, shown.length);
+    for (let grew = true; grew; ) {
+      grew = false;
+      if (end < shown.length && drawn(top, end + 1).length <= room) { end++; grew = true; }
+      if (top > 0 && drawn(top - 1, end).length <= room) { top--; grew = true; }
     }
-    const more = shown.length > count ? [paint(c, "dim", `  ${top > 0 ? "↑" : " "} ${top + count < shown.length ? "↓" : " "}  ${pos + 1} of ${shown.length}`)] : [];
-    return [...header, ...body, ...more, footer].map((l) => clip(l, cols));
+    const body = shown.length ? drawn(top, end) : [paint(c, "dim", "  Nothing matches.")];
+    const counted = this.items.some((it) => it.section !== undefined) ? shown.filter((i) => this.items[i]!.section !== undefined) : shown;
+    const place = counted.indexOf(this.#at);
+    const more = end - top < shown.length ? [paint(c, "dim", `  ${top > 0 ? "↑" : " "} ${end < shown.length ? "↓" : " "}${place >= 0 ? `  ${place + 1} of ${counted.length}` : ""}`)] : [];
+    const lines = full ? [...header, ...body, ...more, footer] : tiny(maxRows, body, [[title], more, [footer]]);
+    return lines.map((l) => clip(l, cols));
   }
+}
+
+function tiny(maxRows: number, body: readonly string[], byWorth: readonly (readonly string[])[]): string[] {
+  let left = Math.max(0, maxRows - body.length);
+  const [title, more, footer] = byWorth.map((part) => { const kept = part.slice(0, left); left -= kept.length; return kept; });
+  return [...title!, ...body, ...more!, ...footer!];
 }
 
 export type SecretOutcome = { done: string } | { back: true } | { cancel: true } | undefined;
 
-/** A hidden field for a pasted key: it shows only how many characters arrived. */
 export class Secret {
   #text: string;
-  /** `reveal` shows what is typed (an address, a name); without it only the length is shown. `initial` is offered as the answer. */
   constructor(readonly title: string, readonly color = true, readonly reveal = false, initial = "", readonly frame: Frame = {}) { this.#text = initial; }
 
   apply(key: Key): SecretOutcome {
@@ -176,9 +189,7 @@ export class Secret {
 export interface Suggestion {
   label: string;
   hint?: string;
-  /** What replaces the typed word. */
   insert: string;
-  /** Carry it out at once instead of leaving it for the person to finish. */
   run: boolean;
 }
 
@@ -186,16 +197,13 @@ export interface Suggestions { from: number; items: Suggestion[] }
 
 export type Suggest = (text: string, cursor: number) => Suggestions | undefined;
 
-/** A quick cue, not the full explanation: the first sentence (its period kept), cut at a word with "…" when even that is still too long. */
 function briefOf(hint: string, max: number): string {
   const sentence = /^(.*?\.)\s/.exec(hint)?.[1] ?? hint;
   if (sentence.length <= max) return sentence;
-  // One column is kept free for the "…" itself, so adding it never pushes the row past `max`.
   const cut = wrap(sentence, Math.max(1, max - 1))[0] ?? "";
   return `${cut}…`;
 }
 
-/** Rows for the list of suggestions shown above the prompt, narrow enough to scan while typing. */
 export function suggestionLines(list: Suggestion[], selected: number, cols: number, maxRows: number, color: boolean): string[] {
   const hasMore = list.length > Math.max(1, maxRows - 1);
   const room = Math.max(1, maxRows - 1 - (hasMore ? 1 : 0));
@@ -216,11 +224,9 @@ export function suggestionLines(list: Suggestion[], selected: number, cols: numb
 
 export interface Chip {
   name: string;
-  /** This file is not one navvied can take; sending anyway will leave it out. */
   refused?: boolean;
 }
 
-/** The files named in the message so far, as a row of chips just above it, when nothing else (a menu, a suggestion) is open there instead. */
 export function chipLines(chips: Chip[], cols: number, color: boolean): string[] {
   if (!chips.length) return [];
   const row = `  ${chips.map((c) => (c.refused ? `${paint(color, "red", "✗")} ${c.name}` : c.name)).join("   ")}`;
@@ -229,9 +235,9 @@ export function chipLines(chips: Chip[], cols: number, color: boolean): string[]
   return [clip(row, cols), clip(hint, cols)];
 }
 
-/** A list that changes while it is open: `next` is asked every `everyMs` and may give new choices, a new notice, or pick one for the person. */
 export interface Watch {
-  everyMs: number;
+  everyMs?: number;
+  pushed?: (redraw: () => void) => () => void;
   next(): Promise<{ items?: Choice[]; frame?: Frame; at?: number; auto?: number } | undefined>;
 }
 
@@ -240,7 +246,6 @@ export interface WorkContext {
   signal: AbortSignal;
 }
 
-/** A screen that waits for something to happen (a sign-in, an install, a key on the clipboard) while showing what is going on. */
 export function workLines(title: string, frame: Frame, log: string[], cols: number, color: boolean): string[] {
   const notice = noticeRows(frame.notice, cols, color);
   const lines = [

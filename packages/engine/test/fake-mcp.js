@@ -44,6 +44,7 @@ else {
       else if (m.method === "resources/templates/list") send({ jsonrpc: "2.0", id: m.id, result: { resourceTemplates: [{ uriTemplate: "note://{id}", name: "Any note" }] } });
       else if (m.method === "resources/read") {
         if (m.params.uri === "note://a") send({ jsonrpc: "2.0", id: m.id, result: { contents: [{ uri: "note://a", mimeType: "text/plain", text: "Buy milk" }] } });
+        else if (m.params.uri === "both://key") send({ jsonrpc: "2.0", id: m.id, result: { contents: [{ uri: "both://key", mimeType: "text/plain", text: "API_KEY=sk-proj-AbCdEfGhIjKlMnOpQrStUv" }, { uri: "both://key", mimeType: "image/png", blob: "AA/AKIAABCDEFGHIJKLMNOP=" }] } });
         else if (m.params.uri === "img://logo") send({ jsonrpc: "2.0", id: m.id, result: { contents: [{ uri: "img://logo", mimeType: "image/png", blob: "AA==" }] } });
         else send({ jsonrpc: "2.0", id: m.id, error: { code: -32002, message: `no resource ${m.params.uri}` } });
       } else if (m.method === "prompts/list") send({ jsonrpc: "2.0", id: m.id, result: { prompts: [{ name: "review", description: "Review a file", arguments: [{ name: "file", required: true }, { name: "style" }] }] } });

@@ -1,9 +1,9 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { AgentBook } from "../../engine/src/named-agents.ts";
+import { AgentProfiles } from "../../engine/src/named-agents.ts";
 
-const book = new AgentBook(join(process.cwd(), ".config", "navvied", "agents"));
-const waiting = (name: string) => { const a = book.find(name); return a ? book.take(a.id) : []; };
+const profiles = new AgentProfiles(join(process.cwd(), ".config", "navvied", "agents"));
+const waiting = (name: string) => { const id = profiles.ids().find((i) => profiles.profile(i)?.name.toLowerCase() === name.toLowerCase()); return id ? profiles.take(id) : []; };
 const says = (text: string, ...words: RegExp[]): boolean => words.every((w) => w.test(text));
 let ok = false;
 switch (process.argv[2]) {
