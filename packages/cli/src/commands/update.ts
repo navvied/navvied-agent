@@ -9,6 +9,7 @@ import { whyOf } from "../why.ts";
 import { EXIT } from "./run.ts";
 import { columnsOf } from "../tui/columns.ts";
 
+const TAG_MARK = "v";
 export const DEFAULT_RELEASE_URL = "https://github.com/navvied/navvied-agent/releases/latest/download";
 
 export interface Machine { os: "darwin" | "linux" | "windows"; arch: "arm64" | "x64"; variant: "" | "musl" | "baseline" }
@@ -18,6 +19,7 @@ export interface UpdateTarget extends Machine {
   exe: string;
   fetch: typeof fetch;
   current?: string;
+  replacesSameVersion?: true;
 }
 
 export const assetName = (m: Machine): string => `navvied-${m.os}-${m.arch}${m.variant ? `-${m.variant}` : ""}${m.os === "windows" ? ".exe" : ""}`;
@@ -38,7 +40,8 @@ const sha256 = (bytes: Uint8Array | string): string => new Bun.CryptoHasher("sha
 export const releaseBase = (env: Record<string, string | undefined>, version?: string): string => {
   const base = env.NAVVIED_RELEASE_URL ?? DEFAULT_RELEASE_URL;
   if (!version) return base;
-  return base.endsWith("/releases/latest/download") ? `${base.slice(0, -"/latest/download".length)}/download/${version}` : `${base}/${version}`;
+  const tag = version.startsWith(TAG_MARK) ? version : `${TAG_MARK}${version}`;
+  return base.endsWith("/releases/latest/download") ? `${base.slice(0, -"/latest/download".length)}/download/${tag}` : `${base}/${tag}`;
 };
 
 export const isInstalledProgram = (exe: string): boolean => !["bun", "bun.exe", "node", "node.exe"].includes(basename(exe));
@@ -76,7 +79,8 @@ async function releasedVersion(get: (name: string) => Promise<Response>): Promis
   return said.release;
 }
 
-const newerThan = (released: string, current: string): boolean => isOlder(current, released);
+
+const worthTaking = (released: string, current: string, sameToo: boolean): boolean => isOlder(current, released) || (sameToo && !isOlder(released, current));
 
 export async function updateProgram(t: UpdateTarget, progress: (p: UpdateProgress) => void = () => {}): Promise<"current" | "updated"> {
   const asset = assetName(t);
@@ -86,7 +90,7 @@ export async function updateProgram(t: UpdateTarget, progress: (p: UpdateProgres
     return res;
   };
   progress({ step: "checking" });
-  if (t.current !== undefined && !newerThan(await releasedVersion(get), t.current)) return "current";
+  if (t.current !== undefined && !worthTaking(await releasedVersion(get), t.current, t.replacesSameVersion === true)) return "current";
   const sums = await (await get("SHA256SUMS")).text();
   const expected = sums.split("\n").map((l) => l.trim().split(/\s+/)).find((p) => p[1] === asset)?.[0];
   if (!expected) throw new Error(`no checksum is listed for ${asset}`);
@@ -163,7 +167,7 @@ export async function updateCommand(version: string | undefined, io: IO, exe: st
   const live = io.interactive;
   try {
     say("Checking for a newer version…");
-    const result = await updateProgram({ ...machine, base: releaseBase(io.env, version), exe, fetch: io.fetch, ...(version ? {} : { current: VERSION }) }, (p) => {
+    const result = await updateProgram({ ...machine, base: releaseBase(io.env, version), exe, fetch: io.fetch, ...(version ? {} : { current: VERSION, replacesSameVersion: true }) }, (p) => {
       if (p.step === "downloading") {
         if (!started) { started = Date.now(); say(`A newer version is available. Downloading${p.total ? ` (${megabytes(p.total)})` : ""}…`); }
         const now = Date.now();

@@ -21,7 +21,7 @@ export const agentsTool: Tool = {
   name: "Agents",
   readOnly: false,
   offeredWhen: ({ small, colleagues }) => !small && colleagues === true,
-  description: "Other agents (one per conversation) and your team. plan: to your leader, who approves/refuses it by id (team notes too). tasks/add/take/update: team task list. spawn/wait/close: a helper; model and effort optional.",
+  description: "Other agents (one per conversation) and your team. Your last words answer the sender. plan: to your leader, who approves/refuses it by id (team notes too). tasks/add/take/update: team task list. spawn/wait/close: a helper; model and effort optional.",
   parameters: {
     type: "object",
     properties: {

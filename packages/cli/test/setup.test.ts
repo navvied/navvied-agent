@@ -100,6 +100,15 @@ describe("navvied update", () => {
     await expect(updateProgram({ ...target(installed("x")), current: "0.4.5" })).rejects.toThrow(/could not download .*latest.json \(404\)/);
   });
 
+  test("a test build carrying the release's own number is replaced by the release: the program is compared, not only its number", async () => {
+    const exe = installed("a test build of 0.4.6");
+    files = { "/rel/navvied-linux-x64": "the 0.4.6 release", "/rel/SHA256SUMS": `${sha("the 0.4.6 release")}  navvied-linux-x64\n`, "/rel/latest.json": JSON.stringify({ version: "0.4.6", release: "0.4.6" }) };
+    expect(await updateProgram({ ...target(exe), current: "0.4.6" }), "the automatic update never swaps a program of the same number").toBe("current");
+    expect(await updateProgram({ ...target(exe), current: "0.4.6", replacesSameVersion: true })).toBe("updated");
+    expect(readFileSync(exe, "utf8")).toBe("the 0.4.6 release");
+    expect(await updateProgram({ ...target(exe), current: "0.4.6", replacesSameVersion: true })).toBe("current");
+  });
+
   test("a release named with four numbers is read from its own field, never from the desktop app's version", async () => {
     const manifest = JSON.stringify({ version: "0.4.5+1", release: "0.4.5.1" });
     const exe = installed("this build");
@@ -151,7 +160,9 @@ describe("navvied update", () => {
   test("release addresses, with and without a pinned version", () => {
     expect(releaseBase({})).toBe("https://github.com/navvied/navvied-agent/releases/latest/download");
     expect(releaseBase({}, "v1.2.0")).toBe("https://github.com/navvied/navvied-agent/releases/download/v1.2.0");
+    expect(releaseBase({}, "0.4.6"), "a version typed without its v is the same release").toBe("https://github.com/navvied/navvied-agent/releases/download/v0.4.6");
     expect(releaseBase({ NAVVIED_RELEASE_URL: "http://m/rel" }, "v1")).toBe("http://m/rel/v1");
+    expect(releaseBase({ NAVVIED_RELEASE_URL: "http://m/rel" }, "1")).toBe("http://m/rel/v1");
   });
   test("on Windows the running program is renamed aside, then replaced; the next update clears the old copy", async () => {
     files = { "/rel/navvied-windows-x64.exe": "new exe", "/rel/SHA256SUMS": `${sha("new exe")}  navvied-windows-x64.exe\n` };

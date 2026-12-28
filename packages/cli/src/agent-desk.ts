@@ -80,6 +80,7 @@ interface Actor { name: string; rights: "person" | NamedAgent[]; agent?: NamedAg
 interface WaitEnd { answer?: string; report?: string; stopped?: true }
 interface WaitSaid { msg: string; report?: string }
 
+const ON_COMPUTER = " on ";
 const same = (a: string, b: string): boolean => a.trim().toLowerCase() === b.trim().toLowerCase();
 const THREAD_BYTES = 16;
 const thread = (): string => randomBytes(THREAD_BYTES).toString("hex");
@@ -405,7 +406,11 @@ export class AgentDesk {
     const a = kind === "agent" ? this.find(id) : undefined, key = `${kind}:${id}`;
     if (a?.id === id && this.#cancelling.has(key)) return `${a.name} is already off.`;
     if (a?.id === id && this.#on.has(id)) { if (this.#stateOf(a).busy) this.#cancelling.add(key); return this.#stop(a, { ...this.#actor(PERSON_CALLER), screen: true }); }
-    const turn = this.d.host.turnOf?.(id, kind);
+    return this.#cancelTurn(id, kind);
+  }
+
+  #cancelTurn(id: string, kind: SessionKind): string {
+    const turn = this.d.host.turnOf?.(id, kind), key = `${kind}:${id}`;
     if (!turn) return "That conversation is gone.";
     const name = turn.title ?? UNTITLED;
     if (!turn.running || this.#cancelling.has(key)) return `${name} is already off.`;
@@ -536,7 +541,7 @@ export class AgentDesk {
     if (!m.sender) return no(NEEDS_SENDER);
     const sender = await this.#sender(computer, m.sender, m.from), asked = m.reply ? this.#askedOf(m.thread, computer, m.sender) : undefined;
     if (m.reply && !asked) return no(NOT_ASKED);
-    const agent = asked ? this.find(asked.by) : this.#agentNamed(m.to), chain = this.#chain(computer, sender, m.caps);
+    const agent = asked ? this.find(asked.by) : this.find(m.to), chain = this.#chain(computer, sender, m.caps);
     if (!agent || awayAgentOf(agent.id)) return no(this.#unknown(m.to, [], true));
     const kind = m.kind ?? "message";
     const refused = this.#acceptFrom(chain, agent, kind, m.approved === true, m.text, m.thread);
@@ -554,7 +559,7 @@ export class AgentDesk {
 
   async remote(r: AwayRequest, computer: string | undefined, gone?: AbortSignal): Promise<AwaySaid> {
     if (!computer || !this.d.away) return no(THROUGH_RELAY);
-    const sender = await this.#sender(computer, r.sender, r.from), agent = this.#agentNamed(r.to), chain = this.#chain(computer, sender, r.caps);
+    const sender = await this.#sender(computer, r.sender, r.from), agent = this.find(r.to), chain = this.#chain(computer, sender, r.caps);
     if (!agent || awayAgentOf(agent.id)) return no(this.#unknown(r.to, [], true));
     if (r.action === "wait") return this.#waitFrom({ name: sender.name, rights: chain, agent: sender }, agent, r.team, gone);
     if (r.action === "tasks" || r.action === "take" || r.action === "update" || r.action === "state") return this.#fromMember(sender, chain, r);
@@ -771,15 +776,24 @@ export class AgentDesk {
   }
 
   #act(me: Actor, r: AgentRequest): string | Promise<string> {
+    const to = r.to ?? "", at = to.toLowerCase().lastIndexOf(ON_COMPUTER);
+    if (!this.d.away || at < 0) return this.#actOn(me, r);
+    return this.d.away.here().then((here) => this.#actOn(me, here !== undefined && same(to.slice(at + ON_COMPUTER.length), here) ? { ...r, to: to.slice(0, at) } : r));
+  }
+
+  #actOn(me: Actor, r: AgentRequest): string | Promise<string> {
     if (r.action === "list") return this.d.away ? Promise.all([this.#awayLists(), this.d.away.here()]).then(([away, here]) => this.#listText(away, here)) : this.#listText([]);
     if (r.action === "plan") return this.#plan(me, r.text ?? "", r.mode);
     if (r.action === "tasks" || r.action === "add" || r.action === "take" || r.action === "update") { const said = this.#taskAction(me, r); return said instanceof Promise ? said.then((x) => x.msg) : said.msg; }
     if (r.action === "spawn") return this.#spawn(me, r.to ?? "", r.text ?? "", r.mode, r.model, r.effort);
-    const named = r.action === "message" ? this.find(r.to ?? "") : this.#target(me, r.to ?? "");
+    const named = r.action === "message" ? this.find(r.to ?? "") : this.find(r.to ?? "");
     if (r.action === "wait") return this.#waitOn(me, named, r.to ?? "");
     if (r.action === "message" && named && awayAgentOf(named.id)) return this.#tellAway(me, named, r.text ?? "", r.mode);
+    const answering = r.action === "message" ? this.#answering(me, named) : undefined;
+    if (answering) return this.#sayInThread(me, named!, answering, r.text ?? "");
     if (r.action === "message") return this.d.away && !this.#here(r.to ?? "") ? this.#messageAway(me, r.to ?? "", r.text ?? "", r.mode) : this.#message(me, r.to ?? "", r.text ?? "", r.mode, []);
     const target = named;
+    if (target && r.action === "wake" && r.text && !awayAgentOf(target.id)) return this.#message(me, target.name, r.text, r.mode, []);
     const paths = !target && me.agent && (r.action === "approve" || r.action === "refuse") ? this.d.memory?.(me.agent.id) : undefined;
     if (paths && pendingNotes(paths).some((n) => n.id === r.to && n.scope === "team")) return this.#decideNote(me.rights === "person" ? { ...me, rights: [me.agent!] } : me, paths, r.to!, r.action === "approve", new Date().toISOString().slice(0, 10));
     if (!target) return (r.action === "wake" || r.action === "stop") && this.d.away && !me.screen ? this.#actFound(me, { ...r, action: r.action }) : this.#unknown(r.to ?? "", [], !me.screen);
@@ -792,6 +806,19 @@ export class AgentDesk {
     if (r.action === "close") return this.#close(me, target, r.mode);
     if (me.rights !== "person" && selfOf(me)?.id === target.id) return this.#stopAfterTurn(target);
     return me.rights === "person" ? this.#stop(target, me, r.mode) : this.#askStop(me, target, r.mode);
+  }
+
+  #answering(me: Actor, to: NamedAgent | undefined): { on: On; asked: AgentMessage } | undefined {
+    const on = me.agent && to ? this.#on.get(me.agent.id) : undefined, asked = on?.current;
+    return on && asked && to && (asked.sender === to.id || same(asked.from, to.name)) ? { on, asked } : undefined;
+  }
+
+  #sayInThread(me: Actor, to: NamedAgent, { on, asked }: { on: On; asked: AgentMessage }, text: string): string {
+    if (!asked.reply) { on.current = undefined; this.#answer(me.agent!, asked, text); return `Sent to ${to.name}.`; }
+    const hop = asked.hop + 1;
+    if (hop >= AGENT_MOST_HOPS) return `${to.name} and ${me.name} have gone back and forth ${AGENT_MOST_HOPS} times in this talk; tell the person what you have instead.`;
+    this.#record(to.team ?? me.agent?.team, { from: me.name, to: to.name, kind: "message", text });
+    return this.#deliver(to, { from: me.name, to: to.name, text, thread: asked.thread, hop, reply: false, sender: me.agent!.id }) ?? `Sent to ${to.name}.`;
   }
 
   #answer(agent: NamedAgent, asked: AgentMessage, text: string): void {
@@ -829,7 +856,6 @@ export class AgentDesk {
 
   #here(to: string): boolean { return this.find(to) !== undefined || teamsOf(this.members()).some((t) => same(t.name, to)); }
 
-  #target(me: Actor, to: string): NamedAgent | undefined { return me.screen ? this.find(to) : this.#agentNamed(to); }
 
   #agents(): NamedAgent[] { const named = this.#namedIds(); return this.members().filter((a) => named.has(a.id) || a.team !== undefined); }
 
@@ -847,11 +873,6 @@ export class AgentDesk {
     for (const [key, asked] of this.#threads) if (now - asked.at > ANSWER_KEPT_MS) this.#threads.delete(key);
     this.#threads.set(askedKey(id, computer, agent), { by, at: now });
     for (const old of this.#threads.keys()) { if (this.#threads.size <= (this.d.answersKept ?? ANSWERS_KEPT)) break; this.#threads.delete(old); }
-  }
-
-  #agentNamed(nameOrId: string): NamedAgent | undefined {
-    const agents = this.#agents();
-    return agents.find((a) => a.id === nameOrId) ?? agents.find((a) => same(a.name, nameOrId));
   }
 
   #listText(away: readonly AwayComputer[], computer?: string): string {
@@ -987,7 +1008,11 @@ export class AgentDesk {
 
   #stop(a: NamedAgent, by?: Actor, mode?: AgentRequest["mode"]): string {
     const on = this.#on.get(a.id);
-    if (!on) return `${a.name} is already off.`;
+    if (!on) {
+      const said = this.#cancelTurn(a.id, "agent");
+      if (by && said.endsWith(" is off.")) this.#record(a.team, { from: by.name, to: a.name, kind: "stop", ...(mode ? { mode } : {}) });
+      return said;
+    }
     this.#halt(a.id, on, by?.screen === true);
     this.#setAsks(this.#asks.filter((k) => k.from !== a.id && k.to !== a.id));
     this.#tellLeader(a);
@@ -1200,7 +1225,7 @@ export class AgentDesk {
   }
 
   #taskAction(me: Actor, r: AgentRequest): AwaySaid | Promise<AwaySaid> {
-    const named = r.to ? this.#target(me, r.to) : undefined;
+    const named = r.to ? this.find(r.to) : undefined;
     const team = r.action === "tasks" && r.to && !named ? teamsOf(this.members()).find((t) => same(t.name, r.to!))?.name : me.agent?.team ?? named?.team;
     if (!team) return no(me.agent ? `${me.name} is in no team; a task list belongs to a team.` : "Name the team, such as {\"action\":\"tasks\",\"to\":\"web\"}.");
     const leader = this.d.teams.of(team)?.leader, at = leader ? awayAgentOf(leader) : undefined;
