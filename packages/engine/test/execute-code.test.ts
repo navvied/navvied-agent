@@ -162,19 +162,6 @@ except ToolError as e:
     r.cleanup();
   });
 
-  test("a script cannot read a secret: the file's secret is a mark, and what the script prints is cleaned too", async () => {
-    const key = "sk-ant-api03-ABCDEFGHIJKLMNOPQRSTUV";
-    const { output, r } = await runScript(`
-print(read("conf.txt"))
-print(open("conf.txt").read())
-print(bash("cat conf.txt"))
-print(grep("token", "."))
-`, {}, (x) => writeFileSync(join(x.dir, "conf.txt"), `token = ${key}\n`));
-    expect(output).not.toContain(key);
-    expect(output).toContain("[hidden");
-    r.cleanup();
-  });
-
   test("the script's environment has no variable whose name or value is a secret", async () => {
     process.env.NAVVIED_TEST_API_KEY = "value-of-the-test-key-1";
     process.env.INNOCENT_NAME = "value-of-the-test-key-1";

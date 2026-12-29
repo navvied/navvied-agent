@@ -1,5 +1,3 @@
-import { redact } from "../../redact.ts";
-
 /**
  * A login the person gave goes to the site they named and to no other. The site is an exact origin (scheme, host and port); what they
  * named is read from what they wrote (an address, or a plain domain name), and the page is compared with it at the moment of typing.
@@ -23,9 +21,6 @@ export function originsIn(text: string): string[] {
 export interface Credentials { secrets: readonly string[]; origins: readonly string[] }
 
 export const holdsSecret = (text: string, c: Credentials | undefined): boolean => !!c && c.secrets.some((s) => s.length >= 6 && text.includes(s));
-
-/** The secrets of the person, hidden in a text the model is about to read. */
-export const hideSecrets = (text: string, c: Credentials | undefined): string => (c?.secrets.length ? redact(text, [...c.secrets].sort((a, b) => b.length - a.length)) : text);
 
 /** Why a secret may not be typed on this page, in the words the model passes on, or nothing when the page is one the person named. */
 export function whyNotHere(pageOrigin: string | undefined, c: Credentials | undefined): string | undefined {

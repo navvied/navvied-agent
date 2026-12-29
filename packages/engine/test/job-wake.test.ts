@@ -1,15 +1,16 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import type { ModelRequest } from "../src/types.ts";
+import { MemorySessionStore, historyOf } from "../src/store.ts";
 import { HOOK_MS, cleanupAll, prompt, rig, until, wait, type Step, toldTo } from "./helpers.ts";
 
 afterAll(cleanupAll, HOOK_MS);
 const node = (code: string): string => `${JSON.stringify(process.execPath.replaceAll("\\", "/"))} -e ${JSON.stringify(code)}`;
 const lastUser = (req: ModelRequest): string => { const m = [...req.messages].reverse().find((x) => x.role === "user"); return typeof m?.content === "string" ? m.content : (m?.content ?? []).map((p) => (p.type === "text" ? p.text : "")).join(""); };
-const woken = (r: ReturnType<typeof rig>): string[] => r.of("user").map((u) => u.text).filter((t) => t.startsWith("[job"));
+const woken = (r: ReturnType<typeof rig>): string[] => (r.provider.requests.at(-1)?.messages ?? []).filter((m) => m.context && typeof m.content === "string" && m.content.startsWith("[job")).map((m) => String(m.content));
 
 const starts = (command: string, extra: Record<string, unknown> = {}) => (req: ModelRequest, n: number): Step => {
   if (req.messages.at(-1)?.role === "tool") return { text: "started" };
-  return lastUser(req).startsWith("[job") ? { text: "saw it" } : n === 0 ? { calls: [{ name: "Bash", args: { command, run_in_background: true, ...extra } }] } : { text: "ok" };
+  return n === 2 ? { text: "saw it" } : n === 0 ? { calls: [{ name: "Bash", args: { command, run_in_background: true, ...extra } }] } : { text: "ok" };
 };
 
 describe("a command that ended wakes an idle conversation", () => {
@@ -43,6 +44,30 @@ describe("a command that ended wakes an idle conversation", () => {
     expect(lastUser(r.provider.requests.at(-1)!)).toBe(note!);
     expect(r.text()).toContain("saw it");
     expect(JSON.stringify(r.provider.requests.at(-1)!.messages).split("[job1 finished")).toHaveLength(2);
+    r.cleanup();
+  }, 20_000);
+
+  test("nobody wrote it, so no window and no saved conversation shows it as a message, and the step to undo keeps the person's words", async () => {
+    const store = new MemorySessionStore(), begun: string[] = [];
+    const checkpoints = { begin: (label: string) => { begun.push(label); return undefined; } };
+    const r = rig(starts(node("setTimeout(() => console.log('build ok'), 200)")), { wake: true, store, sessionId: "w1", checkpoints: checkpoints as never });
+    await r.turn(prompt("build it", { mode: "auto", qid: "q1" }));
+    await r.when(() => r.of("done").length === 2);
+    expect(r.of("user").map((e) => e.text)).toEqual(["build it"]);
+    expect(r.of("taken").map((e) => e.woke)).toEqual([undefined, true]);
+    expect(historyOf(store.load("w1")!).filter((i) => i.k === "user").map((i) => i.text)).toEqual(["build it"]);
+    expect([...new Set(begun)]).toEqual(["build it"]);
+    r.cleanup();
+  }, 20_000);
+
+  test("a command the agent stopped itself is no news to it", async () => {
+    const r = rig((req, n) => n === 0 ? { calls: [{ name: "Bash", args: { command: node("setInterval(() => {}, 1000)"), run_in_background: true } }] } : n === 1 ? { calls: [{ name: "KillShell", args: { job_id: "job1" } }] } : { text: "stopped it" }, { wake: true, wakeGapMs: 1 });
+    await r.turn(prompt("start it and stop it", { mode: "auto" }));
+    await r.when(() => r.of("job").some((e) => e.id === "job1" && e.status === "stopped"));
+    await wait(700);
+    expect(r.of("done").length).toBe(1);
+    await r.turn(prompt("and now?", { mode: "auto" }));
+    expect(toldTo(r.provider.requests.at(-1)!)).not.toContain("[job1 stopped");
     r.cleanup();
   }, 20_000);
 

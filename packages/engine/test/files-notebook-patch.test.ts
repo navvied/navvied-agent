@@ -111,7 +111,7 @@ describe("apply_patch", () => {
     const out = await patch.run({ patch: [
       "*** Begin Patch", "*** Update File: src/a.ts", "@@ const a = 1;", "-const b = 2;", "+const b = 20;", " const c = 3;", "+const d = 4;",
       "*** Add File: new/n.txt", "+hello", "*** Delete File: old.txt", "*** Update File: m.txt", "*** Move to: moved/m2.txt", "@@", " x", "-y", "+Y", "*** End Patch"].join("\n") }, conversation(d));
-    expect(out).toBe(`Success. Updated the following files:\nM ${join(d, "src/a.ts")}\nA ${join(d, "new/n.txt")}\nD ${join(d, "old.txt")}\nM ${join(d, "moved/m2.txt")}`);
+    expect(out).toBe(`Success. Updated the following files:\nM ${join(d, "src/a.ts")}\nA ${join(d, "new/n.txt")}\nD ${join(d, "old.txt")}\nM ${join(d, "moved/m2.txt")}\nSyntax checked: fine.`);
     expect(readFileSync(join(d, "src/a.ts"), "utf8")).toBe("const a = 1;\nconst b = 20;\nconst c = 3;\nconst d = 4;\n");
     expect(readFileSync(join(d, "new/n.txt"), "utf8")).toBe("hello\n");
     expect(existsSync(join(d, "old.txt"))).toBe(false);

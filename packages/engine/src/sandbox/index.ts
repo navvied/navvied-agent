@@ -195,8 +195,8 @@ export class Sandbox {
       if (guard) started = endsWithThisProgram(started);
     }
     const parts = ["writes only in the project, temp and caches", ...(plan.hiddenDirs.length + plan.hiddenFiles.length ? ["secret folders hidden"] : []), `network ${setting.network ? "on" : "off"}`, ...(filtered ? ["risky system calls blocked"] : [])]
-    const look = ability.how === "bubblewrap" ? lookout.start(this) : undefined;
-    if (ability.how === "bubblewrap" && !look) parts.push("other programs not listed");
+    const look = lookout.start(this);
+    if (!look) parts.push("other programs not listed");
     return { confined: true, argv: started, guarded: guard, ...(filtered ? { filter: seccompProgram()! } : {}), ...(look ? { look } : {}), line: `[sandbox: ${parts.join("; ")}]`, plan, denial: (output, cwd) => denialIn(output, plan, cwd) };
   }
 }

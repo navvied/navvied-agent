@@ -1,4 +1,3 @@
-import { redact } from "./redact.ts";
 
 const HIDDEN = /[​-‏‪-‮⁠-⁤⁦-⁩﻿]|\uDB40[\uDC00-\uDC7F]/gu;
 
@@ -22,4 +21,4 @@ export function scanText(text: string, onlyClear = false): string[] {
 
 export const scanPrompt = (text: string): string[] => scanText(text, true);
 
-export const clean = (text: string, secrets?: readonly string[]): string => redact(text.replace(HIDDEN, ""), secrets);
+export const clean = (text: string): string => text.replace(HIDDEN, "");

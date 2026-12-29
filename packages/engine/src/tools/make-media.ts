@@ -3,12 +3,10 @@ import type { Tool, ToolContext } from "../types.ts";
 import { attempt, providerOf, save, sourceFile } from "./media-files.ts";
 import { num, str } from "./util.ts";
 
-/** The sizes a model may ask for, in short words: what it can say is limited, what the provider is sent is a size in pixels. */
 const SIZES: Record<string, string> = { small: "512x512", large: "1024x1024", wide: "1024x576", tall: "576x1024" };
 const PICTURES = new Set([".png", ".jpg", ".jpeg", ".webp"]);
 const MOST_REFERENCE = 10_000_000;
 
-/** A picture the person named, to start from: a project file of a kind providers take. */
 function reference(ctx: ToolContext, p: unknown): string | undefined | { error: string } {
   if (!str(p).trim()) return undefined;
   const from = sourceFile(ctx, p, MOST_REFERENCE, "a starting picture");
@@ -20,6 +18,7 @@ export const makeImage: Tool = {
   name: "MakeImage",
   readOnly: false,
   goesOn: true,
+  beside: () => "works",
   needs: "image",
   offeredWhen: ({ small }) => !small,
   description: "Draw a picture from a description and save it as a file. size: small, large, wide or tall.",
@@ -43,6 +42,7 @@ export const makeVideo: Tool = {
   name: "MakeVideo",
   readOnly: false,
   goesOn: true,
+  beside: () => "works",
   needs: "video",
   offeredWhen: ({ small }) => !small,
   description: "Make a short video from a description and save it as a file. seconds: 1 to 30.",

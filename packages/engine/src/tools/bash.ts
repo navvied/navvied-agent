@@ -12,10 +12,10 @@ import type { JobRead, Jobs } from "../jobs.ts";
 import { KEY_NAMES, keyBytes } from "../terminal-keys.ts";
 import type { Tool, ToolContext } from "../types.ts";
 import { delimiter, relative, resolve } from "node:path";
-import { redact } from "../redact.ts";
 import { endedIn, inside, realPath, remembering, type ShellState } from "./shell-state.ts";
 import { exitNote, maskedNote } from "./shell-notes.ts";
 import { personShell } from "../person-shell.ts";
+import { onlyLooks } from "../risk.ts";
 import { cleanOutput, clip, num, outputBudget, place, run, spill, str } from "./util.ts";
 
 const shell = shellFor();
@@ -24,11 +24,15 @@ const SCRIPT_RUNNER = `__nv_s=$${SCRIPT_VAR}; unset ${SCRIPT_VAR}; eval "$__nv_s
 const remembers = shell.name === "bash";
 
 const SILENCE_SECONDS = 45;
+const FOREGROUND_SECONDS = 120;
+export const heldAtMost = (silence: number): number => Math.max(silence, FOREGROUND_SECONDS);
 const INTERRUPTED = "[interrupted]";
+const PRINTED_NOTHING = "[exit 0: nothing was printed]";
 
 export const bash: Tool = {
   name: "Bash",
   readOnly: false,
+  beside: (a) => (a.run_in_background !== true && onlyLooks(str(a.command)) ? "looks" : undefined),
   description: `Run a ${shell.name} command.${remembers ? " cd (inside the project) and export last across calls." : " Each call starts fresh."} One silent for its timeout goes on as a job.`,
   parameters: {
     type: "object",
@@ -92,17 +96,18 @@ async function runOne(a: Record<string, unknown>, ctx: ToolContext): Promise<str
       const job = ctx.jobs.start(argv(false), where.cwd, str(a.description) || command.slice(0, 80), scriptEnv(), false, notify || undefined, hand());
       ctx.report?.({ background: true });
       const read = `BashOutput (job_id "${job.id}") reads what it prints, and KillShell stops it.`;
-      const wake = !ctx.jobs.wakes ? `Read what it prints with BashOutput (job_id "${job.id}"), stop it with KillShell.` : notify === "off" ? `It will not wake you. ${read}` : `You are woken when it ends${notify ? ` or prints a line with "${notify.slice(0, 60)}"` : ""}: do other work or answer, do not poll. ${read}`;
+      const wake = !ctx.jobs.wakes ? `Read what it prints with BashOutput (job_id "${job.id}"), stop it with KillShell.` : notify === "off" ? `It will not wake you. ${read}` : `You are woken when it ends${notify ? ` or prints a line with "${notify.slice(0, 60)}"` : ""}: do the other work now, or answer what you already know and end your answer; do not wait for it. ${read}`;
       return withLine(`Started ${job.id} in the background. ${wake}`);
     }
     const seconds = Math.min(Math.max(1, num(a.timeout, SILENCE_SECONDS)), 600);
+    const held = heldAtMost(seconds);
     let handedOn: string | undefined;
     const title = str(a.description) || command.slice(0, 80);
-    const r = await run(argv(keep !== undefined && !explicit), { cwd: where.cwd, signal: ctx.signal, idleMs: seconds * 1000, timeoutMs: 600_000, ...(ctx.arrivals ? { overdue: ctx.arrivals.overdue } : {}), hand: hand(), onSpawn: (child) => { if (current().confined) child.once("exit", ctx.jobs.track(child.pid)); }, env: (ctx.env ?? ChildEnv.scrubbed()).with(scriptEnv()), ...(ctx.live ? { onChunk: ctx.live } : {}), onTimeout: (child, printed) => { handedOn = ctx.jobs.adopt(child, title, printed).id; return true; }, onLeft: (child, code, printed) => { handedOn = ctx.jobs.adoptLeft(child, code, title, printed).id; return true; } });
+    const r = await run(argv(keep !== undefined && !explicit && !onlyLooks(command)), { cwd: where.cwd, signal: ctx.signal, idleMs: seconds * 1000, timeoutMs: held * 1000, ...(ctx.arrivals ? { overdue: ctx.arrivals.overdue } : {}), hand: hand(), onSpawn: (child) => { if (current().confined) child.once("exit", ctx.jobs.track(child.pid)); }, env: (ctx.env ?? ChildEnv.scrubbed()).with(scriptEnv()), ...(ctx.live ? { onChunk: ctx.live } : {}), onTimeout: (child, printed) => { handedOn = ctx.jobs.adopt(child, title, printed).id; return true; }, onLeft: (child, code, printed) => { handedOn = ctx.jobs.adoptLeft(child, code, title, printed).id; return true; } });
     const budget = outputBudget(ctx.window);
     const cleaned = cleanOutput(r.output);
-    const full = redact(cleaned).trimEnd();
-    if (r.code === 0 && !r.adopted && !r.interrupted && !r.timedOut && full.length <= budget && !r.file && full === cleaned.trimEnd() && (!ctx.backend || ctx.backend.id === "local")) {
+    const full = cleaned.trimEnd();
+    if (r.code === 0 && !r.adopted && !r.interrupted && !r.timedOut && full.length <= budget && !r.file && (!ctx.backend || ctx.backend.id === "local")) {
       for (const f of printedFiles(command, where.cwd)) { try { place(ctx, f); wrote(ctx, f, readFileSync(f)); } catch {} }
     }
     ctx.report?.({ code: r.code, truncated: full.length > budget, timedOut: r.timedOut && !r.adopted, ...(r.adopted ? { background: true } : {}) });
@@ -110,7 +115,7 @@ async function runOne(a: Record<string, unknown>, ctx: ToolContext): Promise<str
     const body = clip(full, budget, 0.3) + (saved ? `\n[${r.fileCut ? "the first 64 MB of the output is" : "the whole output is"} saved in ${saved}: read the part you need with Read]` : "");
     if (r.interrupted) return `${body}\n${INTERRUPTED}`;
     if (r.adopted && handedOn && r.ranOut === "left") return withLine([body, r.code === 0 ? "" : `[exit ${r.code}]`, `[what the command started with & still runs as ${handedOn}: BashOutput job_id "${handedOn}" shows what it prints, KillShell stops it]`].filter(Boolean).join("\n"));
-    if (r.adopted && handedOn) return withLine(`${body}${body ? "\n" : ""}[still running as ${handedOn} ${r.ranOut === "message" ? "in the background, because the person sent a message" : `after ${r.ranOut === "time" ? "10 minutes" : `${seconds}s without output`}`}: BashOutput job_id "${handedOn}" shows what it prints next (until:"text" waits for a line), KillShell stops it]`);
+    if (r.adopted && handedOn) return withLine(`${body}${body ? "\n" : ""}[still running as ${handedOn} ${r.ranOut === "message" ? "in the background, because the person sent a message" : `after ${r.ranOut === "time" ? `${held}s` : `${seconds}s without output`}`}: ${ctx.jobs.wakes ? "you are woken when it ends. " : ""}BashOutput job_id "${handedOn}" shows what it prints next (until:"text" waits for a line), KillShell stops it]`);
     const ran = current();
     const denied = ran.confined && r.code !== 0 ? ran.denial(full, where.cwd) : undefined;
     if (denied) ctx.report?.({ denied });
@@ -118,7 +123,7 @@ async function runOne(a: Record<string, unknown>, ctx: ToolContext): Promise<str
     const said = r.code === 0 ? maskedNote(command, r.code, full) : `[${r.code === null && r.signal ? r.signal : `exit ${r.code}`}${exitNote(command, r.code, full, r.signal)}]`;
     const moved = keep && !explicit ? whereNow(keep, ctx.cwd) : "";
     const lines = [body, moved, said, current().line].filter(Boolean);
-    return lines.length ? lines.join("\n") : "(no output)";
+    return lines.length ? lines.join("\n") : PRINTED_NOTHING;
   }
 }
 
@@ -151,8 +156,8 @@ export const bashOutput: Tool = {
   name: "BashOutput",
   readOnly: true,
   givesWay: true,
-  description: "Read what a background command has printed since you last read it, and whether it is still running. Set wait (seconds, at most 120) to wait until it prints something new or ends, instead of asking again and again. Without job_id it lists the jobs.",
-  parameters: { type: "object", properties: { job_id: { type: "string" }, wait: { type: "number", description: "seconds to wait for new output or the end" }, until: { type: "string", description: "wait until this text has appeared" } } },
+  description: "What a background command printed since you last read it, and whether it still runs. You are woken when it ends: use wait (seconds, at most 120) only when the next step needs it now. Without job_id: the jobs.",
+  parameters: { type: "object", properties: { job_id: { type: "string" }, wait: { type: "number", description: "seconds" }, until: { type: "string", description: "wait until this text has appeared" } } },
   offeredWhen: ({ jobs }) => jobs > 0,
   title: (a) => `Read output of ${str(a.job_id)}`,
   async run(a, ctx) {
@@ -193,7 +198,7 @@ const MOST_ASKED = 300;
 export const bashInput: Tool = {
   name: "BashInput",
   readOnly: false,
-  description: "Type to a program started with Bash interactive:true and get what it prints. text is followed by Enter unless enter is false or keys are given. keys are pressed after the text. end finishes the input, as Ctrl-D does. For a password use ask_person: the person types it, you never see it.",
+  description: "Type to a program started with Bash interactive:true and get what it prints. Enter follows text unless enter is false or keys are given; keys come after the text. end: as Ctrl-D. For a password use ask_person: the person types it, you never see it.",
   parameters: { type: "object", properties: { job_id: { type: "string" }, text: { type: "string" }, ask_person: { type: "string", description: "what to ask, such as Password for sudo" }, keys: { type: "array", items: { type: "string" }, description: "such as up, down, enter, esc, tab, ctrl+c" }, enter: { type: "boolean" }, end: { type: "boolean" } }, required: ["job_id"] },
   offeredWhen: ({ typable }) => (typable ?? 0) > 0,
   title: (a) => str(a.ask_person) ? `Ask you to type to ${str(a.job_id)}: ${str(a.ask_person).slice(0, 200)}` : `Type to ${str(a.job_id)}: ${[str(a.text), ...namedKeys(a.keys)].filter(Boolean).join(" ").slice(0, 200)}`,

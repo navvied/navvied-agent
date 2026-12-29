@@ -87,10 +87,10 @@ describe("what an alias stands for is what is judged", () => {
 describe("the person's own programs are found", () => {
   const said = async () => [{ kind: "path", name: "PATH", value: "/opt/tools/bin:/usr/bin:relative" }, { kind: "exported", name: "TOOLS_HOME", value: "/opt/tools" }, { kind: "exported", name: "A_SECRET_TOKEN", value: "x" }, { kind: "exported", name: "SHLVL", value: "1" }];
 
-  test("only when navvied was not started from a terminal, and the present folders stay first", async () => {
+  test("their folders always, their other values only when navvied was not started from a terminal, and the present folders stay first", async () => {
     const app: NodeJS.ProcessEnv = { SHELL: "/bin/zsh", PATH: path }, terminal: NodeJS.ProcessEnv = { ...app, SHLVL: "1" }, odd: NodeJS.ProcessEnv = { ...app, SHELL: "/usr/sbin/nologin" };
     for (const env of [app, terminal, odd]) await takePersonShell(env, "darwin", said);
-    expect(terminal).toEqual({ SHELL: "/bin/zsh", PATH: path, SHLVL: "1" });
+    if (POSIX) expect(terminal).toEqual({ SHELL: "/bin/zsh", PATH: `${path}:/opt/tools/bin`, SHLVL: "1" });
     expect(odd.PATH).toBe(path);
     if (POSIX) expect(app).toEqual({ SHELL: "/bin/zsh", PATH: `${path}:/opt/tools/bin`, TOOLS_HOME: "/opt/tools" });
     expect(pathWith("/a", "/a")).toBe("/a");

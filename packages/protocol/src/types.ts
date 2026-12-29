@@ -15,9 +15,6 @@ export interface ImageInput {
   data: string;
 }
 
-export interface ByteFields { field: string; freeForm: string }
-export const BYTE_FIELDS: ByteFields = { field: "data", freeForm: "input" };
-
 export interface FileInput {
   name: string;
   mime: string;
@@ -502,7 +499,7 @@ type EngineEventBody =
   | { ev: "checkpoints"; items: CheckpointInfo[] }
   | { ev: "restore"; id: string; preview: boolean; changes: RestoreEntry[]; undoId?: string }
   | { ev: "user"; qid: string; text: string; images?: number; files?: FileNote[]; from?: PromptFrom }
-  | { ev: "taken"; qid: string }
+  | { ev: "taken"; qid: string; woke?: true }
   | { ev: "text"; text: string }
   | { ev: "thought"; text: string }
   | { ev: "thought_end"; ms: number }

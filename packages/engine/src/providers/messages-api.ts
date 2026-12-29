@@ -128,6 +128,7 @@ export class MessagesApiProvider implements Provider {
           else if (d.type === "input_json_delta") { const call = calls.get(event.index); if (call && d.partial_json) { call.arguments += d.partial_json; on.toolWriting?.(d.partial_json); } }
           break;
         }
+        case "content_block_stop": { const call = calls.get(event.index); if (call) on.toolWritten?.(call); break; }
         case "message_delta":
           if (event.delta?.stop_reason) reply.finish = event.delta.stop_reason;
           if (event.usage?.output_tokens !== undefined) completion = event.usage.output_tokens;

@@ -96,7 +96,7 @@ export { askAgentTool, ASK_AGENT_TOOL_NAME } from "./tools/ask-agent.ts";
 export { askPeer, PeerError, type PeerAnswer, type PeerTarget } from "./a2a/client.ts";
 export { CARD_PATH, CARD_PATH_LEGACY, ERR as A2A_ERR, FINAL_STATES, PROTOCOL_VERSION as A2A_VERSION, agentCard, newId, now as a2aNow, readTask, rpcError, rpcResult, stateOf, textMessage, textOf, type AgentCard, type Skill, type Task as A2ATask, type TaskState } from "./a2a/wire.ts";
 export { agentMessage, untrusted, scrub } from "./tools/untrusted.ts";
-export { hideInItems, hideSecrets, hideSecretsIn, holdsHiddenMark, onSecretsRegistered, redact, registerSecrets, secretsIn, secretsNow } from "./redact.ts";
+export { coverKeys, coverSecretsIn, coverValues, onSecretsRegistered, registerSecrets, secretsNow, startedValue } from "./redact.ts";
 export { CUT_NOTE } from "./connection-cut.ts";
 export { AGENT_FILE, AgentProfiles, agentRights, type AgentAction, answerFor, parseAgentFile, agentText, replyOf, replyText, type AgentMessage, type AgentPicture, type AgentProfile, type NamedAgent, type Reply, type Saved, type Team } from "./named-agents.ts";
 export { FEED_MOST, TeamBook, isReady, type NewTask, type TeamFile, type TeamTask } from "./teams.ts";

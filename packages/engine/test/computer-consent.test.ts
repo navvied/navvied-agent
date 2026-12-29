@@ -50,13 +50,13 @@ describe("consent to use an application", () => {
     }
   });
 
-  test("a secret in the typed text is hidden in the lines", async () => {
+  test("the person sees the text that will be typed, as it is", async () => {
     const helper = new Asking();
     const r = rig(script({ name: "computer", args: { action: "type", app: "Notes", text: "key sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789" } }), { computer: helper });
     const turn = r.turn(prompt("type"));
     await until(() => r.of("approval").length > 0);
     const card = r.of("approval")[0]!;
-    expect(JSON.stringify(card.screen)).not.toContain("sk-ant-api03");
+    expect(JSON.stringify(card.screen)).toContain("sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789");
     r.send({ cmd: "approve", id: card.id, optionId: "deny" });
     await turn;
     r.cleanup();

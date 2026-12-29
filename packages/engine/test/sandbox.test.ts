@@ -976,6 +976,7 @@ describe("navvied's own git on this computer works only on the repository pinned
     expect(cp.repos.map((r) => r.root)).toEqual([root]);
     expect((await listFiles(nested, { hidden: false, signal: new AbortController().signal, repository: repo })).files).toContain("b");
     expect(existsSync(marker)).toBe(false);
-    expect(new Checkpoints({ dir: join(root, "..", `cp2-${basename(root)}`), session: "s", repositoryOf: () => undefined }).begin("x", [join(nested, "b")]).repos).toEqual([]);
+    expect(new Checkpoints({ dir: join(root, "..", `cp2-${basename(root)}`), session: "s", repositoryOf: () => undefined }).begin("x", [join(nested, "b")]).repos).toMatchObject([{ root: nested, kept: "copies" }]);
+    expect(existsSync(marker)).toBe(false);
   });
 });

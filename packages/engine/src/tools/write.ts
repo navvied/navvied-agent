@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { dirname } from "node:path";
 import type { Tool } from "../types.ts";
 import { changedSince, check, wrote } from "./file-state.ts";
-import { brokeIt } from "./still-parses.ts";
+import { syntaxOf } from "./still-parses.ts";
 import { PLAIN_TEXT, decode, encode, writeAtomic } from "./text-file.ts";
 import { place, str } from "./util.ts";
 
@@ -40,8 +40,8 @@ export const write: Tool = {
     mkdirSync(dirname(path), { recursive: true });
     writeAtomic(path, bytes);
     wrote(ctx, path, bytes);
-    const broke = brokeIt(path, was, content);
+    const { broke, said } = syntaxOf(path, was, content);
     if (!broke) ctx.textChanged?.(path, was ?? "", content);
-    return `${existed ? "Overwrote" : "Created"} ${path} (${lineCount(content)} line${lineCount(content) === 1 ? "" : "s"}).${broke}`;
+    return `${existed ? "Overwrote" : "Created"} ${path} (${lineCount(content)} line${lineCount(content) === 1 ? "" : "s"}).${said}`;
   },
 };

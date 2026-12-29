@@ -25,7 +25,7 @@ export interface ToolRow {
 }
 
 export const TOOL_ROWS: readonly ToolRow[] = [
-  { id: "files", category: "work", names: ["Read", "Write", "Edit", "MultiEdit", "apply_patch", "NotebookEdit", "Glob", "Grep"], title: "Files & Search", about: "Read, search and change files in the folder." },
+  { id: "files", category: "work", names: ["Read", "Write", "Edit", "MultiEdit", "apply_patch", "Undo", "NotebookEdit", "Glob", "Grep"], title: "Files & Search", about: "Read, search and change files in the folder." },
   { id: "terminal", category: "work", names: ["Bash", "BashOutput", "BashInput", "KillShell"], title: "Terminal & Processes", about: "Run commands on this computer." },
   { id: "code", category: "work", names: ["ExecuteCode"], title: "Code Execution", about: "Run small programs to calculate or transform data.", experimental: true },
   { id: "web-search", category: "browse", names: ["WebSearch"], title: "Web Search", about: "Find pages about a question." },

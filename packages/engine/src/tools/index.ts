@@ -2,6 +2,7 @@ import type { Tool } from "../types.ts";
 import { agent } from "./agent.ts";
 import { ask } from "./ask.ts";
 import { recallTool } from "./recall.ts";
+import { undo } from "./undo.ts";
 import { bash, bashInput, bashOutput, killShell } from "./bash.ts";
 import { browser } from "./browser.ts";
 import { applyPatchTool, type PatchMode } from "./apply-patch.ts";
@@ -36,5 +37,5 @@ export const exitPlanMode: Tool = {
   async run() { return "Plan presented."; },
 };
 
-export const defaultTools = (o: { applyPatch?: PatchMode | undefined } = {}): Tool[] => [read, write, edit, multiEdit, notebookEdit, ...(o.applyPatch === "off" ? [] : [applyPatchTool(o.applyPatch ?? "auto")]), bash, bashOutput, bashInput, killShell, glob, grep, webFetch, webSearch, browser, skill, agent, rememberTool, agentsTool, recallTool, skillManage, todo, ask, executeCode, schedule, lookAt, watch, transcribe, speak, makeImage, makeVideo];
+export const defaultTools = (o: { applyPatch?: PatchMode | undefined } = {}): Tool[] => [read, write, edit, multiEdit, undo, notebookEdit, ...(o.applyPatch === "off" ? [] : [applyPatchTool(o.applyPatch ?? "auto")]), bash, bashOutput, bashInput, killShell, glob, grep, webFetch, webSearch, browser, skill, agent, rememberTool, agentsTool, recallTool, skillManage, todo, ask, executeCode, schedule, lookAt, watch, transcribe, speak, makeImage, makeVideo];
 export { agentsTool, lookAt, makeImage, makeVideo, speak, transcribe, watch, schedule, executeCode, recallTool, skillManage, agent, ask, bash, bashInput, bashOutput, browser, edit, multiEdit, notebookEdit, killShell, glob, grep, read, rememberTool, skill, todo, webFetch, webSearch, write };

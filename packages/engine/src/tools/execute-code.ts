@@ -2,7 +2,7 @@ import { untrusted } from "./untrusted.ts";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { isSecretName, redact } from "../redact.ts";
+import { isSecretName } from "../redact.ts";
 import { ChildEnv } from "../process-start.ts";
 import type { Tool } from "../types.ts";
 import { serveCalls } from "./code-rpc.ts";
@@ -28,7 +28,7 @@ export function executeCodeTool(limits: CodeLimits = CODE_LIMITS): Tool {
     goesOn: true,
     experimental: true,
     offeredWhen: (s) => !s.small && s.code === true,
-    description: `Run Python 3 that calls tools as functions: from navvied_tools import *. Use for counting or totals across many files (compute, never by hand) and 3 or more tool calls with logic between them: loops, paging, filtering results. Normal tools for 1-2 calls, results to read in full, or when the person must answer. Only what it prints comes back; variables persist (reset=true clears). read(path, offset=None, limit=None), write(path, content), edit(path, old, new, replace_all=False), bash(command), web_fetch(url), web_search(query) give text; grep(pattern, path=None, glob=None), glob(pattern) give lists; call_tool(name, **args) runs any other tool offered to you (JSON parsed). A failed call raises ToolError. ${limits.calls} calls, ${limits.seconds} s.`,
+    description: `Run Python 3 that calls tools as functions: from navvied_tools import *. For totals across many files (never count by hand) and 3 or more tool calls with logic between them. Normal tools for 1-2 calls, results to read in full, or when the person must answer. Only what it prints comes back; variables persist (reset=true clears). read(path, offset=None, limit=None), write(path, content), edit(path, old, new, replace_all=False), bash(command), web_fetch(url), web_search(query) give text; grep(pattern, path=None, glob=None), glob(pattern) give lists; call_tool(name, **args) runs any other offered tool (JSON parsed). A failed call raises ToolError. ${limits.calls} calls, ${limits.seconds} s.`,
     parameters: { type: "object", properties: { code: { type: "string", description: "the script" }, reset: { type: "boolean", description: "clear variables first" } }, required: ["code"] },
     fixArgs: (a) => { const alias = ["script", "python", "source", "program"].find((k) => typeof a[k] === "string"); return a.code === undefined && alias ? { code: a[alias] } : a; },
     title: (a) => `Run script: ${str(a.code).trim().split("\n")[0]?.slice(0, 200) ?? ""}`,
@@ -51,7 +51,7 @@ export function executeCodeTool(limits: CodeLimits = CODE_LIMITS): Tool {
       let out = "", dropped = false;
       try {
         const ran = await session.run(code, { port: calls.port, token: calls.token, reset: a.reset === true, timeoutMs: limits.seconds * 1000, signal: ctx.signal, onOut: (text) => { ctx.live?.(text); if (out.length < MOST_HELD) out += text; else dropped = true; } });
-        const printed = redact(out).trimEnd();
+        const printed = out.trimEnd();
         const saved = printed.length > limits.stdout && !ctx.root ? spill(printed) : undefined;
         const status = ran.timedOut ? `[timed out after ${limits.seconds} s and stopped; the variables are gone]` : ran.interrupted ? "[interrupted; the variables are gone]" : ran.exit === 0 ? "" : ran.exit === null ? "[the Python program ended; the variables are gone]" : `[exit ${ran.exit}]`;
         ctx.report?.({ code: ran.exit, truncated: printed.length > limits.stdout || dropped, timedOut: ran.timedOut });

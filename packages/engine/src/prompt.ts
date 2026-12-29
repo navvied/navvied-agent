@@ -44,9 +44,12 @@ const PICK = `Pick tools by the goal, not the words. Clear request: do it, no of
 
 const CODE_ONLY = "A change to code changes code: leave comments and strings unless asked.";
 
+const BIG_STEPS = "Take big steps: send every call you already know in one go, such as all reads, or all edits with the check after them. Wait for a result only when it decides what comes next.";
+
 const SMALL_RULES = [
   "Chat in plain text. Use tools only to read or change files or run commands.",
   "Read before changing a file; make the smallest change that works; check it. Say what you did.",
+  "Send calls together when none needs another's result.",
   "Use Bash for commands, not for answers. Never invent file names.",
 ].join("\n");
 
@@ -82,7 +85,8 @@ export function systemPrompt(info: PromptInfo, mode: PermMode): string {
   return [
     info.persona?.trim(),
     `Working directory: ${info.cwd}. Platform: ${info.platform}.`,
-    `Work carefully: read before you edit, make the smallest correct change, run the tests or the program to check it, and say what you verified. Be concise. Never claim to have done what you did not. Prefer Read, Glob and Grep to the shell for looking at code.${info.tools?.includes("TodoWrite") ? " Use TodoWrite for work in several steps or when a list is asked for, then do the steps." : ""} If a tool call is denied, do not retry it: ask what they prefer.`,
+    `Work carefully: read before you edit, make the smallest correct change, run the tests or the program to check it, and say what you verified. Be concise. Never claim what you did not do. Prefer Read, Glob and Grep to the shell to look at code.${info.tools?.includes("TodoWrite") ? " TodoWrite for work in several steps or a list asked for, then do the steps." : ""} If a tool call is denied, do not retry it: ask what they prefer.`,
+    BIG_STEPS,
     CODE_ONLY,
     framesNote(info.agents === true),
     asks(info) ? PICK : "",

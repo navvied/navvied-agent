@@ -309,11 +309,13 @@ describe("commands this engine does not offer", () => {
   test("compact and load explain themselves; approve is ignored", () => {
     const r = rig();
     const before = r.events.length;
+    r.engine.handle({ cmd: "checkpoints" });
+    expect(r.events.at(-1)).toMatchObject({ ev: "error", msg: expect.stringContaining("keeps no checkpoints") });
     r.engine.handle({ cmd: "compact" });
     r.engine.handle({ cmd: "load", id: "x" });
     r.engine.handle({ cmd: "approve", id: "a", optionId: "allow" });
     const added = r.events.slice(before);
-    expect(added).toHaveLength(2);
+    expect(added).toHaveLength(3);
     expect(added.every((e) => e.ev === "error")).toBe(true);
     r.engine.close();
   });

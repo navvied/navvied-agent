@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Jobs, defaultTools } from "../src/index.ts";
-import { outputBudget, withinBudget } from "../src/tools/util.ts";
+import { outputBudget, readBudget, withinBudget } from "../src/tools/util.ts";
 import type { ToolContext } from "../src/types.ts";
 import { cleanupAll, prompt, rig } from "./helpers.ts";
 import { stopAllJobs } from "../src/index.ts";
@@ -114,10 +114,8 @@ describe("through the engine, whatever the tool", () => {
     const big = Array.from({ length: 40_000 }, (_, i) => `line ${i} ${"data".repeat(25)}`).join("\n");
     for (const window of [8_000, 64_000, 1_000_000]) {
       const out = await sizes(window, { name: "Read", args: { file_path: "big.txt", limit: 5000 } }, (d) => writeFileSync(join(d, "big.txt"), big));
-      expect(out.length, String(window)).toBeLessThan(outputBudget(window) + 400);
-      expect(out, String(window)).toContain("characters omitted");
-      // Under a window whose budget is below what Read keeps by itself, the guard says how to ask for less.
-      if (window < 200_000) expect(out, String(window)).toContain("ask for less");
+      expect(out.length, String(window)).toBeLessThan(readBudget(window) + 400);
+      expect(out, String(window)).toMatch(/shown up to line \d+: go on with offset \d+\]$/);
     }
   });
   test("the search that stalled the model: 437 lines of a log, at a window of 64,000", async () => {

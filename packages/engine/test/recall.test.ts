@@ -36,10 +36,10 @@ describe("looking through earlier conversations", () => {
     expect(await recallTool.run({ id: "abc123" }, ctx(past))).toBe("Messages 1-3:\n1 User: Should we use grpc?\n3 Assistant: Yes, for the streaming.");
   });
 
-  test("words in another language work the same, and a secret in a result is never shown", async () => {
+  test("words in another language work the same, and a result is shown as it was said", async () => {
     const found = await recallTool.run({ query: "tresor" }, ctx(past));
     expect(found).toContain("[Tresor] Der Ersatzschluessel liegt im Tresor");
-    expect(found).not.toContain("sk-abcdefghijklmnopqrstuvwxyz0123456789");
+    expect(found).toContain("sk-abcdefghijklmnopqrstuvwxyz0123456789");
   });
 
   test("a long conversation is read in windows, around a message, with the way to the next window; with no words it lists the latest", async () => {

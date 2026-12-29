@@ -12,10 +12,10 @@ const make = (s: ScheduleStore): Job => s.add({ cron: "0 9 * * *", prompt: "summ
 const T = Date.UTC(2026, 10, 25, 9, 0);
 
 describe("the history of a task", () => {
-  test("a run keeps a short text of what it said, with secrets hidden, and the outcome is fine, failed or stopped", () => {
+  test("a run keeps a short text of what it said, and the outcome is fine, failed or stopped", () => {
     const s = store(), j = make(s);
     s.markRun(j.id, T);
-    s.finished(j.id, 0, "f1", T + 1, false, saidOf("All fine.\n\nKey is sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789 end"));
+    s.finished(j.id, 0, "f1", T + 1, false, saidOf("All fine.\n\nNothing to do"));
     s.markRun(j.id, T + 10);
     s.finished(j.id, 2, undefined, T + 11, false, saidOf("boom"));
     s.markRun(j.id, T + 20);
@@ -24,7 +24,6 @@ describe("the history of a task", () => {
     const runs = runInfos(s.list()[0]!, 10);
     expect(runs.map((r) => r.outcome)).toEqual(["running", "stopped", "failed", "fine"]);
     expect(runs[3]!.said).toContain("All fine.");
-    expect(runs[3]!.said).not.toContain("sk-ant-api03");
     expect(runs[2]).toEqual({ at: T + 10, outcome: "failed", said: "boom" });
     expect(runInfos(s.list()[0]!, 2)).toHaveLength(2);
   });
@@ -79,7 +78,6 @@ describe("the command and the cloud shape", () => {
   test("a cloud run's note becomes the same short text, and its outcomes use the same words", () => {
     expect(runInfoOfCloud({ at: 5, outcome: "ok", note: "wrote the report" })).toEqual({ at: 5, outcome: "fine", said: "wrote the report" });
     expect(runInfoOfCloud({ at: 6, outcome: "missed", due: 4 })).toEqual({ at: 6, outcome: "missed", due: 4 });
-    expect(runInfoOfCloud({ at: 7, outcome: "failed", note: "token=ghp_abcdefghijklmnopqrstuvwxyz0123456789" }).said).not.toContain("ghp_abcdefghijklmnopqrstuvwxyz");
   });
 
   test("the cloud job's history asks the service and maps its runs, newest first, up to the limit", async () => {

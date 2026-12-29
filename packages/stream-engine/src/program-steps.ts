@@ -5,6 +5,7 @@ import { obj, type Json } from "./json-shape.ts";
 export interface StepCall { name: string; args: Json }
 type Expand = (name: string, input: Json) => StepCall[];
 
+export const NO_UNDO_POINTS = "This conversation runs on a program of its own, which keeps no checkpoints here.";
 export const turnNotEnded = (error: unknown): string => `navvied could not finish its side of the turn (${error instanceof Error ? error.message : String(error)})`;
 
 const RAN_WHEN_FAILED: ReadonlySet<string> = new Set(["Bash"]);

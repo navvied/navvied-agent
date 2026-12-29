@@ -17,7 +17,7 @@ import { NOTES_LEDGER, addPrint, dropPrint, hasPrint, printsIn, recordPrint } fr
 import { STATE_WORDS } from "./state-words.ts";
 import { correctedFact } from "./memory-correction.ts";
 import { PROVING_LINES, digestOf, dropProvingLines, keepProvingLine, provingLineOf } from "./proving-lines.ts";
-import { hideSecrets, secretsNow } from "./redact.ts";
+import { holdsSecret as secretIn } from "./redact.ts";
 import { untrusted } from "./tools/untrusted.ts";
 import { EVIDENCE_JOIN, LIST_ITEM, authorOf, checkRecord, fromLines, mayBeUnsettled, mergeTwin, originOf, parseRecord, parseRecords, printRecords, recordBlocks, recordText, settled, twinOf, unsettled, type MemoryRecord, type RecordFile, type RecordKind, type RecordStatus } from "./memory-records.ts";
 
@@ -210,7 +210,7 @@ const PROJECT_SCOPES: ReadonlySet<Scope> = new Set(["folder", "path", "local", "
 export const NO_PROJECT_HERE = "There is no project here: the conversation started in the home folder, so it is kept for every project.";
 const NOT_READ_FOR_NOTES: ReadonlySet<string> = new Set(["node_modules", "vendor", "bower_components", ".venv", "venv", "site-packages"]);
 export const readsNotesIn = (dir: string): boolean => !dir.split(/[\\/]/).some((part) => NOT_READ_FOR_NOTES.has(part));
-export const placeIn = (paths: MemoryPaths, scope: Scope): Scope => (PROJECT_SCOPES.has(scope) && !paths.project ? "user" : scope);
+export const placeIn = (paths: MemoryPaths, scope: Scope): Scope => ((PROJECT_SCOPES.has(scope) && !paths.project) || (scope === "conversation" && !paths.conversation) ? (paths.project ? "project" : "user") : scope);
 
 export const projectRoot = (paths: MemoryPaths): string | undefined => (paths.project ? resolve(dirname(paths.project), "..") : undefined);
 
@@ -263,7 +263,7 @@ const lineEvidence = (paths: MemoryPaths, scope: Scope, record: MemoryRecord): L
 const projectKey = (paths: MemoryPaths): string => { const root = projectRoot(paths); return root ? digestOf(root) : ""; };
 const linesBook = (paths: MemoryPaths): string | undefined => (paths.user ? join(dirname(paths.user), PROVING_LINES) : undefined);
 const liveProofs = (paths: MemoryPaths): ReadonlySet<string> => new Set(files(paths).flatMap((f) => readRecords(f).records.flatMap((r) => (r.proof ? [r.proof] : []))));
-const keepable = (line: string): boolean => line.length <= LINE_MOST && hideSecrets(line) === line && !line.includes(homeFrom());
+const keepable = (line: string): boolean => line.length <= LINE_MOST && !secretIn(line) && !line.includes(homeFrom());
 
 function changeLines(paths: MemoryPaths, change: (book: string) => void): void {
   const book = linesBook(paths);
@@ -377,7 +377,7 @@ function readRecords(file: string): RecordFile {
   return records;
 }
 
-export const lastChange = (paths: MemoryPaths): LastChange | undefined => { const secrets = secretsOnce(); return placesIn(paths).flatMap((p) => listedPlace(paths, p, secrets).last ?? []).sort((a, b) => b.at - a.at)[0]; };
+export const lastChange = (paths: MemoryPaths): LastChange | undefined => placesIn(paths).flatMap((p) => listedPlace(paths, p).last ?? []).sort((a, b) => b.at - a.at)[0];
 
 const NOTHING_TO_UNDO = "Error: there is nothing to undo.";
 const CHANGED_AGAIN = "Error: Changed again since. Edit it in Memory.";
@@ -420,39 +420,38 @@ export function undoChange(paths: MemoryPaths, id?: string, at?: number): Undone
   } catch (e) { return { said: `Error: could not undo: ${e instanceof Error ? e.message : String(e)}` }; }
 }
 
-type Scrub = (text: string) => string;
-const versionOf = (r: MemoryRecord, at: number, scrub: Scrub = clean): MemoryVersion => ({ at, title: scrub(r.title), body: scrub(r.body), tags: r.tags });
+const versionOf = (r: MemoryRecord, at: number): MemoryVersion => ({ at, title: clean(r.title), body: clean(r.body), tags: r.tags });
 const sameVersion = (a: MemoryVersion, b: MemoryVersion): boolean => a.title === b.title && a.body === b.body && a.tags.join("\n") === b.tags.join("\n");
 
 type StepVersions = Map<string, MemoryVersion | null>;
 type LastChange = { id: string; title: string; at: number };
 interface FileHistory { versions: Map<string, MemoryVersion[]>; lost: Map<string, MemoryVersion[]>; steps: StepVersions; last?: LastChange; undoable?: string }
 
-const lostVersionOf = (l: Lost, scrub: Scrub = clean): MemoryLost => ({ ...versionOf(l.record, l.at, scrub), id: l.id, lost: l.how });
+const lostVersionOf = (l: Lost): MemoryLost => ({ ...versionOf(l.record, l.at), id: l.id, lost: l.how });
 const newestFirst = <T extends MemoryVersion>(list: readonly T[]): T[] => [...list].sort((a, b) => b.at - a.at);
 
-function lostById(file: string, scrub: Scrub): Map<string, MemoryVersion[]> {
+function lostById(file: string): Map<string, MemoryVersion[]> {
   const byId = new Map<string, MemoryVersion[]>();
-  for (const l of lostVersions(file)) { const { id: _id, ...version } = lostVersionOf(l, scrub); byId.set(l.id, [...(byId.get(l.id) ?? []), version]); }
+  for (const l of lostVersions(file)) { const { id: _id, ...version } = lostVersionOf(l); byId.set(l.id, [...(byId.get(l.id) ?? []), version]); }
   return byId;
 }
 
 const stepKey = (step: UndoStep): string => `${step.at}:${step.id}`;
 const recordBefore = (step: UndoStep, known: ReadonlyMap<string, Block>): MemoryRecord | undefined =>
   step.record !== undefined ? (step.record ? recordOfBlock(step.record, step.id, known) : undefined) : isWhole(step) ? recordIn(step.was, step.id, known) : undefined;
-const stepVersion = (step: UndoStep, scrub: Scrub, known: ReadonlyMap<string, Block>): MemoryVersion | null => { const record = recordBefore(step, known); return record ? versionOf(record, step.at, scrub) : null; };
+const stepVersion = (step: UndoStep, known: ReadonlyMap<string, Block>): MemoryVersion | null => { const record = recordBefore(step, known); return record ? versionOf(record, step.at) : null; };
 
-function fileHistory(file: string, raw: string, scrub: Scrub, seen: StepVersions, known: ReadonlyMap<string, Block>): FileHistory {
+function fileHistory(file: string, raw: string, seen: StepVersions, known: ReadonlyMap<string, Block>): FileHistory {
   const steps = [...undoSteps(file)].reverse(), versions = new Map<string, MemoryVersion[]>(), kept: StepVersions = new Map();
   for (const step of steps) {
-    const key = stepKey(step), version = seen.has(key) ? seen.get(key)! : stepVersion(step, scrub, known);
+    const key = stepKey(step), version = seen.has(key) ? seen.get(key)! : stepVersion(step, known);
     kept.set(key, version);
     if (!version) continue;
     const list = versions.get(step.id) ?? [];
     if (!list.some((v) => sameVersion(v, version))) versions.set(step.id, [...list, version]);
   }
   const last = steps[0];
-  return { versions, lost: lostById(file, scrub), steps: kept, ...(last ? { last: { id: last.id, title: last.title, at: last.at } } : {}), ...(last && digest(raw) === last.now ? { undoable: last.id } : {}) };
+  return { versions, lost: lostById(file), steps: kept, ...(last ? { last: { id: last.id, title: last.title, at: last.at } } : {}), ...(last && digest(raw) === last.now ? { undoable: last.id } : {}) };
 }
 
 
@@ -507,7 +506,7 @@ export function sortNotes(paths: MemoryPaths, notes: readonly NewNote[]): { fres
   for (const note of notes) {
     const body = noteBody(note);
     const record = "error" in body || !filesOf(paths, note.scope).length ? undefined : recordOf(note, body.text, newId(taken), undefined, "");
-    if (!record || checkRecord(record) || hideSecrets(note.text) !== note.text) sorted.refused++;
+    if (!record || checkRecord(record) || secretIn(note.text)) sorted.refused++;
     else if (twinOf(record, have)) sorted.already++;
     else { sorted.fresh.push(note); have.push(record); taken.add(record.id); }
   }
@@ -546,7 +545,7 @@ function mergeInto(paths: MemoryPaths, twin: Twin, repeat: MemoryRecord): Kept {
 
 const holdsSecret = (paths: MemoryPaths, op: Extract<MemoryOp, { action: "add" | "replace" }>): boolean => {
   const known = paths.known?.() ?? [];
-  return [op.text, op.title ?? "", op.evidence ?? ""].some((t) => hideSecrets(t, known) !== t);
+  return [op.text, op.title ?? "", op.evidence ?? ""].some((t) => secretIn(t) || known.some((v) => t.includes(v)));
 };
 
 export function keepRecord(paths: MemoryPaths, op: MemoryOp, who: MemoryWho, without?: string): Kept {
@@ -645,16 +644,18 @@ function recordOf(op: Extract<MemoryOp, { action: "add" | "replace" }>, text: st
 
 const forgottenTitle = (file: string, op: MemoryOp): string => (op.action === "forget" ? clean(readRecords(file).records.find((r) => r.id === op.target.trim())?.title ?? "") : "");
 
+const sameProposal = (p: Pending, op: MemoryOp, text: string): boolean => p.scope === op.scope && p.action === op.action && p.text === text && p.target === ("target" in op ? op.target : undefined);
+
 function stage(file: string, op: Exclude<MemoryOp, { action: "unretire" }>, text: string, who: MemoryWho): string {
   try {
     lockedChange(pendingFile(file), () => {
-      const list = pendingOf(file);
+      const all = pendingOf(file), list = all.filter((p) => !sameProposal(p, op, clean(text)));
       const target = "target" in op ? readRecords(file).records.find((r) => r.id === op.target.trim()) : undefined;
       list.push({ id: `p${Math.random().toString(36).slice(2, 7)}`, scope: op.scope, action: op.action, text: clean(text), ...("target" in op ? { target: op.target } : {}), ...(target ? { was: recordHash(target) } : {}), ...(changes(op) && op.kind ? { kind: op.kind } : {}), ...(changes(op) && op.evidence ? { evidence: op.evidence } : {}), ...(changes(op) && op.paths?.length ? { paths: [...op.paths] } : {}), origin: who.origin, source: who.source ?? (who.origin === "web" ? "web" : "tool"), ...(who.n ? { n: who.n } : {}), at: Date.now(), ...(who.unsupported?.length ? { unsupported: [...who.unsupported] } : {}), ...(who.proof ? { proof: who.proof } : {}), ...(who.why ? { reason: who.why } : {}), ...(who.stale ? { stale: true } : {}) });
       writeAtomically(pendingFile(file), JSON.stringify(list.slice(-50)));
     });
     const why = `${who.unsupported?.length ? ` These words are not in the person's messages: ${who.unsupported.join(", ")}.` : ""}${who.why ? ` ${who.why}` : ""}`;
-    return `Not kept yet: the person is asked first (${op.action}: ${text || ("target" in op ? op.target : "")}).${why}`;
+    return `Not kept yet: the person is asked first, in Memory (${op.action}: ${text || ("target" in op ? op.target : "")}).${why} Tell them it waits there, and do not send it again.`;
   } catch (e) { return `Error: could not stage the note: ${e instanceof Error ? e.message : String(e)}`; }
 }
 
@@ -707,9 +708,9 @@ export function resolvePending(paths: MemoryPaths, id: string, accept: boolean, 
   return accept ? keep(taken.paths, taken.op, { today, origin: taken.origin, approved: true }) : "Dropped.";
 }
 
-const plainText = (e: Entry, scrub: Scrub = clean): string => {
+const plainText = (e: Entry): string => {
   const found = scanText(e.text);
-  return found.length ? `[hidden: ${found[0]}; ask the person to check the notes file]` : scrub(e.text);
+  return found.length ? `(left out, it holds ${found[0]}: ask the person to check the notes file)` : clean(e.text);
 };
 const noteText = (e: Entry): string => `${plainText(e)}${e.origin === "web" && !scanText(e.text).length ? " (from a web page)" : ""}`;
 const shown = (e: Entry): string => `- ${e.date}: ${noteText(e)}`;
@@ -797,15 +798,14 @@ export const noteTexts = (paths: MemoryPaths): string[] => placesOf(paths).flatM
 
 type LiveRecord = MemoryRecord & { status: MemoryNote["status"] };
 
-const itemOf = (r: LiveRecord, scope: Scope, uses: Record<string, number>, past: FileHistory, inFiles: boolean, scrub: Scrub): MemoryNote => {
-  const e = entryOf(r), now = versionOf(r, 0, scrub), history = newestFirst([...(past.versions.get(r.id) ?? []).filter((v) => !sameVersion(v, now)), ...(past.lost.get(r.id) ?? [])]);
-  return { id: r.id, scope, date: e.date, text: plainText(e, scrub), origin: e.origin, title: now.title, body: now.body, kind: r.kind, tags: r.tags, ...(r.evidence ? { evidence: scrub(r.evidence) } : {}), ...(r.paths?.length ? { paths: r.paths } : {}), ...(r.author ? { author: r.author } : {}), status: r.status, uses: uses[r.id] ?? 0, ...(history.length ? { history } : {}), ...(past.undoable === r.id ? { undoable: true as const } : {}), ...(inFiles ? { inFiles: true as const } : {}) };
+const itemOf = (r: LiveRecord, scope: Scope, uses: Record<string, number>, past: FileHistory, inFiles: boolean): MemoryNote => {
+  const e = entryOf(r), now = versionOf(r, 0), history = newestFirst([...(past.versions.get(r.id) ?? []).filter((v) => !sameVersion(v, now)), ...(past.lost.get(r.id) ?? [])]);
+  return { id: r.id, scope, date: e.date, text: plainText(e), origin: e.origin, title: now.title, body: now.body, kind: r.kind, tags: r.tags, ...(r.evidence ? { evidence: clean(r.evidence) } : {}), ...(r.paths?.length ? { paths: r.paths } : {}), ...(r.author ? { author: r.author } : {}), status: r.status, uses: uses[r.id] ?? 0, ...(history.length ? { history } : {}), ...(past.undoable === r.id ? { undoable: true as const } : {}), ...(inFiles ? { inFiles: true as const } : {}) };
 };
 
-interface Secrets { said: string; scrub: Scrub }
 interface RetiredAt { at: string; item: MemoryRetired }
 interface Shaped { shape: string; note: MemoryNote; hash: string }
-interface Listed { stamp: string; said: string; live: MemoryNote[]; retired: RetiredAt[]; byRecord: ReadonlyMap<MemoryRecord, Shaped>; steps: StepVersions; version: string; paths: MemoryPaths; place: Place; related: readonly string[]; last?: LastChange }
+interface Listed { stamp: string; live: MemoryNote[]; retired: RetiredAt[]; byRecord: ReadonlyMap<MemoryRecord, Shaped>; steps: StepVersions; version: string; paths: MemoryPaths; place: Place; related: readonly string[]; last?: LastChange }
 interface LetGo { paths: MemoryPaths; place: Place; version: string; related: readonly string[] }
 export interface NotesChange { place: string; scope: Scope; file: string; from: string; to: string; put: MemoryPut[]; gone: string[]; reset?: true }
 const listed = new Map<string, Listed>();
@@ -827,9 +827,8 @@ const relatedFiles = (paths: MemoryPaths, scope: Scope, file: string): string[] 
 const warned = (work: () => void): void => { try { work(); } catch (error) { process.emitWarning(LIST_WORDS.notTold(error instanceof Error ? error.message : String(error))); } };
 const tellChange = (change: NotesChange): void => { for (const hear of notesHeard) warned(() => hear(change)); };
 
-const secretsOnce = (): Secrets => { const secrets = secretsNow(); return { said: digest(secrets.join("\0")), scrub: (text) => clean(text, secrets) }; };
 const listKey = (p: Place): string => `${p.scope}\0${p.file}`;
-const listStamp = (paths: MemoryPaths, p: Place, said: string): string => [...relatedFiles(paths, p.scope, p.file).map(stampOf), isLink(p.file), whereOf(paths, p.file), said].join("|");
+const listStamp = (paths: MemoryPaths, p: Place): string => [...relatedFiles(paths, p.scope, p.file).map(stampOf), isLink(p.file), whereOf(paths, p.file)].join("|");
 const historyShape = (past: FileHistory, id: string): string => { const versions = past.versions.get(id), lost = past.lost.get(id); return versions || lost ? digest(JSON.stringify([versions ?? null, lost ?? null])) : ""; };
 const noteShape = (r: LiveRecord, uses: Record<string, number>, past: FileHistory, inFiles: boolean): string => `${uses[r.id] ?? 0}|${past.undoable === r.id}|${inFiles}|${historyShape(past, r.id)}`;
 const shapedNote = (shape: string, note: MemoryNote): Shaped => ({ shape, note, hash: digest(JSON.stringify(note)) });
@@ -860,28 +859,28 @@ function heldListing(key: string, now: Listed): Listed {
   return now;
 }
 
-function listedPlace(paths: MemoryPaths, p: Place, secrets: Secrets): Listed {
+function listedPlace(paths: MemoryPaths, p: Place): Listed {
   const key = listKey(p), known = listed.get(key);
-  if (known && known.stamp === listStamp(paths, p, secrets.said)) return heldListing(key, known);
+  if (known && known.stamp === listStamp(paths, p)) return heldListing(key, known);
   building.add(key);
-  try { return rebuilt(paths, p, secrets, key, known); } finally { building.delete(key); }
+  try { return rebuilt(paths, p, key, known); } finally { building.delete(key); }
 }
 
-function rebuilt(paths: MemoryPaths, p: Place, secrets: Secrets, key: string, known: Listed | undefined): Listed {
+function rebuilt(paths: MemoryPaths, p: Place, key: string, known: Listed | undefined): Listed {
   readRecords(p.file);
-  const stamp = listStamp(paths, p, secrets.said), parsed = parsedFile(p.file), records = recordsOf(p.scope, parsed.file.records), same = known?.said === secrets.said ? known : undefined, scrub = secrets.scrub;
-  const uses = usesOf(p.file), past = fileHistory(p.file, parsed.raw, scrub, same?.steps ?? new Map(), parsed.blocks), own = projectContentIn(paths, p.file, p.scope), byRecord = new Map<MemoryRecord, Shaped>();
+  const stamp = listStamp(paths, p), parsed = parsedFile(p.file), records = recordsOf(p.scope, parsed.file.records);
+  const uses = usesOf(p.file), past = fileHistory(p.file, parsed.raw, known?.steps ?? new Map(), parsed.blocks), own = projectContentIn(paths, p.file, p.scope), byRecord = new Map<MemoryRecord, Shaped>();
   const shaped = liveRecords(records).map((r) => {
-    const old = same?.byRecord.get(r), inFiles = own(r), shape = noteShape(r, uses, past, inFiles);
-    const made = old?.shape === shape ? old : shapedNote(shape, itemOf(r, p.scope, uses, past, inFiles, scrub));
+    const old = known?.byRecord.get(r), inFiles = own(r), shape = noteShape(r, uses, past, inFiles);
+    const made = old?.shape === shape ? old : shapedNote(shape, itemOf(r, p.scope, uses, past, inFiles));
     byRecord.set(r, made);
     return made;
   });
   const live = shaped.map((s) => s.note), version = placeVersionOf(shaped, past.last);
-  const retired = records.filter(isRetired).map((r) => ({ at: r.retiredAt ?? "", item: { id: r.id, scope: p.scope, file: p.file, title: scrub(r.title), body: scrub(r.body) } }));
+  const retired = records.filter(isRetired).map((r) => ({ at: r.retiredAt ?? "", item: { id: r.id, scope: p.scope, file: p.file, title: clean(r.title), body: clean(r.body) } }));
   const related = relatedFiles(paths, p.scope, p.file), was = known?.version ?? letGo.get(key)?.version;
   watchNotes(related);
-  const now = heldListing(key, { stamp, said: secrets.said, live, retired, byRecord, steps: past.steps, version, paths, place: p, related, ...(past.last ? { last: past.last } : {}) });
+  const now = heldListing(key, { stamp, live, retired, byRecord, steps: past.steps, version, paths, place: p, related, ...(past.last ? { last: past.last } : {}) });
   if (was !== undefined && was !== version) tellChange({ place: placeIdOf(p.scope, p.file), scope: p.scope, file: p.file, from: was, to: version, ...changesSince(known, live) });
   return now;
 }
@@ -892,18 +891,17 @@ const changesSince = (known: Listed | undefined, live: readonly MemoryNote[]): {
 };
 
 function placesTouched(files: ReadonlySet<string>): void {
-  const secrets = secretsOnce();
-  for (const [key, held] of [...listed, ...letGo]) if (!building.has(key) && held.related.some((f) => touches(files, f))) warned(() => { listedPlace(held.paths, held.place, secrets); });
+  for (const [key, held] of [...listed, ...letGo]) if (!building.has(key) && held.related.some((f) => touches(files, f))) warned(() => { listedPlace(held.paths, held.place); });
 }
 onNotesTouched(placesTouched);
 
 export const holdsPlace = (paths: MemoryPaths, scope: Scope, file: string): boolean => placesOf(paths).some((p) => p.scope === scope && p.file === file);
 
-export const placeVersions = (paths: MemoryPaths): Record<string, string> => { const secrets = secretsOnce(); return Object.fromEntries(placesOf(paths).map((p) => [placeIdOf(p.scope, p.file), listedPlace(paths, p, secrets).version])); };
+export const placeVersions = (paths: MemoryPaths): Record<string, string> => Object.fromEntries(placesOf(paths).map((p) => [placeIdOf(p.scope, p.file), listedPlace(paths, p).version]));
 
 const placesIn = (paths: MemoryPaths, scope?: Scope): Place[] => placesOf(paths).filter((p) => !scope || p.scope === scope);
 
-export const noteItems = (paths: MemoryPaths, scope?: Scope): MemoryNote[] => { const secrets = secretsOnce(); return placesIn(paths, scope).flatMap((p) => listedPlace(paths, p, secrets).live); };
+export const noteItems = (paths: MemoryPaths, scope?: Scope): MemoryNote[] => placesIn(paths, scope).flatMap((p) => listedPlace(paths, p).live);
 
 
 const isRetired = (r: MemoryRecord): boolean => r.status === "retired";
@@ -921,7 +919,7 @@ function retiredEntry(scope: Scope, records: readonly MemoryRecord[], id: string
 }
 
 export function retiredItems(paths: MemoryPaths, scope?: Scope): MemoryRetired[] {
-  const secrets = secretsOnce(), all = placesIn(paths, scope).flatMap((p) => listedPlace(paths, p, secrets).retired);
+  const all = placesIn(paths, scope).flatMap((p) => listedPlace(paths, p).retired);
   return all.map((x, order) => ({ ...x, order })).sort((a, b) => b.at.localeCompare(a.at) || b.order - a.order).slice(0, HISTORY_MOST).map((x) => x.item);
 }
 

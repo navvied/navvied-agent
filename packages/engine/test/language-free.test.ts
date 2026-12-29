@@ -95,7 +95,7 @@ describe("no tool and no prompt line depends on how a request is worded", () => 
     const r = rig(() => ({ text: "ok" }), { window: SMALL_WINDOW, small: true });
     await r.turn(prompt("fix it"));
     const q = r.provider.requests[0]!;
-    expect(q.system.length + JSON.stringify(q.tools).length).toBeLessThanOrEqual(3_100);
+    expect(`${q.system}${JSON.stringify(q.tools)}`.replaceAll(r.dir, "").length).toBeLessThanOrEqual(3_070);
     r.cleanup();
   });
 });

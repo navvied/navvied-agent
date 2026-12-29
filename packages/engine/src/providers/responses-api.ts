@@ -106,6 +106,7 @@ export class ResponsesApiProvider implements Provider {
           const item = event.item ?? {};
           const call = item.type === "function_call" ? calls.get(String(item.id ?? item.call_id)) : undefined;
           if (call && typeof item.arguments === "string" && item.arguments) call.arguments = item.arguments;
+          if (call) on.toolWritten?.(call);
           break;
         }
         case "response.completed": {

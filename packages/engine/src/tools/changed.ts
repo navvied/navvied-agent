@@ -13,17 +13,6 @@ export function changedPaths(tool: string, args: Record<string, unknown>): strin
 
 const TEXT_KEYS = ["content", "old_string", "new_string", "new_source", "patch"];
 
-export function mapText(args: Record<string, unknown>, f: (text: string) => string): Record<string, unknown> {
-  const edit = (v: unknown): unknown => (typeof v === "object" && v !== null && !Array.isArray(v) ? mapText(v as Record<string, unknown>, f) : v);
-  return Object.fromEntries(Object.entries(args).map(([k, v]) => [k, TEXT_KEYS.includes(k) && typeof v === "string" ? f(v) : k === "edits" && Array.isArray(v) ? v.map(edit) : v]));
-}
-
-export function textOf(args: Record<string, unknown>): string {
-  const parts: string[] = [];
-  mapText(args, (t) => { parts.push(t); return t; });
-  return parts.join("\n");
-}
-
 export const READERS: ReadonlySet<string> = new Set(["Read", "Glob", "Grep", "Transcribe", "LookAt", "Watch"]);
 const ONE_FILE: ReadonlySet<string> = new Set(["Read", "Transcribe", "LookAt", "Watch"]);
 export function readPaths(tool: string, args: Record<string, unknown>): string[] {

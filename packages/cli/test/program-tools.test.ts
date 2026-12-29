@@ -94,15 +94,6 @@ describe("a program that is the brain gets navvied's tools", () => {
     expect(r.of("approval")[0]!.risk).toContain("was read this turn");
   }, 30_000);
 
-  test("a secret in what a tool reads reaches neither the program nor a window", async () => {
-    const r = await rig("claude");
-    writeFileSync(join(r.work, "keys.txt"), `key = ${SECRET}\n`);
-    r.ask([{ name: "Read", args: { file_path: "keys.txt" } }]);
-    await r.finished(1);
-    expect(r.said()).toContain("[hidden:");
-    expect(JSON.stringify(r.events)).not.toContain(SECRET);
-  }, 30_000);
-
   test("a removed device's conversation gets nothing", async () => {
     const r = await rig("claude");
     r.store.add({ id: "phone", kind: "relay", label: "Phone", publicKey: "key-of-the-phone", createdAt: 1, lastUsed: 1 });

@@ -8,7 +8,7 @@ import { Translator } from "./translate.ts";
 import { Lending, type Lend } from "./lending.ts";
 import { writeMcpConfig, type McpConfigFile } from "./mcp-config-file.ts";
 import { TurnContext, type TurnSource } from "./turn-context.ts";
-import { ProgramSteps, turnNotEnded } from "./program-steps.ts";
+import { NO_UNDO_POINTS, ProgramSteps, turnNotEnded } from "./program-steps.ts";
 
 export const DEFAULT_MODEL = "default";
 
@@ -137,6 +137,7 @@ export class StreamEngine implements AgentEngine {
       case "approve": return this.#answerFrom(cmd, grant);
       case "answer": case "job.stop": this.#lending.tools?.handle(cmd, grant); return;
       case "compact": this.#emit({ ev: "error", msg: "This engine cannot compact on demand." }); return;
+      case "checkpoints": case "restore": this.#emit({ ev: "error", msg: NO_UNDO_POINTS }); return;
       case "model": return this.#useModel(cmd.id);
       case "effort": return this.#setEffort(cmd.level);
       case "load": this.#emit({ ev: "error", msg: "Start the program with --session <id> to continue a session." }); return;

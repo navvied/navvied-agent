@@ -1,10 +1,8 @@
-import type { ByteFields } from "@navvied/protocol";
 import { MEMORY_WORDS } from "./memory-words.ts";
 import { LINK_WORDS, PASSWORD_WORDS, PLAIN_ANSWERS, SECRET_TOPIC_WORDS } from "./password-words.ts";
 
-const HIDDEN = "[hidden]";
-const HIDDEN_START = "[hidden";
-const NAME = /(KEY|TOKEN|SECRET|PASSW(OR)?D|CREDENTIAL|PRIVATE|AUTH)/i;
+const COVER = "••••";
+const NAME = /(KEY|TOKEN|SECRET|PASSW(OR)?D|CREDENTIAL|PRIVATE|AUTH(?!OR))/i;
 export const isSecretName = (name: string): boolean => NAME.test(name);
 const worth = (value: string): boolean => value.length >= 8 && !value.startsWith("/") && !/\s/.test(value);
 
@@ -121,7 +119,7 @@ const GENERIC_TYPE = /^[A-Za-z_][\w.]*(?:\[.*\]|<.*>)$/;
 const PLACEHOLDER = /^<[^<>\n]{1,64}>$/;
 const IDENTIFIER = /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*/;
 const BLOCK_INDICATOR = /^[|>][+-]?\d?$/;
-const ONLY_MARKS = /^(?:\[hidden(?::\d+)?\])+$/;
+const ONLY_MARKS = /^•+$/;
 
 function closingAt(value: string, open: number): number {
   let depth = 0;
@@ -197,7 +195,7 @@ function judged(named: Named, quote: string, value: string, out: Sink): void {
     if (scheme) { out.plain(scheme); judged({ ...named, name: "secret" }, quote, value.slice(scheme.length), out); return; }
   }
   const number = NUMBER.test(value);
-  const visible = value === "" || (!quote && !number && value.length < VALUE_MIN) || ONLY_MARKS.test(value) || quote === "`" || PLAIN_WORD.test(value) || (!quote && STATUS_WORD.test(value))
+  const visible = value === "" || (PROSE_WORDS.test(value) && value.toLowerCase().split(" ").includes(lastKeyWord(named.name))) || (!quote && !number && value.length < VALUE_MIN) || ONLY_MARKS.test(value) || quote === "`" || PLAIN_WORD.test(value) || (!quote && STATUS_WORD.test(value))
     || (number && value.replace(/\D/g, "").length < NUMBER_HIDDEN_DIGITS)
     || (!quote && isCode(value)) || VERSION.test(value) || (!quote && PROSE_WORDS.test(value.trim()) && !PASSPHRASE_NAMES.has(lastKeyWord(named.name)))
     || (!quote && named.colon && PROSE_NAME.test(named.name) && /\s/.test(value.trim()) && PROSE_VERB.test(value));
@@ -452,29 +450,6 @@ export class ValueScanner {
     return i;
   }
 
-  absorbed(chunk: string): boolean {
-    const v = this.#inside;
-    if (!v || v.quote || (!v.skipping && v.value.length + chunk.length > VALUE_MAX)) return false;
-    if (isLineValue(v, this.lineValues)) { if (chunk.includes("\n") || chunk.includes("\r")) return false; }
-    else {
-      let depth = v.depth;
-      const enclose = v.enclose ? v.enclose.charCodeAt(0) : -1, xml = v.xml ? 60 : -1;
-      for (let at = 0; at < chunk.length; at++) {
-        const c = chunk.charCodeAt(at);
-        if (c === 10 || c === 13 || c === xml) return false;
-        if (c === 40 || c === 123 || c === 91) depth++;
-        else if (c === 41 || c === 125 || c === 93) { if (!depth) return false; depth--; }
-        else if (!depth && (c === 32 || c === 9 || c === 44 || c === 59 || c === enclose || (enclose >= 0 && c === 92))) return false;
-      }
-      v.depth = depth;
-    }
-    this.#seen += chunk.length;
-    if (v.skipping) return true;
-    v.value += chunk;
-    this.#remember(chunk);
-    return true;
-  }
-
   feed(chunk: string, out: Sink): void {
     if (this.#inside && !this.#inside.quoteSeen && !this.#block) {
       const next = this.#consume(chunk, 0, out);
@@ -569,161 +544,13 @@ const namedValuesIn = (text: string): string[] => {
   return scanned(text, false).flatMap((s) => ("value" in s && s.hidden && s.value && !prose.has(s.value) ? [s.value] : []));
 };
 
-const KEY_BEGIN = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----/;
-const KEY_END = /-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----/;
-const MARKER_TAIL = 48;
-const HOLD_MAX = 2_048;
-const UNFINISHED_LOOK = 512;
-const UNFINISHED = /(?<![A-Za-z0-9])(?:Bearer[ \t]{1,8}|-----BEGIN[ A-Z0-9-]{0,64})[A-Za-z0-9._~+/=-]{0,400}$|-{1,4}$/;
-const SPACE = /\s/;
-const SEPARATOR = /[\s/:?&=,;"'()<>{}[\]|]/;
-const STARTS: readonly string[] = KEY_SHAPES.flatMap((k) => k.needles);
-const ADDRESS_FORMING = /:\/\/|:\/?$/;
-const WORD_CHAR = /[A-Za-z0-9]/;
-
-function mayBecomeSecret(word: string): boolean {
-  if (ADDRESS_FORMING.test(word) || /^\d{1,10}(?::A?)?$|\d{8,10}:AA/.test(word)) return true;
-  for (let at = 0; at < word.length; at++) {
-    if (at && WORD_CHAR.test(word[at - 1]!)) continue;
-    const rest = word.slice(at);
-    if (STARTS.some((start) => rest.startsWith(start) || start.startsWith(rest))) return true;
-  }
-  return false;
-}
-
-const SPACED_STARTS = ["Bearer ", "-----BEGIN "];
-function startedTail(text: string): number {
-  let most = 0;
-  for (const start of SPACED_STARTS) {
-    for (let n = Math.min(start.length - 1, text.length); n > most; n--) {
-      if (text.endsWith(start.slice(0, n)) && !WORD_CHAR.test(text[text.length - n - 1] ?? "")) { most = n; break; }
-    }
-  }
-  return most;
-}
-
-function trailingWord(text: string): number {
-  let n = 0;
-  while (n < text.length && n <= HOLD_MAX && !SPACE.test(text[text.length - 1 - n]!)) n++;
-  return n;
-}
-
-function safeCut(text: string): number {
-  const latest = text.length - HOLD_MAX;
-  for (let at = latest; at > latest - HOLD_MAX && at > 0; at--) if (SEPARATOR.test(text[at - 1]!)) return at;
-  return latest;
-}
-
-export function redact(text: string, secrets: readonly string[] = secretsNow()): string {
-  const r = new Redactor(secrets);
-  return r.push(text) + r.end();
-}
-
-export function secretInAddress(part: string, secrets: readonly string[] = secretsNow()): boolean {
-  return secrets.some((s) => part.includes(s)) || shapeMatches(part).length > 0;
-}
-
-export const holdsSecret = (text: string, context: string = text): boolean =>
-  redact(text) !== text || [...secretsIn(context), ...secretsIn(text)].some((v) => text.includes(v));
-
-export class Redactor {
-  #held = "";
-  #inKey = false;
-  #forming = false;
-  readonly #scanner = new ValueScanner();
-  constructor(private readonly secrets: readonly string[] = secretsNow()) {}
-
-  #clean(text: string): string {
-    if (!text) return text;
-    let out = text;
-    for (const s of this.secrets) out = out.split(s).join(HIDDEN);
-    return hideShapes(out, () => HIDDEN);
-  }
-
-  #undecided(text: string): number {
-    const word = trailingWord(text);
-    if (word > HOLD_MAX) return text.length - safeCut(text);
-    const look = text.slice(-UNFINISHED_LOOK);
-    const forming = this.#forming || mayBecomeSecret(text.slice(text.length - word)) ? word : 0;
-    let hold = Math.max(forming, startedTail(look), UNFINISHED.exec(look)?.[0].length ?? 0);
-    for (const s of this.secrets) {
-      for (let n = Math.min(s.length - 1, text.length); n > hold; n--) if (text.endsWith(s.slice(0, n))) { hold = n; break; }
-    }
-    for (let grown = true; grown && hold > 0 && hold <= HOLD_MAX;) {
-      grown = false;
-      const start = text.length - hold;
-      for (const s of this.secrets) {
-        const at = text.indexOf(s, Math.max(0, start - s.length + 1));
-        if (at >= 0 && at < start) { hold = text.length - at; grown = true; break; }
-      }
-    }
-    return hold > HOLD_MAX ? text.length - safeCut(text) : hold;
-  }
-
-  #plain(chunk: string): string {
-    if (this.#forming && this.#held && !/[\s\n]/.test(chunk) && this.#held.length + chunk.length <= HOLD_MAX) { this.#held += chunk; return ""; }
-    let text = this.#held + chunk;
-    this.#held = "";
-    let out = "";
-    for (;;) {
-      if (this.#inKey) {
-        const end = KEY_END.exec(text);
-        if (!end) { this.#held = text.slice(-MARKER_TAIL); return out; }
-        text = text.slice(end.index + end[0].length);
-        this.#inKey = false;
-      }
-      const begin = KEY_BEGIN.exec(text);
-      if (!begin) break;
-      out += `${this.#clean(text.slice(0, begin.index))}${HIDDEN}`;
-      text = text.slice(begin.index + begin[0].length);
-      this.#inKey = true;
-    }
-    this.#forming = false;
-    const hold = this.#undecided(text);
-    this.#held = hold ? text.slice(text.length - hold) : "";
-    this.#forming = hold > 0 && /^\S+$/.test(this.#held) && mayBecomeSecret(this.#held) && this.#held.length >= 12;
-    return out + this.#clean(hold ? text.slice(0, text.length - hold) : text);
-  }
-
-  #flush(): string {
-    if (this.#inKey) return "";
-    const rest = this.#clean(this.#held);
-    this.#held = "";
-    this.#forming = false;
-    return rest;
-  }
-
-  readonly #parts: string[] = [];
-  readonly #sink: Sink = { plain: (t) => { this.#parts.push(t); }, value: (t, hidden) => { this.#parts.push(hidden ? HIDDEN : t); } };
-
-  #run(read: (sink: Sink) => void): string {
-    this.#parts.length = 0;
-    read(this.#sink);
-    const text = this.#parts.length === 1 ? this.#parts[0]! : this.#parts.join("");
-    this.#parts.length = 0;
-    return text ? this.#plain(text) : "";
-  }
-
-  push(chunk: string): string {
-    if (this.#scanner.absorbed(chunk)) return "";
-    return this.#run((sink) => this.#scanner.feed(chunk, sink));
-  }
-
-  end(): string {
-    const out = this.#run((sink) => this.#scanner.end(sink));
-    return out + this.#flush();
-  }
-}
-
 const PEM = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|$)/g;
-const MARK = /\[hidden:(\d+)\]/g;
-
 const escaped = (w: string): string => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/ /g, "[ \\t]{1,8}");
 const longestFirst = (words: readonly string[]): string[] => [...words].sort((x, y) => y.length - x.length);
 const SECRET_WORDS_ALL = longestFirst([...Object.values(PASSWORD_WORDS).flat(), ...SECRET_TOPIC_WORDS]).map(escaped).join("|");
 const SPOKEN = new RegExp(`(?<![\\p{L}\\p{N}_])(?:${SECRET_WORDS_ALL})(?![A-Za-z0-9_])[ \\t]{0,8}(?:(?:${longestFirst(LINK_WORDS).map(escaped).join("|")})[ \\t]{0,8})?["'\`]?([^\\s"'\`,;]{6,})`, "giu");
-const spokenValue = (value: string): boolean => looksChosen(value) && !VERSION.test(value) && !value.startsWith("-") && !/[([{<$]/.test(value) && !isCode(value) && !IDENTIFIER_WORD.test(value) && !PLAIN_WORD.test(value) && !STATUS_WORD.test(value);
-const LOGIN_PAIR = /(?<![\p{L}\p{N}])(?:login|log in|sign in)[ \t]{0,8}:?[ \t]{0,8}[^\s/]{1,64}[ \t]{0,8}\/[ \t]{0,8}([^\s"'`,;]{4,})/giu;
+const spokenValue = (value: string): boolean => looksChosen(value) && !VERSION.test(value) && !/^[-/]/.test(value) && !/[([{<$]/.test(value) && !isCode(value) && !IDENTIFIER_WORD.test(value) && !PLAIN_WORD.test(value) && !STATUS_WORD.test(value);
+const LOGIN_PAIR = /(?<![\p{L}\p{N}])(?:login|log in|sign in)[ \t:]{1,8}[^\s/]{1,64}[ \t]{0,8}\/[ \t]{0,8}([^\s"'`,;]{4,})/giu;
 const looksChosen = (v: string): boolean => /[0-9]|[^A-Za-z]/.test(v) || (/[a-z]/.test(v) && /[A-Z]/.test(v));
 const CHOSEN_MIN = 6;
 const SENTENCE_END = /[.!?:)\]]+$/;
@@ -746,16 +573,37 @@ export function secretsIn(text: string): string[] {
   for (const v of shapesIn(text)) found.add(v);
   for (const m of text.matchAll(SPOKEN)) if (!found.has(m[1]!) && spokenValue(m[1]!.replace(SENTENCE_END, ""))) add(m[1]!);
   for (const m of text.matchAll(PASSWORD_LINE)) if (statedLine(m[1]!) && !found.has(m[1]!.split(/\s+/)[0]!)) add(m[1]!);
-  for (const m of text.matchAll(LOGIN_PAIR)) add(m[1]!);
+  for (const m of text.matchAll(LOGIN_PAIR)) if (looksChosen(m[1]!)) add(m[1]!);
   const named = namedValuesIn(text);
-  return [...new Set([...[...found].filter((v) => v.length >= CHOSEN_MIN), ...named])].filter((v) => !v.includes(HIDDEN_START)).sort((a, b) => b.length - a.length);
+  return [...new Set([...[...found].filter((v) => v.length >= CHOSEN_MIN), ...named])].filter((v) => !v.includes(COVER)).sort((a, b) => b.length - a.length);
 }
 
-const escapedLiteral = (v: string): string => v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+export const coverValues = (text: string, values: readonly string[]): string => values.reduce((out, value) => (value ? out.split(value).join(COVER) : out), text);
 
-export function hideValues(text: string, values: readonly string[]): string {
-  const wanted = [...new Set(values.filter(Boolean))].sort((a, b) => b.length - a.length);
-  return wanted.length ? text.replace(new RegExp(wanted.map(escapedLiteral).join("|"), "g"), HIDDEN) : text;
+export const coverKeys = (text: string, known: readonly string[] = secretsNow()): string => hideShapes(coverValues(text.replace(PEM, COVER), known), () => COVER);
+
+const stringsIn = (value: unknown): string[] =>
+  typeof value === "string" ? [value] : value && typeof value === "object" ? Object.values(value).flatMap(stringsIn) : [];
+
+const eachString = (value: unknown, change: (text: string) => string): unknown =>
+  typeof value === "string" ? change(value) : Array.isArray(value) ? value.map((part) => eachString(part, change)) : value && typeof value === "object" ? Object.fromEntries(Object.entries(value).map(([name, part]) => [name, eachString(part, change)])) : value;
+
+export function coverSecretsIn<T>(value: T): T {
+  const known = [...new Set([...secretsNow(), ...stringsIn(value).flatMap(secretsIn)])].sort((a, b) => b.length - a.length);
+  return eachString(value, (text) => coverKeys(text, known)) as T;
+}
+
+export const startedValue = (text: string, values: readonly string[]): number =>
+  Math.max(0, ...values.map((value) => { for (let n = Math.min(value.length - 1, text.length); n > 0; n--) if (text.endsWith(value.slice(0, n))) return n; return 0; }));
+
+export class CoveredStream {
+  #held = "";
+  constructor(private readonly values: readonly string[]) {}
+  push(chunk: string): string {
+    const text = coverValues(this.#held + chunk, this.values), cut = text.length - startedValue(text, this.values);
+    this.#held = text.slice(cut);
+    return text.slice(0, cut);
+  }
 }
 
 const BACK_REFERENCE = new RegExp(`^(?:that's|thats|that is|this is|it's|itu|ini)[ \\t]{1,8}(?:\\S+[ \\t]{1,8}){0,2}?(?:${SECRET_WORDS_ALL})(?![\\p{L}\\p{N}_])`, "iu");
@@ -770,66 +618,9 @@ function namedBack(text: string): string[] {
   });
 }
 
-export function hideSecrets(text: string, known: readonly string[] = []): string {
-  const safe = redact(text);
-  return hideValues(safe, [...secretsIn(safe), ...namedBack(safe), ...known]);
-}
+export const holdsSecret = (text: string, context: string = text): boolean =>
+  scanned(text).some((part) => "value" in part && part.hidden) || namedBack(text).length > 0 || shapesIn(text).length > 0 || [...secretsNow(), ...secretsIn(context), ...secretsIn(text)].some((v) => text.includes(v));
 
-export function hideIn(value: unknown, hide: (text: string) => string, bytes?: ByteFields): unknown {
-  if (typeof value === "string") return hide(value);
-  if (Array.isArray(value)) {
-    const out = value.map((v) => hideIn(v, hide, bytes));
-    return out.every((v, n) => v === value[n]) ? value : out;
-  }
-  if (!value || typeof value !== "object") return value;
-  const entries = Object.entries(value);
-  const out = entries.map(([k, v]) => [k, bytes && k === bytes.field && typeof v === "string" ? v : hideIn(v, hide, k === bytes?.freeForm ? undefined : bytes)] as const);
-  return out.every(([, v], n) => v === entries[n]![1]) ? value : Object.fromEntries(out);
-}
-
-const stringsIn = (value: unknown): string[] =>
-  typeof value === "string" ? [value] : Array.isArray(value) ? value.flatMap(stringsIn) : value && typeof value === "object" ? Object.values(value).flatMap(stringsIn) : [];
-
-export const holdsHiddenMark = (value: unknown): boolean => stringsIn(value).some((t) => t.includes(HIDDEN));
-
-export const hideSecretsIn = <T>(value: T, known: readonly string[] = [], bytes?: ByteFields): T => hideIn(value, (t) => hideSecrets(t, known), bytes) as T;
-
-export function hideInItems<T extends object>(items: readonly T[]): T[] {
-  const known = [...new Set(items.flatMap(stringsIn).flatMap((t) => secretsIn(t)))].sort((a, b) => b.length - a.length);
-  return items.map((i) => hideSecretsIn(i, known));
-}
-
-export interface Hidden { text: string; count: number }
-
-export class Vault {
-  readonly #ids = new Map<string, number>();
-  readonly #values: string[] = [];
-
-  #mark(value: string): string {
-    let id = this.#ids.get(value);
-    if (id === undefined) { id = this.#values.push(value); this.#ids.set(value, id); }
-    return `[hidden:${id}]`;
-  }
-
-  hide(text: string, secrets: readonly string[] = secretsNow()): Hidden {
-    let count = 0;
-    const take = (value: string): string => { count++; return this.#mark(value); };
-    const known = (part: string): string => {
-      let out = part;
-      for (const s of secrets) {
-        const parts = out.split(s);
-        if (parts.length > 1) { count += parts.length - 1; out = parts.join(this.#mark(s)); }
-      }
-      return hideShapes(out, take);
-    };
-    const out = scanned(text.replace(PEM, (m) => take(m))).map((seg) => ("plain" in seg ? known(seg.plain) : seg.hidden ? take(seg.value) : known(seg.value))).join("");
-    return { text: out, count };
-  }
-
-  restore(text: string): { text: string; unknown: string[] } {
-    const unknown: string[] = [];
-    const out = text.replace(MARK, (m, n: string) => this.#values[Number(n) - 1] ?? (unknown.push(m), m));
-    if (/\[hidden\](?!:)/.test(out)) unknown.push("[hidden]");
-    return { text: out, unknown };
-  }
+export function secretInAddress(part: string, secrets: readonly string[] = secretsNow()): boolean {
+  return secrets.some((s) => part.includes(s)) || shapeMatches(part).length > 0;
 }

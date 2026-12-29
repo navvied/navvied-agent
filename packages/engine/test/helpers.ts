@@ -26,6 +26,7 @@ export interface Step {
   cutAfter?: string;
   cache?: { read: number; write: number };
   finish?: string;
+  hold?: Promise<void>;
   status?: number;
 }
 
@@ -58,7 +59,8 @@ export class ScriptedProvider implements Provider {
     if (step.text) for (const [i, w] of step.text.split(" ").entries()) { signal.throwIfAborted(); on.text((i ? " " : "") + w); }
     signal.throwIfAborted();
     const calls: ToolCall[] = (step.calls ?? []).map((c, i) => ({ id: c.id ?? `call_${n}_${i}`, name: c.name, arguments: c.rawArgs ?? JSON.stringify(c.args ?? {}) }));
-    for (const c of calls) { on.toolStarted(c.id, c.name); for (let i = 0; i < c.arguments.length; i += 40) { on.toolWriting?.(c.arguments.slice(i, i + 40)); signal.throwIfAborted(); } }
+    for (const c of calls) { on.toolStarted(c.id, c.name); for (let i = 0; i < c.arguments.length; i += 40) { on.toolWriting?.(c.arguments.slice(i, i + 40)); signal.throwIfAborted(); } on.toolWritten?.(c); }
+    if (step.hold) await Promise.race([step.hold, new Promise<never>((_, reject) => signal.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")), { once: true }))]);
     return { content: step.text ?? "", calls, finish: step.finish ?? (calls.length ? "tool_calls" : "stop"), usage: { prompt: estimateTokens(req.messages), completion: 10, ...(step.cache ? { cacheRead: step.cache.read, cacheWrite: step.cache.write } : {}) } };
   }
 

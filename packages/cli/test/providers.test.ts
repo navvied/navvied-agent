@@ -5,7 +5,7 @@ import { createHub } from "../src/commands/hub.ts";
 import { configPath, loadConfig, resolveModel } from "../src/config.ts";
 import { validateCommand } from "@navvied/protocol";
 import { PROVIDERS } from "../src/presets.ts";
-import { redact } from "../../engine/src/redact.ts";
+import { coverValues } from "../../engine/src/redact.ts";
 import { secretsOf } from "../src/create.ts";
 import { baseOf, headersOf, listModels, mergeSaved, modelEntryOf, reportOf, savedSecrets, type ProviderEntry } from "../src/providers.ts";
 import { fakeIO, remove, tempDir, until } from "./helpers.ts";
@@ -483,8 +483,8 @@ describe("what is hidden in every output", () => {
     const file = { models: { m: { baseUrl: "https://x.test", model: "m", apiKey: "sk-model" } }, providers: { deepseek: { key: "sk-saved" }, vertex: { fields: { project: "my-proj", location: "global" } } } };
     const hidden = secretsOf(file);
     expect(hidden).toEqual(["sk-model", "sk-saved"]);
-    expect(redact("echo global my-proj sk-saved sk-model", hidden)).not.toMatch(/sk-saved|sk-model/);
-    expect(redact("echo global my-proj", hidden)).toBe("echo global my-proj");
+    expect(coverValues("echo global my-proj sk-saved sk-model", hidden)).not.toMatch(/sk-saved|sk-model/);
+    expect(coverValues("echo global my-proj", hidden)).toBe("echo global my-proj");
   });
 });
 

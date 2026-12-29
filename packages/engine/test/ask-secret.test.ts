@@ -27,7 +27,7 @@ describe.if(process.platform !== "win32")("a password only the person knows", ()
     expect(readFileSync(join(r.dir, "got"), "utf8")).toBe(PASSWORD);
     expect(JSON.stringify(r.provider.requests)).not.toContain(PASSWORD);
     expect(JSON.stringify(r.events)).not.toContain(PASSWORD);
-    expect(JSON.stringify(r.provider.requests)).toContain("[hidden");
+    expect(JSON.stringify(r.provider.requests)).toContain("••••");
   }, 30_000);
 
   test("skipped: nothing is typed, and the model is told not to ask again", async () => {

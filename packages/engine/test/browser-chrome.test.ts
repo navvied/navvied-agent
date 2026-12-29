@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { QuestionItem } from "@navvied/protocol";
 import { browser, closeBrowser, findChrome } from "../src/tools/browser.ts";
+import { pathToFileURL } from "node:url";
 import { startGuardProxy } from "../src/tools/browser/guard-proxy.ts";
 import { launch } from "../src/tools/browser/launch.ts";
 import { jpegSize } from "../src/tools/browser/page.ts";
@@ -77,9 +78,9 @@ afterAll(hook("browser tests remove what they made", async () => { closeBrowser(
 
 const shown: Part[] = [];
 const asked: QuestionItem[][] = [];
-interface Opts { priv?: boolean; vision?: boolean; creds?: { secrets: string[]; origins: string[] }; ask?: boolean }
+interface Opts { priv?: boolean; vision?: boolean; creds?: { secrets: string[]; origins: string[] }; ask?: boolean; own?: boolean }
 const run = (a: Record<string, unknown>, o: Opts = {}): Promise<string> => browser.run(a, {
-  cwd: dir, signal: new AbortController().signal, emit() {}, allowPrivateNetwork: o.priv ?? true, show: (p: Part) => { shown.push(p); },
+  cwd: dir, signal: new AbortController().signal, emit() {}, allowPrivateNetwork: o.priv ?? true, ...(o.own ? { ownPages: true } : {}), show: (p: Part) => { shown.push(p); },
   ...(o.vision !== undefined ? { vision: o.vision } : {}), ...(o.creds ? { credentials: () => o.creds! } : {}),
   ...(o.ask ? { ask: async (q: QuestionItem[]) => { asked.push(q); return "stop"; } } : {}),
 } as never);
@@ -209,7 +210,7 @@ describe.skipIf(!chrome)("using the browser", () => {
 
   test("local and private addresses are refused unless the host allows them, for an address and for a link", async () => {
     expect(await run({ action: "open", url: "http://localhost:1/" }, { priv: false })).toContain("not allowed");
-    expect(await run({ action: "open", url: "file:///etc/passwd" })).toContain("only http(s)");
+    expect(await run({ action: "open", url: "file:///etc/passwd" })).toContain("only web addresses and the files of the working folder");
     expect(await run({ action: "open", url: "ftp://x" })).toContain("only http(s)");
     const links = await run({ action: "open", url: at("private") });
     expect(await run({ action: "click", ref: refOf(links, /link "Intranet"/) }, { priv: false })).toContain("not allowed");
@@ -281,6 +282,24 @@ describe.skipIf(!chrome)("every connection the browser makes is looked at, WebSo
   }, 60_000);
 
   const seen = (path: string): boolean => hits.some((h) => h.endsWith(path));
+  test("the person's own page is opened, from a file of the folder or a server of this computer, and a page of the internet still reaches neither", async () => {
+    const own = { priv: false, own: true }, outside = join(tmpdir(), `navvied-outside-${process.pid}.html`);
+    writeFileSync(join(dir, "my page.html"), `<title>Mine</title><h1>My own page</h1><img src="pic.png"><script>fetch("${home}secret-fetch").then(() => { document.title = "server reached"; })</script>`);
+    writeFileSync(outside, "<h1>Not in the folder</h1>");
+    try {
+      expect(await run({ action: "open", url: "my page.html" }, own)).toContain("My own page");
+      expect(await run({ action: "open", url: pathToFileURL(join(dir, "my page.html")).href }, own)).toContain("My own page");
+      expect(await run({ action: "open", url: pathToFileURL(outside).href }, own)).toContain("only web addresses and the files of the working folder");
+      expect(await run({ action: "open", url: home }, own)).toContain("Welcome to the shop");
+      expect(await run({ action: "open", url: "http://10.1.2.3/" }, own)).toContain("not allowed");
+      await run({ action: "new", url: `http://public.test:${site.port}/subresources` }, own);
+      hits.length = 0;
+      await run({ action: "open", url: `http://public.test:${site.port}/subresources` }, own);
+      expect(await run({ action: "open", url: `http://public.test:${site.port}/jump-in` }, own)).not.toContain("Welcome");
+      expect(hits.filter((h) => h.includes("secret"))).toEqual([]);
+    } finally { rmSync(outside, { force: true }); }
+  }, 60_000);
+
   const publicSite = (path: string): string => `http://public.test:${site.port}${path}`;
 
   test("a redirect to a private address, a page that navigates itself there, and pictures and scripts that load from there reach nothing", async () => {

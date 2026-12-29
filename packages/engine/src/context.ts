@@ -44,9 +44,9 @@ export const withSummary = (summary: string, rest: readonly Message[]): Message[
   ...rest,
 ];
 
-export async function compactMessages(messages: Message[], provider: Provider, signal: AbortSignal, keep: number = KEEP_TAIL, on?: { retry?: (info: RetryInfo) => void; hide?: (text: string) => string }): Promise<Message[] | null> {
+export async function compactMessages(messages: Message[], provider: Provider, signal: AbortSignal, keep: number = KEEP_TAIL, on?: { retry?: (info: RetryInfo) => void }): Promise<Message[] | null> {
   const cut = cutFor(messages, keep);
   if (cut === undefined) return null;
   const said = await summarise(messages.slice(0, cut), provider, signal, on?.retry);
-  return withSummary(on?.hide ? on.hide(said) : said, messages.slice(cut));
+  return withSummary(said, messages.slice(cut));
 }

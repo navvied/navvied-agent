@@ -15,9 +15,9 @@ export const skillManage: Tool = {
     properties: {
       action: { type: "string", enum: ["list", "view", "create", "patch", "delete"] },
       name: { type: "string" },
-      content: { type: "string", description: "create: file text" },
-      old: { type: "string", description: "patch: exact text" },
-      new: { type: "string", description: "patch: replacement" },
+      content: { type: "string" },
+      old: { type: "string" },
+      new: { type: "string" },
       file: { type: "string", description: "file beside SKILL.md" },
       scope: { type: "string", enum: SCOPES, description: "create: default project" },
     },

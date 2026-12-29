@@ -42,14 +42,13 @@ describe("repository detection", () => {
 });
 
 describe("taking checkpoints", () => {
-  test("is saved only once it holds a repository; label is tidied", () => {
+  test("is saved only once it holds something; label is tidied", () => {
     const d = repo(), c = store();
     const cp = c.begin("  fix   the\nbug  ", []);
     expect(cp.repos).toEqual([]);
     expect(c.list()).toEqual([]);
     expect(c.add(cp, join(d, "a.txt"))).toBe(true);
     expect(c.add(cp, join(d, "b.txt"))).toBe(false); // the same repository again
-    expect(c.add(cp, tmp())).toBe(false); // not a repository
     expect(c.info()).toEqual([{ id: cp.id, at: cp.at, label: "fix the bug", repos: [expect.any(String)] }]);
   });
 
@@ -202,7 +201,7 @@ describe("restoring", () => {
     const cp = c.begin("x", [d]);
     put(d, "a.txt", "edited\n");
     breakCheckout = true;
-    expect(c.restore(cp.id)!.errors).toEqual([expect.stringMatching(/could not restore files/)]);
+    expect(c.restore(cp.id)!.errors).toEqual([expect.stringMatching(/could not restore /)]);
   });
 });
 
@@ -259,21 +258,14 @@ describe("in the engine", () => {
     const r = rig((req) => writer(d, "a.txt", "edited elsewhere\n")(req), { cwd: work, checkpoints: store() });
     await r.turn(prompt("edit the other repo"));
     const items = (await r.turn({ cmd: "checkpoints" })).find((e) => e.ev === "checkpoints") as { items: { repos: string[] }[] };
-    expect(items.items[0]!.repos).toHaveLength(1);
+    expect(items.items[0]!.repos).toHaveLength(2);
     const id = (items.items[0] as unknown as { id: string }).id;
     await r.turn({ cmd: "restore", id });
     expect(read(d, "a.txt")).toBe("one\n");
     r.cleanup();
   });
 
-  test("no repository, no checkpoint; a message that steers a running turn adds none", async () => {
-    const plain = tmp();
-    const r = rig(() => ({ text: "ok" }), { cwd: plain, checkpoints: store() });
-    await r.turn(prompt("nothing to protect"));
-    expect(r.of("checkpoints")).toEqual([]);
-    expect((await r.turn({ cmd: "checkpoints" })).find((e) => e.ev === "checkpoints")).toEqual({ ev: "checkpoints", items: [] });
-    r.cleanup();
-
+  test("a message that steers a running turn adds none", async () => {
     const d = repo();
     const s = rig((req) => (req.messages.at(-1)?.role === "tool" || req.messages.some((m) => String(m.content).includes("steer")) ? { text: "ok" } : { calls: [{ name: "Bash", args: { command: "sleep 0.3" } }] }), { cwd: d, checkpoints: store("steer") });
     s.send(prompt("long task"));

@@ -161,13 +161,6 @@ describe("output past what memory keeps", () => {
     expect(whole.trimEnd().endsWith("THE-END")).toBe(true);
   }, 30_000);
 
-  test("a secret in a long output is not in the file", async () => {
-    registerSecrets(["file-secret-0123456789"]);
-    const out = await bash(node("process.stdout.write('file-secret-0123456789\\n'); const l = 'y'.repeat(99) + '\\n'; for (let i = 0; i < 12000; i++) process.stdout.write(l);"));
-    const file = /saved in (\S+): read the part/.exec(out)?.[1]!;
-    expect(readFileSync(file, "utf8")).not.toContain("file-secret-0123456789");
-    expect(existsSync(file)).toBe(true);
-  }, 30_000);
 });
 
 describe("what an exit says", () => {

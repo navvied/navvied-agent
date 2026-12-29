@@ -2,6 +2,7 @@ import type { PermMode } from "@navvied/protocol";
 import { onlyLooks } from "./risk.ts";
 import { programName, shellView } from "./shell-scan.ts";
 import { FILE_WRITERS } from "./tools/changed.ts";
+import { UNDO_TOOL } from "./tools/undo.ts";
 import { agentsOnlyLook, agentsTool } from "./tools/agents.ts";
 import { exitPlanMode } from "./tools/index.ts";
 import type { Tool } from "./types.ts";
@@ -14,7 +15,7 @@ export const inMode = (mode: PermMode, offered: readonly Tool[]): Tool[] => (mod
 
 export const toolsFor = (mode: PermMode, all: readonly Tool[], situation: Situation = { small: false, jobs: 0 }): Tool[] => inMode(mode, offeredIn(all, situation));
 
-const EDITS = FILE_WRITERS;
+const EDITS: ReadonlySet<string> = new Set([...FILE_WRITERS, UNDO_TOOL]);
 const FILE_COMMANDS = /^(mkdir|touch|mv|cp|rmdir|ln)$/;
 
 export function needsApproval(mode: PermMode, tool: Pick<Tool, "name" | "readOnly">, args: Record<string, unknown> = {}): boolean {

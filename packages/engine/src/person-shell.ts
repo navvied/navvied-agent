@@ -101,8 +101,8 @@ export async function takePersonShell(env: NodeJS.ProcessEnv = process.env, plat
   if (!FROM_A_TERMINAL.some((name) => env[name])) {
     const exported = said.filter((s) => s.kind === "exported" && env[s.name] === undefined && !NOT_TAKEN.test(s.name)), hidden = new Set(secretNames(Object.fromEntries(exported.map((s) => [s.name, s.value]))));
     for (const s of exported) if (!hidden.has(s.name)) env[s.name] = s.value;
-    env.PATH = pathWith(env.PATH ?? "", path);
   }
+  env.PATH = pathWith(env.PATH ?? "", path);
   return namesFrom(shell, said, pathWith(env.PATH ?? "", path), folder);
 }
 

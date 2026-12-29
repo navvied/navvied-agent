@@ -81,7 +81,7 @@ export class FileSessionStore implements SessionStore {
     if (whole) this.#rewrite(id, messages, state);
     else if (Object.keys(record).length) this.#append(id, record);
     const records = whole ? 1 : w.records + (Object.keys(record).length ? 1 : 0);
-    this.#written.set(id, { kept: [...messages], tail: tailOf(messages), records, state });
+    this.#written.set(id, { kept: [...messages], tail: tailOf(messages), records, state: structuredClone(state) });
   }
 
   #rewrite(id: string, messages: Message[], state: SessionState | undefined): void {

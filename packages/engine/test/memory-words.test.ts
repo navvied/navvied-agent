@@ -72,11 +72,11 @@ describe("the person's own words in Indonesian", () => {
   const remember = defaultTools().find((t) => t.name === "Remember")!;
   const at = paths;
   const run = (p: MemoryPaths, args: Record<string, unknown>, said: string[]): Promise<string> => remember.run(args, { cwd: ".", signal: new AbortController().signal, emit: () => undefined, allowPrivateNetwork: false, jobs: new Jobs(() => undefined), memory: p, said: () => said });
-  test("asking to forget in words proposes the forgetting; the note goes when the person taps yes", async () => {
+  test("asking to forget in words makes the note go at once", async () => {
     const p = at();
     await run(p, { note: "Use pnpm" }, ["use pnpm"]);
-    expect(await run(p, { action: "forget", target: "pnpm" }, ["hapus yang soal pnpm"])).toContain("the person is asked first");
-    expect(noteItems(p, "project")).toHaveLength(1);
+    expect(await run(p, { action: "forget", target: "pnpm" }, ["hapus yang soal pnpm"])).toContain("Forgot");
+    expect(noteItems(p, "project")).toEqual([]);
   });
   test("what was done before is not what is done now", async () => {
     expect(await run(at(), { note: "Kita pakai yarn" }, ["dulu kita pakai yarn, sekarang pnpm"])).toContain("the person is asked first");

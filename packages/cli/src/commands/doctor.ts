@@ -34,7 +34,7 @@ export async function doctorCommand(options: Options, io: IO): Promise<number> {
   }
 
   const git = bunSpawnSync(["git", "--version"], { stdout: "pipe", stderr: "pipe" });
-  line(git.exitCode === 0 ? true : "note", "git", git.exitCode === 0 ? git.stdout.toString().trim() : "not found: checkpoints need git");
+  line(git.exitCode === 0 ? true : "note", "git", git.exitCode === 0 ? git.stdout.toString().trim() : "not found: a project's changes cannot be compared or committed");
 
   try { mkdirSync(sessionsDir(io.env), { recursive: true }); line(true, "storage", sessionsDir(io.env)); }
   catch { line(false, "storage", `cannot write to ${sessionsDir(io.env)}`); }

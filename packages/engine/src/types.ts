@@ -16,7 +16,7 @@ import type { CompareChange, CompareHold } from "./change-compare.ts";
 import type { Media } from "./media/media.ts";
 import type { MediaFile } from "./media/shelf.ts";
 import type { Need } from "./media/types.ts";
-import type { Effort, ScreenReason, EngineEvent, PermMode, PictureInfo, PromptFrom, QuestionItem, ScreenAsk, ScreenOutcome, TeamTaskStatus, UploadAsk } from "@navvied/protocol";
+import type { Effort, ScreenReason, EngineEvent, PermMode, PictureInfo, PromptFrom, QuestionItem, ScreenAsk, ScreenOutcome, TeamTaskStatus, UploadAsk, RestoreEntry } from "@navvied/protocol";
 import type { Timing } from "./schedule-when.ts";
 import type { PeerAnswer } from "./a2a/client.ts";
 
@@ -94,6 +94,7 @@ export interface StreamHandlers {
   thought(delta: string): void;
   toolStarted(id: string, name: string): void;
   toolWriting?(piece: string): void;
+  toolWritten?(call: ToolCall): void;
   retry?(info: RetryInfo): void;
   calling?(target: ModelTarget): void;
   budget?: TryBudget;
@@ -165,6 +166,8 @@ export type AgentAct = (typeof AGENT_ACTIONS)[number];
 export interface AgentRequest { action: AgentAct; to?: string; text?: string; task?: number; status?: TeamTaskStatus; after?: number[]; mode?: PermMode; model?: string; effort?: Effort }
 export interface AgentControl { act(request: AgentRequest, from?: PromptFrom): string | Promise<string> }
 
+export interface Undone { label: string; changes: RestoreEntry[]; errors: string[]; kept: string[]; merged: string[]; large: string[] }
+
 export interface ToolContext {
   home?: string;
   outside?: (text: string) => void;
@@ -190,6 +193,7 @@ export interface ToolContext {
   arrivals?: { any: AbortSignal; overdue: AbortSignal };
   emit: (e: EngineEvent) => void;
   allowPrivateNetwork: boolean;
+  ownPages?: true;
   jobs: Jobs;
   env?: ChildEnv;
   backend?: Backend;
@@ -216,6 +220,7 @@ export interface ToolContext {
   skillApproval?: () => "ask" | "auto";
   live?: (chunk: string) => void;
   stopWork?: (id: string) => boolean;
+  undo?: (everything: boolean) => Undone | undefined;
   report?: (meta: { code?: number | null; truncated?: boolean; timedOut?: boolean; background?: boolean; cached?: boolean; denied?: Denial; screen?: ScreenOutcome; picture?: PictureInfo; media?: MediaFile }) => void;
   call?: (name: string, args: Record<string, unknown>) => Promise<{ ok: boolean; text: string }>;
   helper?: (task: { description: string; prompt: string; agent?: string; background?: boolean }, signal: AbortSignal) => Promise<string>;
@@ -235,10 +240,12 @@ export interface Tool extends ToolSpec {
   readOnly: boolean;
   givesWay?: true;
   goesOn?: true;
+  keepsState?: true;
+  beside?(args: Record<string, unknown>): "looks" | "works" | undefined;
   inPlan?: true;
   fromOutside?: true;
   askAfterOutside?: true;
-  offeredWhen?(situation: { small: boolean; jobs: number; chat?: boolean; typable?: number; skills?: number; recall?: boolean; memory?: boolean; schedule?: boolean; colleagues?: boolean; skillBook?: boolean; computer?: boolean; code?: boolean }): boolean;
+  offeredWhen?(situation: { small: boolean; jobs: number; chat?: boolean; typable?: number; skills?: number; recall?: boolean; memory?: boolean; schedule?: boolean; colleagues?: boolean; skillBook?: boolean; computer?: boolean; code?: boolean; undo?: boolean }): boolean;
   fixArgs?(args: Record<string, unknown>): Record<string, unknown>;
   path?: { in: string; mayBeNew?: true };
   title(args: Record<string, unknown>): string;

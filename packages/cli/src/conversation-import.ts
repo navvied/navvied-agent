@@ -1,4 +1,4 @@
-import { hideInItems, hideSecrets, listSessions, readSession, type ForeignSession, type Refused, type SessionPart, type SessionRef } from "@navvied/engine";
+import { listSessions, readSession, type ForeignSession, type Refused, type SessionPart, type SessionRef } from "@navvied/engine";
 import { IMPORT_SOURCES, type ImportPlace, type ImportSource } from "./presets.ts";
 
 export const IMPORT_BATCH = 200;
@@ -33,7 +33,7 @@ async function importBatch(batch: readonly Found[], keeper: Keeper, from: string
     if (keeper.has(ref.id)) continue;
     const session = readSession(part, ref);
     if (!session) { keeper.skip(ref.id); counted.notKept++; continue; }
-    if (keeper.keep(ref.id, { ...session, ...(session.title ? { title: hideSecrets(session.title) } : {}), items: hideInItems(session.items) }, from)) counted.added++;
+    if (keeper.keep(ref.id, session, from)) counted.added++;
     else counted.notKept++;
   }
   return counted;

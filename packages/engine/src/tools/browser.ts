@@ -1,10 +1,12 @@
-import { statSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
+import { pathToFileURL } from "node:url";
 import { basename, join, relative } from "node:path";
 import type { Tool, ToolContext } from "../types.ts";
 import { isPrivateHost } from "./web-fetch.ts";
+import { inFolder, onThisComputer } from "./own-pages.ts";
 import { untrusted } from "./untrusted.ts";
 import { num, place, str } from "./util.ts";
-import { holdsSecret, hideSecrets, originOf, whyNotHere, type Credentials } from "./browser/credentials.ts";
+import { holdsSecret, originOf, whyNotHere, type Credentials } from "./browser/credentials.ts";
 import { describeReading, describeView, shoot } from "./browser/page.ts";
 import { shownPath } from "../shown-path.ts";
 import { keepPicture } from "./picture-file.ts";
@@ -34,10 +36,20 @@ process.once("exit", () => session?.close());
 /** For tests, and for an engine that shuts down: the browser is closed. */
 export const closeBrowser = (): void => { session?.close(); session = undefined; };
 
-const refused = (url: URL, allowPrivate: boolean): string | undefined => {
+const refused = (url: URL, ctx: Pick<ToolContext, "allowPrivateNetwork" | "ownPages" | "cwd">, fromOwnPage = true): string | undefined => {
+  const own = ctx.ownPages === true && fromOwnPage;
+  if (url.protocol === "file:") return own && inFolder(ctx.cwd, url) ? undefined : "Error: only web addresses and the files of the working folder can be opened.";
   if (url.protocol !== "http:" && url.protocol !== "https:") return "Error: only http(s) addresses can be opened.";
-  if (!allowPrivate && isPrivateHost(url.hostname)) return "Error: opening local or private network addresses is not allowed.";
+  if (own && onThisComputer(url)) return undefined;
+  if (!ctx.allowPrivateNetwork && isPrivateHost(url.hostname)) return "Error: opening local or private network addresses is not allowed.";
   return undefined;
+};
+
+const addressOf = (said: string, ctx: Pick<ToolContext, "cwd" | "ownPages" | "root">): URL | undefined => {
+  try { return new URL(said); } catch { /* a path, perhaps */ }
+  if (!said.trim() || ctx.ownPages !== true) return undefined;
+  const file = place(ctx as ToolContext, said);
+  return existsSync(file) ? pathToFileURL(file) : undefined;
 };
 
 const waits = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
@@ -120,7 +132,7 @@ export const browser: Tool = {
   name: "Browser",
   readOnly: false,
   offeredWhen: ({ small }) => !small && browserHere(),
-  description: "Use a real browser. Read the page as numbered text (frames too), act by number; numbers expire when it changes. Actions: open (url), read, click/hover (ref or screenshot x y), drag (ref or x y, to or x2 y2), type (ref, text, submit), fill (fields), choose (ref, text), press (text: key), scroll (direction), back, screenshot, dialog (accept, text), tabs, switch/new/close (tab, url), wait (text, selector, seconds), upload (ref, path), console, eval (text). A given login may be typed on its site.",
+  description: "Use a real browser. Read the page as numbered text (frames too), act by number; numbers expire when it changes. Actions: open (url or a file here), read, click/hover (ref or screenshot x y), drag (ref or x y, to or x2 y2), type (ref, text, submit), fill (fields), choose (ref, text), press (text: key), scroll (direction), back, screenshot, dialog (accept, text), tabs, switch/new/close (tab, url), wait (text, selector, seconds), upload (ref, path), console, eval (text). A given login may be typed on its site.",
   parameters: {
     type: "object",
     properties: {
@@ -154,18 +166,20 @@ export const browser: Tool = {
     const chrome = findChrome();
     if (!chrome && !process.env.NAVVIED_BROWSER_ENDPOINT) return "Error: no browser was found on this computer. Install Chrome, Chromium or Edge, or set NAVVIED_CHROME to its path.";
     const cred: Credentials | undefined = ctx.credentials?.();
-    const out = (text: string): string => { const hidden = hideSecrets(text, cred); ctx.outside?.(hidden); return hidden; };
+    const out = (text: string): string => { ctx.outside?.(text); return text; };
 
     let url: URL | undefined;
     if (action === "open" || (action === "new" && str(a.url))) {
-      try { url = new URL(str(a.url)); } catch { return "Error: that is not a valid address."; }
-      const no = refused(url, ctx.allowPrivateNetwork);
+      url = addressOf(str(a.url), ctx);
+      if (!url) return "Error: that is not a valid address.";
+      const no = refused(url, ctx);
       if (no) return no;
     }
     try {
       if (!session || session.closed) session = await Session.open(chrome);
       const s = session;
       s.allowPrivate = ctx.allowPrivateNetwork;
+      s.ownFolder = ctx.ownPages ? ctx.cwd : undefined;
       s.say = (note) => ctx.emit({ ev: "browser", ...note });
       s.touch();
       let tab = s.current;
@@ -226,7 +240,7 @@ export const browser: Tool = {
         if (typeof at === "string") return at;
         // A link to somewhere that must not be reached is not followed; the browser would be stopped at the request, but the model is told why now.
         const href = "ref" in at ? at.ref.href ?? "" : await tab.eval<string>(`${LINK_AT}(${at.point.x}, ${at.point.y})`).catch(() => "");
-        if (href && action === "click") { try { const no = refused(new URL(href), ctx.allowPrivateNetwork); if (no) return no; } catch { /* not an address */ } }
+        if (href && action === "click") { try { const no = refused(new URL(href), ctx, tab.own); if (no) return no; } catch { /* not an address */ } }
         if ("ref" in at && action === "click") await tab.click(at.ref);
         else {
           const p = await spot(at);
@@ -308,11 +322,11 @@ export const browser: Tool = {
       } else if (action === "screenshot") {
         const box = a.ref !== undefined ? await tab.box(await numbered()) : undefined;
         // A picture goes only to a model that can see; any other gets the page in words.
-        if (ctx.vision === true && ctx.show) {
+        if (ctx.vision !== false && ctx.show) {
           const shot = await shoot(tab, box);
           ctx.show({ type: "image", mime: "image/jpeg", data: shot.data });
           keepPicture(ctx, "browser", Buffer.from(shot.data, "base64"), "image/jpeg", "jpg");
-          return `Screenshot of ${tab.url} (${shot.bytes} bytes), shown to you in the next message.`;
+          return `Screenshot of ${tab.url} (${shot.bytes} bytes), shown to you in the next message.${ctx.vision ? "" : `\n${await describeView(tab)}`}`;
         }
         return out(said("This model cannot see pictures, so this is the page in words.", await describeView(tab)));
       } else if (action === "console") {

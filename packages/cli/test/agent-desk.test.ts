@@ -43,7 +43,8 @@ function rig(busy = (_name: string): boolean => false, conversations: Conversati
   const turnCancels: [string, string][] = [];
   const handed: { to: string; text: string; qid: string; mode: "plan" | "usual" | undefined }[] = [];
   const stopped: string[] = [], toPerson: string[] = [], said: EngineEvent[] = [], senders = new Map<string, string[]>(), origins = new Map<string, PromptFrom[]>();
-  const running = (name: string): RunningAgent => ({ prompt: ({ text, mode, qid, from }) => { handed.push({ to: name, text, qid, mode }); prompts.set(name, [...prompts.get(name) ?? [], text]); planned.set(name, [...planned.get(name) ?? [], mode === "plan"]); senders.set(name, [...senders.get(name) ?? [], from.name]); origins.set(name, [...origins.get(name) ?? [], from]); }, stop: (cancel) => { stopped.push(name); if (cancel) cancelled.push(name); }, busy: () => busy(name) });
+  const answering = new Set<string>();
+  const running = (name: string): RunningAgent => ({ prompt: ({ text, mode, qid, from }) => { handed.push({ to: name, text, qid, mode }); prompts.set(name, [...prompts.get(name) ?? [], text]); planned.set(name, [...planned.get(name) ?? [], mode === "plan"]); senders.set(name, [...senders.get(name) ?? [], from.name]); origins.set(name, [...origins.get(name) ?? [], from]); const id = desk.find(name)?.id; if (id && !busy(name) && !answering.has(id)) { answering.add(id); desk.turnTook(id, [qid]); } }, stop: (cancel) => { answering.delete(desk.find(name)?.id ?? name); stopped.push(name); if (cancel) cancelled.push(name); }, busy: () => busy(name) });
   const memory = (conversation: string) => memoryPathsFor(join(dir, "work"), dir, conversation);
   const desk = new AgentDesk({
     profiles, teams, memory, conversations: () => conversations, say: (e) => said.push(e), ...(away ? { away } : {}), ...extra, named: (id, name) => { titles.push([id, name]); ensure(id, name); },
@@ -55,6 +56,8 @@ function rig(busy = (_name: string): boolean => false, conversations: Conversati
       cancel: (id, kind) => { turnCancels.push([id, kind]); },
     },
   });
+  const turnEnded = desk.turnEnded.bind(desk);
+  desk.turnEnded = (id, ...how) => { answering.delete(id); turnEnded(id, ...how); };
   const as = (who: string | Caller) => {
     const control = desk.controlFor(typeof who === "string" ? { id: who, person: false } : who);
     const act = (r: AgentRequest): string => { const out = control.act(r); if (typeof out !== "string") throw new Error("this act goes to another computer: use actAway"); return out; };
@@ -229,7 +232,7 @@ describe("a conversation is an agent", () => {
     r.add({ id: "s2", name: "Joko", soul: "Writes tests." });
     r.add({ id: "s9", name: "Rio", soul: "Leads." });
     expect(r.desk.view().items.map((a) => [a.id, a.name, a.soul])).toEqual([["s1", "FARHAN", ""], ["s2", "JOKO", "Writes tests."], ["s3", "Untitled conversation", ""], ["s9", "Rio", "Leads."]]);
-    expect(r.person.list()).toContain("FARHAN: off");
+    expect(r.person.list()).toContain("FARHAN: asleep, a message wakes it");
   });
   test("the person's open conversation speaks as that agent, with the person's rights, and the answer comes back into it", () => {
     const r = rig(undefined, [{ id: "s1", title: "FARHAN" }, { id: "s2", title: "JOKO" }], undefined, ["s2"]);
@@ -250,8 +253,8 @@ describe("a conversation is an agent", () => {
     const away: Away = { list: async () => [], names: async () => new Map(), here: async () => "Ana\u2019s MacBook Air", message: async () => ({ ok: true, msg: "" }), request: async () => ({ ok: true, msg: "" }) };
     const r = rig(undefined, [{ id: "s-gibran", title: "GIBRAN" }, { id: "s-jarvis", title: "JARVIS" }], undefined, ["s-gibran", "s-jarvis"], away);
     const gibran = r.as({ id: "s-gibran", person: true });
-    expect(await gibran.actAway({ action: "list" })).toContain("JARVIS on Ana\u2019s MacBook Air: off");
-    for (const to of ["JARVIS on Ana's MacBook Air: off", "JARVIS on Ana\u2019s MacBook Air: off", "jarvis on ana's macbook air", "JARVIS: off", "JARVIS (in web): on, working"]) {
+    expect(await gibran.actAway({ action: "list" })).toContain("JARVIS on Ana\u2019s MacBook Air: asleep, a message wakes it");
+    for (const to of ["JARVIS on Ana's MacBook Air: off", "JARVIS on Ana\u2019s MacBook Air: off", "jarvis on ana's macbook air", "JARVIS: off", "JARVIS (in web): on, working", "JARVIS: working", "JARVIS: ready", "JARVIS on Ana's MacBook Air: asleep, a message wakes it"]) {
       expect([to, await gibran.actAway({ action: "wake", to, text: `what animal do I love, ${to}?` })]).toEqual([to, "Sent to JARVIS."]);
     }
     expect(await gibran.actAway({ action: "wake", to: "ZORRO on Ana's MacBook Air: off", text: "x" })).toContain("The agents are: GIBRAN, JARVIS");
@@ -293,7 +296,7 @@ describe("a conversation is an agent", () => {
     const away: Away = { list: async () => [], names: async () => new Map(), here: async () => "Ana's MacBook Air", message: async () => ({ ok: true, msg: "" }), request: async () => ({ ok: true, msg: "" }) };
     const r = rig(undefined, [{ id: "s-fiki", title: "FIKI" }, { id: "s-diki", title: "DIKI" }], undefined, ["s-diki"], away);
     const fiki = r.as({ id: "s-fiki", person: true });
-    expect(await fiki.actAway({ action: "list" })).toContain("DIKI on Ana's MacBook Air: off");
+    expect(await fiki.actAway({ action: "list" })).toContain("DIKI on Ana's MacBook Air: asleep, a message wakes it");
     for (const to of ["DIKI on Ana's MacBook Air", "diki on ana's macbook air", "DIKI", "  diki "]) expect([to, await fiki.actAway({ action: "wake", to, text: `HI ${to}! FIKI says hi.` })]).toEqual([to, "Sent to DIKI."]);
     expect(await fiki.actAway({ action: "message", to: "DIKI on Ana's MacBook Air", text: "and once more" })).toBe("Sent to DIKI.");
     expect(r.prompts.get("s-diki")?.[0]).toBe(f("FIKI", "message", "HI DIKI on Ana's MacBook Air! FIKI says hi."));
@@ -713,9 +716,9 @@ describe("agents on the account's other computers", () => {
       request: async () => ({ ok: false, msg: "no" }),
     };
     const r = rig(undefined, [{ id: "s1", title: "JOKO" }], undefined, [], away);
-    expect(await r.person.actAway({ action: "list" })).toBe("JOKO on Here: off\nJOKO on Mac: on\nAna on HP: off\nPC: not reachable");
+    expect(await r.person.actAway({ action: "list" })).toBe("JOKO on Here: asleep, a message wakes it\nJOKO on Mac: ready\nAna on HP: asleep, a message wakes it\nPC: not reachable");
     reachable = false;
-    expect(await r.person.actAway({ action: "list" })).toBe("JOKO on Here: off\nJOKO on Mac: on\nAna on HP: not reachable\nPC: not reachable");
+    expect(await r.person.actAway({ action: "list" })).toBe("JOKO on Here: asleep, a message wakes it\nJOKO on Mac: ready\nAna on HP: not reachable\nPC: not reachable");
     const joko = r.as({ id: "s1", person: true });
     expect(await joko.actAway({ action: "message", to: "joko on mac", text: "hi" })).toBe("Sent to JOKO.");
     expect(await joko.actAway({ action: "message", to: "Ana", text: "hello" })).toBe("Sent to Ana.");
@@ -786,6 +789,18 @@ describe("agents on the account's other computers", () => {
     await until(() => held === 1 && here.desk.view().items.find((a) => a.name === "Mia on Mac")?.on === false);
     await new Promise((settled) => setImmediate(settled));
     expect(here.desk.view().items.find((a) => a.name === "Mia on Mac")).toMatchObject({ on: false, busy: false });
+  });
+
+  test("an answer given in the middle of the turn is the one answer another computer gets; the closing words are not sent as a second one", async () => {
+    const { here, mac } = pair();
+    const rio = here.add({ name: "Rio", soul: "x" }), mia = mac.add({ name: "Mia", soul: "y" });
+    const got: string[] = [], receive = here.desk.receive.bind(here.desk);
+    here.desk.receive = async (m, from) => { got.push(m.text); return receive(m, from); };
+    await here.as(rio.id).actAway({ action: "message", to: "Mia", text: "2 plus 2?" });
+    expect(await mac.as(mia.id).actAway({ action: "message", to: "Rio on Here", text: "4" })).toBe("Sent to Rio on Here.");
+    mac.desk.turnEnded(mia.id, "I sent the answer: 4");
+    await new Promise((settled) => setImmediate(settled));
+    expect(got).toEqual(["4"]);
   });
 
   test("a list read before a newer state push never overwrites that push when it lands late", async () => {

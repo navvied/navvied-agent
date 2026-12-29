@@ -333,9 +333,11 @@ describe("working through the Codex program", () => {
 
   test("compact and load are explained, and closing during a run stops it", async () => {
     const r = rig();
+    r.engine.handle({ cmd: "checkpoints" });
+    expect(r.events.at(-1)).toMatchObject({ ev: "error", msg: expect.stringContaining("keeps no checkpoints") });
     r.engine.handle({ cmd: "compact" });
     r.engine.handle({ cmd: "load", id: "x" });
-    expect(r.events.filter((e) => e.ev === "error")).toHaveLength(2);
+    expect(r.events.filter((e) => e.ev === "error")).toHaveLength(3);
     r.engine.handle(prompt("slow"));
     await new Promise((res) => setTimeout(res, 300));
     r.engine.close();

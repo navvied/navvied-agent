@@ -28,7 +28,7 @@ function desk(dir: string, o: { away?: Away; now?: () => number; retryMs?: reado
   const at = new AgentDesk({
     profiles, teams: new TeamBook(join(dir, "teams")), conversations: () => conversations, say: (e) => { said.push(e); }, noted: never, stateRetryMs: o.retryMs ?? [], watch: (computers) => { watched.push([...computers]); },
     book: new DeskBook(join(dir, "under-way.json"), never), ...(o.away ? { away: o.away } : {}), ...(o.now ? { now: o.now } : {}),
-    host: { start: (a) => ({ prompt: (m) => { handed.push({ ...m, to: a.name }); busy.add(a.name); }, stop: () => { busy.delete(a.name); }, busy: () => busy.has(a.name) }), toPerson: (text) => { toPerson.push(text); } },
+    host: { start: (a) => ({ prompt: (m) => { handed.push({ ...m, to: a.name }); if (!busy.has(a.name)) { busy.add(a.name); at.turnTook(a.id, [m.qid]); } }, stop: () => { busy.delete(a.name); }, busy: () => busy.has(a.name) }), toPerson: (text) => { toPerson.push(text); } },
   });
   const act = (name: string, r: Parameters<ReturnType<AgentDesk["controlFor"]>["act"]>[0]) => at.controlFor({ id: idOf(name), person: false }).act(r);
   return {

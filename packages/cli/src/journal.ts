@@ -1,7 +1,7 @@
 import { writeAtomically } from "@navvied/engine";
 import { existsSync, readFileSync, readdirSync, rmSync, statSync, utimesSync } from "node:fs";
 import { join } from "node:path";
-import { hideInItems, hideSecrets, type Message } from "@navvied/engine";
+import type { Message } from "@navvied/engine";
 import { helperAt, historyStepOf, type EngineEvent, type HistoryItem, type HistoryStep, type SessionInfo } from "@navvied/protocol";
 
 const SAFE_ID = /^[A-Za-z0-9_-]{1,80}$/;
@@ -33,7 +33,7 @@ const withTheirHelpers = (all: readonly HistoryItem[], from: number, end: number
 
 export const titleOf = (items: readonly HistoryItem[]): string => {
   const first = items.find((i) => i.k === "user");
-  const line = first ? hideSecrets(first.text).replace(/\s+/g, " ").trim() : "";
+  const line = first ? first.text.replace(/\s+/g, " ").trim() : "";
   return line.length > 60 ? `${line.slice(0, 59)}…` : line || "Conversation";
 };
 
@@ -85,7 +85,7 @@ export class Journal {
     try {
       const data = JSON.parse(readFileSync(join(this.dir, `${id}.json`), "utf8")) as Kept;
       if (!Array.isArray(data.items)) return false;
-      this.#write(newId, hideInItems(data.items), { ...(textOrNot(data.project) ? { project: data.project as string } : {}) });
+      this.#write(newId, data.items, { ...(textOrNot(data.project) ? { project: data.project as string } : {}) });
       return true;
     } catch { return false; }
   }

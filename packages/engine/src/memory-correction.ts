@@ -1,4 +1,4 @@
-import { hideSecrets } from "./redact.ts";
+import { holdsSecret } from "./redact.ts";
 
 const TOKEN = /([\p{L}\p{N}_@/-]+(?:\.[\p{L}\p{N}_@/-]+)*)/u;
 const NEAR = "[\\p{L}\\p{N}_@/-]";
@@ -16,7 +16,7 @@ function oneTokenChanged(wasLine: string, line: string): Changed | undefined {
   return differ.length === 1 && differ[0]! % 2 === 1 ? { was: was[differ[0]!]!, now: now[differ[0]!]!, line } : undefined;
 }
 
-const safe = (text: string): boolean => hideSecrets(text) === text;
+const safe = (text: string): boolean => !holdsSecret(text);
 
 export function correctedFact(fact: string, wasLine: string, lines: readonly string[]): string | undefined {
   if (lines.includes(wasLine)) return undefined;

@@ -72,6 +72,7 @@ export class OllamaProvider implements Provider {
         const entry: ToolCall = { id: `call_${reply.calls.length + 1}_${Math.random().toString(36).slice(2, 8)}`, name, arguments: JSON.stringify(call.function?.arguments ?? {}) };
         reply.calls.push(entry);
         on.toolStarted(entry.id, name);
+        on.toolWritten?.(entry);
       }
       if (chunk.done) {
         reply.finish = String(chunk.done_reason ?? "stop");

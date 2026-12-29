@@ -69,7 +69,7 @@ function numbered(content: string, offset: number, limit: number): string {
   if (offset > lines.length) return `The file has ${lines.length} lines; offset ${offset} is past the end.`;
   const shown = lines.slice(offset - 1, offset - 1 + limit).map((l, i) => gutter(offset + i, l)).join("\n");
   const rest = lines.length - (offset - 1 + limit);
-  return clip(shown + (rest > 0 ? `\n… [${rest} more lines — raise offset to continue]` : ""));
+  return shown + (rest > 0 ? `\n… [${rest} more lines — raise offset to continue]` : "");
 }
 
 async function picture(path: string, bytes: Buffer, ctx: ToolContext): Promise<string | undefined> {
@@ -117,7 +117,7 @@ export const read: Tool = {
       if (!w) return `Error: ${path} looks binary.`;
       ctx.files?.saw(path, await hashFile(path));
       if (!w.lines.length) return `The file has fewer than ${offset} lines.`;
-      return clip(w.lines.map((l, i) => gutter(offset + i, l)).join("\n") + (w.more ? `\n… [more lines follow — raise offset to ${offset + w.lines.length} to continue]` : ""));
+      return (w.lines.map((l, i) => gutter(offset + i, l)).join("\n") + (w.more ? `\n… [more lines follow — raise offset to ${offset + w.lines.length} to continue]` : ""));
     }
     const bytes = readFileSync(path);
     if (!document && ext !== ".ipynb" && (IMAGES.has(ext) || !storedAs(bytes))) { const shown = await picture(path, bytes, ctx); if (shown) { seen(bytes); return shown; } }

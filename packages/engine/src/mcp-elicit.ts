@@ -115,7 +115,7 @@ export interface ElicitDeps {
   /** Waits for the person's answers, one list per question; nothing when nobody answered (the window was closed, the turn stopped, no time). */
   ask(questions: QuestionItem[], signal: AbortSignal, server: string): Promise<string[][] | undefined>;
   attended(): boolean;
-  /** The person typed this in a field that holds a secret: it is hidden from now on wherever it would be shown. */
+  /** The person typed this in a field that holds a secret: it is covered from now on wherever it would be shown. */
   secret(value: string): void;
 }
 

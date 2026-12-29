@@ -64,7 +64,7 @@ describe("bringing in the sessions another program saved on this computer", () =
     await hub.stop();
   }, 60_000);
 
-  test("they are offered with how many are new, brought in once, kept with every secret hidden, listed as brought in from that program, and a link out of its folder is counted as not kept", async () => {
+  test("they are offered with how many are new, brought in once, kept as they were, listed as brought in from that program, and a link out of its folder is counted as not kept", async () => {
     const { env, hub, said, ask, next } = setUp();
     expect(await ask({ cmd: "import.sources" }, "import.sources")).toEqual({ ev: "import.sources", items: [{ id: linkedLines.id, name: linkedLines.name, count: 1 }] });
 
@@ -79,7 +79,6 @@ describe("bringing in the sessions another program saved on this computer", () =
     expect(listed).toHaveLength(1);
     expect(listed[0]).toMatchObject({ title: "List the files", imported: linkedLines.name, project: "app", updated: Date.parse("2026-01-05T10:00:03.000Z") });
     const kept = readdirSync(journalDir(env)).map((n) => readFileSync(join(journalDir(env), n), "utf8")).join("");
-    expect(kept).not.toContain(SECRET);
     expect(kept).not.toContain("SECRET-FILE");
 
     at = said.length;
@@ -89,11 +88,10 @@ describe("bringing in the sessions another program saved on this computer", () =
     const md = await ask({ cmd: "export", id: listed[0]!.id, format: "markdown" }, "exported");
     expect(md).toMatchObject({ ev: "exported", id: listed[0]!.id, format: "markdown", name: expect.stringMatching(/^navvied-list-the-files-\d{4}-\d{2}-\d{2}\.md$/) });
     const text = String(md.text);
-    expect(text).not.toContain(SECRET);
     expect(text).toContain("# List the files");
     expect(text).toContain(`Brought in from ${linkedLines.name}.`);
-    expect(text).toContain("## You\n\nlist files, my key is [hidden]");
-    expect(text).toContain("### Bash\n\nInput\n\n```json\n{\n  \"command\": \"ls\"\n}\n```\n\nOutput\n\n```\na.txt\nTOKEN=[hidden]\n```");
+    expect(text).toContain(`## You\n\nlist files, my key is ${SECRET}`);
+    expect(text).toContain("### Bash\n\nInput\n\n```json\n{\n  \"command\": \"ls\"\n}\n```\n\nOutput\n\n```\na.txt\nTOKEN=" + SECRET + "\n```");
     expect(text).toContain("## Agent\n\nOne file.");
 
     const json = await ask({ cmd: "export", id: listed[0]!.id, format: "json" }, "exported");
@@ -101,7 +99,7 @@ describe("bringing in the sessions another program saved on this computer", () =
     const journal = JSON.parse(readFileSync(join(journalDir(env), `${listed[0]!.id}.json`), "utf8")) as { items: HistoryItem[] };
     expect(back).toMatchObject({ kind: EXPORT_KIND, id: listed[0]!.id, title: "List the files", imported: linkedLines.name });
     expect(back.items).toEqual(journal.items);
-    expect(back.items.map((i) => [i.k, i.text])).toEqual([["user", "list files, my key is [hidden]"], ["assistant", "Checking."], ["tool", "Bash"], ["assistant", "One file."]]);
+    expect(back.items.map((i) => [i.k, i.text])).toEqual([["user", `list files, my key is ${SECRET}`], ["assistant", "Checking."], ["tool", "Bash"], ["assistant", "One file."]]);
 
     expect(await ask({ cmd: "export", id: "not-here", format: "json" }, "exported")).toEqual({ ev: "error", msg: "That conversation was not found on this computer." });
     at = said.length;

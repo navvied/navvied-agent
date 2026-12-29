@@ -68,6 +68,7 @@ export class ChatCompletionsProvider implements Provider {
     const reply: ModelReply = { content: "", calls: [], finish: "" };
     const calls = new Map<number, ToolCall>();
     const announced = new Set<number>();
+    let writing = 0;
     for await (const data of sseData(res.body)) {
       let json: any;
       try { json = JSON.parse(data); } catch { continue; }
@@ -80,6 +81,7 @@ export class ChatCompletionsProvider implements Provider {
       if (typeof delta.content === "string" && delta.content) { reply.content += delta.content; on.text(delta.content); }
       for (const tc of delta.tool_calls ?? []) {
         const index: number = tc.index ?? 0;
+        if (index !== writing) { const written = calls.get(writing); if (written) on.toolWritten?.(written); writing = index; }
         const call = calls.get(index) ?? { id: tc.id || `call_${calls.size + 1}_${Math.random().toString(36).slice(2, 8)}`, name: "", arguments: "" };
         if (tc.id) call.id = tc.id;
         if (tc.function?.name) call.name += tc.function.name;

@@ -6,7 +6,6 @@ import { isAbsolute, join, relative, resolve } from "node:path";
 import { groupAlive, usesProcessGroups } from "../platform.ts";
 import { killFamily } from "../process-table.ts";
 import { OutputText } from "../output-text.ts";
-import { Redactor } from "../redact.ts";
 import { expandHome, followed, homeFrom } from "../where.ts";
 import { handChild, handStdio, type Hand } from "../sandbox/handshake.ts";
 
@@ -31,11 +30,39 @@ export const MAX_OUTPUT = 30_000;
 
 export const outputBudget = (window: number | undefined): number => Math.min(MAX_OUTPUT, Math.max(6_000, Math.round((window ?? 200_000) * 0.12)));
 
+export const READ_MOST = 60_000;
+const READ_SHARE = 0.5;
+export const readBudget = (window: number | undefined): number => Math.min(READ_MOST, Math.max(6_000, Math.round((window ?? 200_000) * READ_SHARE)));
 const HEAD_SHARE: Record<string, number> = { Read: 0.7, Bash: 0.3 };
+const LAST_NUMBERED = /(?:^|\n) *(\d+)\t[^\n]*$/;
+
+function firstWholeLines(text: string, budget: number): string | undefined {
+  const head = text.slice(0, text.lastIndexOf("\n", budget)), last = LAST_NUMBERED.exec(head);
+  return last ? `${head}\n[shown up to line ${last[1]}: go on with offset ${Number(last[1]) + 1}]` : undefined;
+}
 
 export function withinBudget(tool: string, text: string, window: number | undefined): string {
-  const budget = outputBudget(window);
+  return cutTo(tool, text, tool === "Read" ? readBudget(window) : outputBudget(window));
+}
+
+const NEVER_SHORTER_THAN = 2_000, TOGETHER_LEAST = 12_000, TOGETHER_MOST = 200_000;
+export const togetherBudget = (window: number | undefined): number => Math.min(TOGETHER_MOST, Math.max(TOGETHER_LEAST, window ?? TOGETHER_MOST));
+
+export function withinTogether(results: readonly { tool: string; text: string }[], budget: number): string[] {
+  let left = budget, share = Infinity;
+  const lengths = results.map((r) => r.text.length).sort((a, b) => a - b);
+  for (const [i, length] of lengths.entries()) {
+    const fair = Math.floor(left / (lengths.length - i));
+    if (length > fair) { share = Math.max(NEVER_SHORTER_THAN, fair); break; }
+    left -= length;
+  }
+  return results.map(({ tool, text }) => (text.length > share ? cutTo(tool, text, share) : text));
+}
+
+function cutTo(tool: string, text: string, budget: number): string {
   if (text.length <= Math.ceil(budget * 1.25)) return text;
+  const lines = tool === "Read" ? firstWholeLines(text, budget) : undefined;
+  if (lines) return lines;
   return `${clip(text, budget, HEAD_SHARE[tool] ?? 0.5)}\n[the result was cut to fit: ask for less (a narrower pattern, a path or glob, offset and limit)]`;
 }
 
@@ -84,7 +111,6 @@ export class Capture {
   #tail = "";
   #total = 0;
   #fd: number | undefined;
-  #safe: Redactor | undefined;
   file: string | undefined;
   cut = false;
   #written = 0;
@@ -98,7 +124,7 @@ export class Capture {
       if (this.#total > this.whole) this.#overflow();
       return;
     }
-    this.#write(this.#safe!.push(text));
+    this.#write(text);
     this.#tail = (this.#tail + text).slice(-KEEP_TAIL);
   }
 
@@ -107,8 +133,7 @@ export class Capture {
     try {
       this.file = join(mkdtempSync(join(tmpdir(), "navvied-output-")), "output.txt");
       this.#fd = openSync(this.file, "w", 0o600);
-      this.#safe = new Redactor();
-      this.#write(this.#safe.push(all));
+      this.#write(all);
     } catch { this.file = undefined; this.#fd = undefined; this.#head = all.slice(0, KEEP_HEAD) + all.slice(-KEEP_TAIL); return; }
     this.#head = all.slice(0, KEEP_HEAD);
     this.#tail = all.slice(-KEEP_TAIL);
@@ -124,7 +149,6 @@ export class Capture {
 
   close(): void {
     if (this.#fd === undefined) return;
-    this.#write(this.#safe!.end());
     try { closeSync(this.#fd); } catch { }
     this.#fd = undefined;
     this.#head = `${this.#head}\n${this.#tail}`; this.#tail = "";

@@ -720,7 +720,8 @@ describe("a website that asks to be let in, instead of being handed a token", ()
     expect(JSON.stringify(dev.events)).not.toContain(key);
     expect((await dev.removed(list[0]!.id)).ev).toBe("devices");
     expect((await fetch(`${base}/api/info`, { headers: { authorization: `Bearer ${key}` } })).status).toBe(401);
-    expect((await dev.removed(list[0]!.id)).failed).toBe(list[0]!.id);
+    dev.send({ cmd: "devices.remove", id: list[0]!.id });
+    await until(() => dev.of("devices").some((e) => e.failed === list[0]!.id));
     dev.close();
   });
 });

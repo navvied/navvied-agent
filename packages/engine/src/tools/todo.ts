@@ -45,7 +45,7 @@ export const staleNote = (steps: number): string => `[Reminder: your task list h
 export const todo: Tool = {
   name: TODO_TOOL_NAME,
   readOnly: true,
-  /** For every model with room for it; a small one is spared its text. */
+  keepsState: true,
   offeredWhen: ({ small }) => !small,
   description: "Your checklist for multi-step work, shown to the person. It is not the result: do the steps. Send the whole list each time, exactly one item in_progress, completed as soon as done.",
   parameters: {

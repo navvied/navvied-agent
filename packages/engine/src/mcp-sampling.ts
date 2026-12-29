@@ -1,6 +1,6 @@
 /**
  * `sampling/createMessage`: a connected program asks for one completion of the model this conversation uses. It runs with no tools and none of
- * the conversation, the program's words are framed as text from outside, secrets are hidden on the way in and out, and the size and the number of
+ * the conversation, the program's words are framed as text from outside, keys are covered on the way in and out, and the size and the number of
  * requests are limited. Unless the person's configuration says `allow` for that server, every request is asked about first.
  */
 import type { ApprovalOption } from "@navvied/protocol";
@@ -28,7 +28,7 @@ export interface SamplingDeps {
   /** The person set the mode that asks nothing. */
   bypass(): boolean;
   approve(ask: { title: string; options: ApprovalOption[]; tool: string }): Promise<{ optionId: string }>;
-  /** The text with secrets hidden. */
+  /** The text with its keys covered. */
   hide(text: string): string;
 }
 

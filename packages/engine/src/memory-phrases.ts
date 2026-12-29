@@ -1,6 +1,6 @@
 import { ENGLISH, MEMORY_WORDS, type Phrases } from "./memory-words.ts";
 import type { Scope } from "./memory.ts";
-import { escaped } from "./text-match.ts";
+import { escaped, fold } from "./text-match.ts";
 
 const LETTER = "\\p{L}\\p{M}\\p{N}";
 
@@ -82,3 +82,11 @@ export function withoutFiller(note: string): string {
   }
   return out;
 }
+
+const CASELESS = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
+const WORD_GOES_ON = new RegExp(`[${LETTER}]`, "u");
+const AGENT_NAMED = [ENGLISH, ...Object.values(MEMORY_WORDS)].flatMap((words) => words.agent).map((phrase) => fold(phrase));
+export const namesTheAgent = (text: string): boolean => {
+  const said = fold(text).trim();
+  return AGENT_NAMED.some((phrase) => said.startsWith(phrase) && (CASELESS.test(phrase) || !WORD_GOES_ON.test(said.charAt(phrase.length))));
+};

@@ -259,16 +259,17 @@ describe("pictures", () => {
     expect(fake.calls("Page.captureScreenshot")[0]!.params.clip).toMatchObject({ x: 400, width: 50, height: 20, scale: 1 });
   });
 
-  test("a model that cannot see, or that is not known to, is given words and no picture is taken", async () => {
+  test("a model that cannot see is given words; one that is not known to is given the picture and the words", async () => {
     await open();
     fake.answers = (x) => (x.includes("document.activeElement") ? { title: "Shop", url: HOME, w: 1280, h: 900, y: 0, total: 900, links: 1, buttons: 1, fields: 2, images: 0, alts: [], headings: ["Welcome to the shop"], focus: "" } : undefined);
-    for (const vision of [false, undefined]) {
-      const out = await run({ action: "screenshot" }, { ...(vision === undefined ? {} : { vision }) });
-      expect(out).toContain("cannot see pictures");
-      expect(out).toContain("Page: Shop");
-    }
-    expect(shown).toHaveLength(0);
-    expect(fake.calls("Page.captureScreenshot")).toHaveLength(0);
+    const words = await run({ action: "screenshot" }, { vision: false });
+    expect(words).toContain("cannot see pictures");
+    expect(words).toContain("Page: Shop");
+    expect([shown.length, fake.calls("Page.captureScreenshot").length]).toEqual([0, 0]);
+    const both = await run({ action: "screenshot" });
+    expect(both).toContain("shown to you in the next message");
+    expect(both).toContain("Page: Shop");
+    expect(shown).toHaveLength(1);
   });
 });
 
@@ -418,14 +419,6 @@ describe("a login the person gave", () => {
     expect(out).not.toContain(SECRET);
   });
 
-  test("a page that shows the value back does not show it to the model", async () => {
-    fake.site("https://bank.test/login", { ...LOGIN, ax: [["textbox", "Password", { node: 2, value: SECRET }], ["StaticText", `Your password ${SECRET} is wrong`]] });
-    const out = await open("https://bank.test/login", { credentials: named("https://bank.test") });
-    expect(out).not.toContain(SECRET);
-    expect(out).toContain("[hidden]");
-    expect(await run({ action: "eval", text: "1" }, { credentials: named("https://bank.test") })).not.toContain(SECRET);
-  });
-
   test("a page that is not the one named gets nothing: a redirect, another port, another scheme", async () => {
     for (const where of ["https://evil.test/login", "https://bank.test:8443/login", "http://bank.test/login"]) {
       fake.site(where, LOGIN);
@@ -554,7 +547,7 @@ describe("keys, choices and the rest of the page's controls", () => {
 
   test("local addresses are refused unless the host allows them", async () => {
     expect(await run({ action: "open", url: "http://localhost:1/" }, { priv: false })).toContain("not allowed");
-    expect(await run({ action: "open", url: "file:///etc/passwd" })).toContain("only http(s)");
+    expect(await run({ action: "open", url: "file:///etc/passwd" })).toContain("only web addresses and the files of the working folder");
     expect(await run({ action: "open", url: "not a url" })).toContain("not a valid address");
   });
 

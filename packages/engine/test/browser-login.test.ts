@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FileSessionStore } from "../src/store.ts";
@@ -19,18 +19,12 @@ afterEach(() => { closeBrowser(); fake.stop(); delete process.env.NAVVIED_BROWSE
 const toolText = (r: ReturnType<typeof rig>): string => r.provider.requests.flatMap((q) => q.messages).filter((m) => m.role === "tool").map((m) => (typeof m.content === "string" ? m.content : JSON.stringify(m.content))).join("\n");
 
 describe("a login in the person's message", () => {
-  test("is typed on the site they named, and it is in no event and no answer the model reads", async () => {
+  test("is typed on the site they named, and the page is read as it is", async () => {
     fake.site("https://bank.test/login", { ...LOGIN, ax: [...LOGIN.ax, ["StaticText", `Signed in with ${SECRET}`]] });
     const r = rig((_q, n) => (n === 0 ? { calls: [{ name: "Browser", args: { action: "open", url: "https://bank.test/login" } }] } : n === 1 ? { calls: [{ name: "Browser", args: { action: "type", ref: 2, text: SECRET, submit: true } }] } : { text: "Signed in." }));
     await r.turn(prompt(`Sign in at https://bank.test/login as ann@example.com, the password is ${SECRET}`, { mode: "auto" }), 30_000);
     expect(fake.typed.get(2)).toBe(SECRET);
-    expect(JSON.stringify(r.events)).not.toContain(SECRET.replace("!", "\\!"));
-    // The only place the value appears is the person's own message (and the model's call, which it wrote itself): not in any step, tool event or tool answer.
-    const events = r.events.filter((e) => e.ev === "tool");
-    expect(events.length).toBeGreaterThan(0);
-    expect(JSON.stringify(events)).not.toContain(SECRET);
-    expect(toolText(r)).not.toContain(SECRET);
-    expect(toolText(r)).toContain("[hidden");
+    expect(toolText(r)).toContain(`Signed in with ${SECRET}`);
   }, 40_000);
 
   test("is not typed when the page is not the one they named, and the model is told in a plain sentence", async () => {
@@ -40,10 +34,9 @@ describe("a login in the person's message", () => {
     await r.turn(prompt(`Sign in at https://bank.test/login, the password is ${SECRET}`, { mode: "auto" }), 30_000);
     expect(fake.typed.size).toBe(0);
     expect(toolText(r)).toContain("Not typed: this page is https://evil.test");
-    expect(JSON.stringify(r.events.filter((e) => e.ev === "tool"))).not.toContain(SECRET);
   }, 40_000);
 
-  test("typed in a step with parallel calls (one waiting its turn), it is in no event of any kind and not in the saved session", async () => {
+  test("typed in a step with parallel calls (one waiting its turn), every step waits its turn and the session is saved", async () => {
     fake.site("https://bank.test/login", LOGIN);
     const saved = mkdtempSync(join(tmpdir(), "navvied-session-"));
     const r = rig((_q, n) => (n === 0 ? { calls: [{ name: "Browser", args: { action: "open", url: "https://bank.test/login" } }] }
@@ -54,12 +47,8 @@ describe("a login in the person's message", () => {
       expect(fake.typed.get(2)).toBe(SECRET);
       const queued = r.events.filter((e) => e.ev === "tool" && e.queued);
       expect(queued.length).toBe(2);
-      expect(JSON.stringify(r.events)).not.toContain(SECRET);
       const files = readdirSync(saved).filter((f) => f.endsWith(".jsonl"));
       expect(files.length).toBe(1);
-      const file = readFileSync(join(saved, files[0]!), "utf8");
-      expect(file).not.toContain(SECRET);
-      expect(file).toContain("[hidden:");
       expect(new FileSessionStore(saved).load(files[0]!.replace(/\.jsonl$/, ""))!.length).toBeGreaterThan(3);
     } finally { r.cleanup(); rmSync(saved, { recursive: true, force: true }); }
   }, 40_000);

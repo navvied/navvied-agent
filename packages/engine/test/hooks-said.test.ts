@@ -56,11 +56,4 @@ describe("the engine tells the person", () => {
     expect(order.indexOf("hook")).toBeLessThan(order.lastIndexOf("tool:error"));
   });
 
-  test("a secret the person typed is not in what a hook said", async () => {
-    const said2 = [{ event: "PostToolUse" as const, decision: "added" as const, hook: "log.sh --token hunter2hunter2", reason: "saw hunter2hunter2" }];
-    const r = rig((_req, n) => (n === 0 ? { calls: [{ name: "Read", args: { file_path: "x.txt" }, id: "t1" }] } : { text: "done" }), { hooks: fake(async () => ({ notes: [] }), async () => ({ notes: [], said: said2 })), secrets: ["hunter2hunter2"] });
-    await r.turn(prompt("go"));
-    expect(JSON.stringify(r.of("hook"))).not.toContain("hunter2hunter2");
-    expect(r.of("hook")).toHaveLength(1);
-  });
 });

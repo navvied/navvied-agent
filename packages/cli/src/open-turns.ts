@@ -3,15 +3,15 @@ import { PERM_MODES, SESSION_KINDS, type PermMode, type PromptCommand, type Sess
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
 
-export interface OpenTurn { id: string; kind: SessionKind; folder?: string; config?: string; model?: string; mode?: PermMode; origins: string[]; at: number; crashes: number; closed?: true; helpersOnly?: true; byAnAgent?: true }
+export interface OpenTurn { id: string; kind: SessionKind; folder?: string; config?: string; mode?: PermMode; origins: string[]; at: number; crashes: number; closed?: true; helpersOnly?: true; byAnAgent?: true }
 
 export interface WaitingMessage { command: PromptCommand & { qid: string }; grant?: string; at: number }
-export interface WaitingMessages extends Pick<OpenTurn, "id" | "kind" | "folder" | "config" | "model"> { items: WaitingMessage[] }
+export interface WaitingMessages extends Pick<OpenTurn, "id" | "kind" | "folder" | "config"> { items: WaitingMessage[] }
 
 const FILE = /^(?:agent|chat)-[A-Za-z0-9_-]{1,80}\.json$/;
 const WAITING_FILE = /^(?:agent|chat)-[A-Za-z0-9_-]{1,80}\.waiting\.json$/;
-const holdsWaiting = shaped({ id: isText, kind: oneOf(...SESSION_KINDS), folder: optional(isText), config: optional(isText), model: optional(isText), items: listOf(shaped({ command: shaped({ cmd: oneOf("prompt"), text: isText, qid: isText }), grant: optional(isText), at: isNumber })) });
-const holdsTurn = shaped({ id: isText, kind: oneOf(...SESSION_KINDS), folder: optional(isText), config: optional(isText), model: optional(isText), mode: optional(oneOf(...PERM_MODES)), origins: listOf(isText), at: isNumber, crashes: isNumber, closed: optional(isFlag), helpersOnly: optional(isFlag), byAnAgent: optional(isFlag) });
+const holdsWaiting = shaped({ id: isText, kind: oneOf(...SESSION_KINDS), folder: optional(isText), config: optional(isText), items: listOf(shaped({ command: shaped({ cmd: oneOf("prompt"), text: isText, qid: isText }), grant: optional(isText), at: isNumber })) });
+const holdsTurn = shaped({ id: isText, kind: oneOf(...SESSION_KINDS), folder: optional(isText), config: optional(isText), mode: optional(oneOf(...PERM_MODES)), origins: listOf(isText), at: isNumber, crashes: isNumber, closed: optional(isFlag), helpersOnly: optional(isFlag), byAnAgent: optional(isFlag) });
 
 export class OpenTurns {
   constructor(private readonly dir: string, private readonly now: () => number = Date.now) {}

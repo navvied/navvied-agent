@@ -1,7 +1,7 @@
 import { askOf, clauseKind, corrected, speaksForOthers, withoutLead, type How } from "./memory-ask.ts";
-import { byPhrases, withoutFiller } from "./memory-phrases.ts";
+import { byPhrases, namesTheAgent, withoutFiller } from "./memory-phrases.ts";
 import { QUOTE_MARK, typedLines } from "./memory-typed.ts";
-import { holdsSecret, namesSecret, redact } from "./redact.ts";
+import { holdsSecret, namesSecret } from "./redact.ts";
 import { clean, scanText } from "./text-scan.ts";
 import type { Scope } from "./memory.ts";
 
@@ -50,7 +50,7 @@ const unitsOf = (message: string): (Unit | undefined)[] => typedLines(message).f
 type Heard = { scope: Scope; text: string };
 
 const byRules = (sentence: string): Heard | undefined =>
-  RULES.flatMap((rule) => { const m = rule.shape.exec(sentence); return m ? [{ scope: rule.scope, text: rule.say(m) }] : []; })[0] ?? byPhrases(sentence);
+  namesTheAgent(sentence) ? { scope: "conversation", text: sentence } : RULES.flatMap((rule) => { const m = rule.shape.exec(sentence); return m ? [{ scope: rule.scope, text: rule.say(m) }] : []; })[0] ?? byPhrases(sentence);
 
 function statedIn(clause: string, how: How, short: boolean): Heard | undefined {
   const kind = clauseKind(clause);
@@ -91,7 +91,7 @@ function heardAt(units: readonly (Unit | undefined)[], i: number): Found | undef
 
 function keepHeard(found: Proposal[], heard: Heard, n: number, message: string): void {
   const text = clean(withoutFiller(heard.text.replace(/\s+/g, " ").trim()));
-  if (text.length >= minOf(text) && secretFree(text, message) && !found.some((f) => f.text.toLowerCase() === text.toLowerCase())) found.push({ scope: heard.scope, text: text.charAt(0).toUpperCase() + text.slice(1), n });
+  if (text.length >= minOf(text) && secretFree(text, message) && !found.some((f) => f.text.toLowerCase() === text.toLowerCase())) found.push({ scope: namesTheAgent(text) ? "conversation" : heard.scope, text: text.charAt(0).toUpperCase() + text.slice(1), n });
 }
 
 export function extractByRules(messages: readonly { n: number; text: string }[]): Proposal[] {
@@ -110,7 +110,7 @@ export function extractByRules(messages: readonly { n: number; text: string }[])
 
 const ASK = "Read what the person said. Reply with the lasting facts about the person or their project that they stated (a preference, a convention, a name, a decision), one per line as `project: fact` or `user: fact` (user: true for every project). Skip task details, questions, secrets and anything not stated. Reply `none` when there is nothing.";
 
-export const extractInput = (messages: readonly string[]): string => redact(messages.join("\n---\n")).slice(-MODEL_INPUT);
+export const extractInput = (messages: readonly string[]): string => messages.join("\n---\n").slice(-MODEL_INPUT);
 
 export function parseProposals(reply: string): Proposal[] {
   const found: Proposal[] = [];
@@ -118,7 +118,7 @@ export function parseProposals(reply: string): Proposal[] {
     const m = /^\s*[-*]?\s*(project|user)\s*:\s*(.{8,})$/i.exec(line);
     if (!m) continue;
     const raw = m[2]!.replace(/\s+/g, " ").trim(), text = clean(raw);
-    if (eligible(raw)) found.push({ scope: m[1]!.toLowerCase() as Scope, text });
+    if (eligible(raw)) found.push({ scope: namesTheAgent(text) ? "conversation" : (m[1]!.toLowerCase() as Scope), text });
   }
   return found.slice(0, MOST_PER_TURN);
 }

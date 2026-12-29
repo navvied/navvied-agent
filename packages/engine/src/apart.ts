@@ -61,12 +61,8 @@ export class WorkApart {
 
   putDown(): void { for (const work of this.#works.values()) if (!this.#left.has(work.id)) work.closed = true; }
 
-  saved(originsOf: (work: ApartWork) => readonly string[], hide: (text: string) => string): ApartWork[] {
-    return [...this.#works.values()].map((work) => ({
-      ...work, what: hide(work.what), origins: originsOf(work),
-      ...(work.answer !== undefined ? { answer: hide(work.answer) } : {}),
-      ...(work.task ? { task: { ...work.task, prompt: hide(work.task.prompt) } } : {}),
-    }));
+  saved(originsOf: (work: ApartWork) => readonly string[]): ApartWork[] {
+    return [...this.#works.values()].map((work) => ({ ...work, origins: originsOf(work) }));
   }
 }
 

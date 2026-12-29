@@ -1,4 +1,4 @@
-import { hideInItems, hideSecrets } from "@navvied/engine";
+import { coverValues, secretsNow } from "@navvied/engine";
 import type { ExportFormat, HistoryItem } from "@navvied/protocol";
 
 export const EXPORT_KIND = "navvied-conversation";
@@ -38,9 +38,8 @@ const nameOf = (title: string, at: string, format: ExportFormat): string => {
 
 export function exportConversation(source: ExportSource, format: ExportFormat, now: Date = new Date()): Exported {
   const at = now.toISOString().slice(0, 10);
-  const safe: ExportSource = { ...source, title: hideSecrets(source.title), items: hideInItems(source.items) };
   const text = format === "markdown"
-    ? markdownOf(safe, at)
-    : `${JSON.stringify({ kind: EXPORT_KIND, version: EXPORT_VERSION, id: safe.id, title: safe.title, exported: now.toISOString(), ...(safe.project ? { project: safe.project } : {}), ...(safe.imported ? { imported: safe.imported } : {}), items: safe.items }, null, 2)}\n`;
-  return { name: nameOf(safe.title, at, format), text };
+    ? markdownOf(source, at)
+    : `${JSON.stringify({ kind: EXPORT_KIND, version: EXPORT_VERSION, id: source.id, title: source.title, exported: now.toISOString(), ...(source.project ? { project: source.project } : {}), ...(source.imported ? { imported: source.imported } : {}), items: source.items }, null, 2)}\n`;
+  return { name: nameOf(source.title, at, format), text: coverValues(text, secretsNow()) };
 }

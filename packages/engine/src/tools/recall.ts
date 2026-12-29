@@ -1,5 +1,4 @@
 import type { Tool } from "../types.ts";
-import { redact } from "../redact.ts";
 import { clip, num, str } from "./util.ts";
 
 const when = (ms: number): string => new Date(ms).toISOString().slice(0, 10);
@@ -36,15 +35,15 @@ export const recallTool: Tool = {
         used += row.length;
       }
       const next = items[end]?.n;
-      return redact(`Messages ${items[from]!.n}-${items[end - 1]!.n}${next ? ` (more: around=${next})` : ""}:\n${rows.join("\n")}`);
+      return (`Messages ${items[from]!.n}-${items[end - 1]!.n}${next ? ` (more: around=${next})` : ""}:\n${rows.join("\n")}`);
     }
     if (query) {
       const hits = await ctx.recall.search(query, limit);
       const notice = ctx.recall.notice?.();
       if (!hits.length) return `No earlier conversation mentions "${query}". Try other words, or fewer.${notice ? `\n${notice}` : ""}`;
-      return redact(hits.map((h) => `- ${h.title} (id ${h.id}, ${when(h.updated)}, message ${h.n})${h.snippet ? `: ${h.snippet}` : ""}`).join("\n")) + (notice ? `\n${notice}` : "");
+      return (hits.map((h) => `- ${h.title} (id ${h.id}, ${when(h.updated)}, message ${h.n})${h.snippet ? `: ${h.snippet}` : ""}`).join("\n")) + (notice ? `\n${notice}` : "");
     }
     const recent = ctx.recall.recent(limit);
-    return recent.length ? redact(recent.map((r) => `- ${r.title} (id ${r.id}, ${when(r.updated)})`).join("\n")) : "There are no earlier conversations yet.";
+    return recent.length ? (recent.map((r) => `- ${r.title} (id ${r.id}, ${when(r.updated)})`).join("\n")) : "There are no earlier conversations yet.";
   },
 };

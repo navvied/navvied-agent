@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, renameSync, statSync } from "node:fs";
 import { basename, extname, join } from "node:path";
 import type { BrowserNote } from "@navvied/protocol";
 import { refusal } from "../web-guard.ts";
+import { inFolder, onThisComputer, portOf } from "../own-pages.ts";
 import { Cdp } from "./cdp.ts";
 import { startGuardProxy, type GuardProxy } from "./guard-proxy.ts";
 import { launch, type Launched } from "./launch.ts";
@@ -29,6 +30,8 @@ export class Session {
   closed = false;
   /** Whether this computer may be sent to local and private addresses (the host's choice, set at each call). */
   allowPrivate = false;
+  ownFolder: string | undefined;
+  readonly #ownPorts = new Set<string>();
   /** Pages the browser opened by itself since they were last reported (a link that opens a new window). */
   opened: Tab[] = [];
   downloads: Download[] = [];
@@ -50,7 +53,7 @@ export class Session {
     try {
       if (endpoint) { s.cdp = await Cdp.connect(endpoint); }
       else {
-        s.#proxy = startGuardProxy(() => s.allowPrivate, (why, host) => { for (const t of s.tabs) t.refuse(host.toLowerCase(), why); });
+        s.#proxy = startGuardProxy((host) => s.allowPrivate || (s.#ownPorts.has(portOf(host)) && onThisComputer(host) && s.tabs.some((t) => t.own)), (why, host) => { for (const t of s.tabs) t.refuse(host.toLowerCase(), why); });
         s.#launched = await launch(chrome!, s.#proxy.port);
         s.cdp = await Cdp.connect(s.#launched.endpoint);
       }
@@ -97,7 +100,7 @@ export class Session {
   }
 
   async #adopt(sessionId: string, targetId: string, opener: string | undefined): Promise<Tab> {
-    const tab = new Tab(this.cdp, targetId, sessionId, async (url) => this.#gate(url), (note) => this.say?.(note));
+    const tab = new Tab(this.cdp, targetId, sessionId, async (url, own) => this.#gate(url, own), (note) => this.say?.(note));
     this.#byId.set(sessionId, tab);
     await tab.init();
     this.tabs.push(tab);
@@ -116,10 +119,16 @@ export class Session {
   }
 
   /** A request the page makes is let through, or failed, by the same look as the web tools make of an address; only addresses of the network are looked at. */
-  async #gate(address: string): Promise<string | undefined> {
+  async #gate(address: string, fromOwnPage: boolean): Promise<string | undefined> {
     try {
       const url = new URL(address);
-      if (url.protocol === "file:") return "files on this computer are not opened.";
+      const own = fromOwnPage && this.ownFolder !== undefined;
+      if (url.protocol === "file:") return own && inFolder(this.ownFolder!, url) ? undefined : "files on this computer are not opened.";
+      if (own && onThisComputer(url)) {
+        const why = await refusal(url, true);
+        if (!why) this.#ownPorts.add(portOf(url));
+        return why;
+      }
       return url.protocol === "http:" || url.protocol === "https:" ? await refusal(url, this.allowPrivate) : undefined;
     } catch { return "the address could not be read, so it was not loaded."; }
   }

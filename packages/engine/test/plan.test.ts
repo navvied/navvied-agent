@@ -61,6 +61,14 @@ describe("TodoWrite", () => {
     r.cleanup();
   });
 
+  test("one answer that carries many changes counts for all of them", async () => {
+    const writes = Array.from({ length: STALE_AFTER_STEPS }, (_, i) => ({ name: "Write", args: { file_path: `f${i}.txt`, content: "x" } }));
+    const r = rig((_req, n) => (n === 0 ? { calls: [{ name: "TodoWrite", args: list(["a", "in_progress"]) }] } : n === 1 ? { calls: writes } : { text: "done" }));
+    await r.turn(prompt("go", { mode: "bypass" }));
+    expect(results(r.provider.requests.at(-1)!).filter((g) => g.includes("[Reminder: your task list"))).toHaveLength(1);
+    r.cleanup();
+  });
+
   test("a finished list is never reminded about", async () => {
     const calls = [{ name: "TodoWrite", args: list(["a", "completed"]) }, ...Array.from({ length: STALE_AFTER_STEPS + 2 }, (_, i) => ({ name: "Glob", args: { pattern: `step${i}*` } }))];
     const r = rig(steps(...calls));

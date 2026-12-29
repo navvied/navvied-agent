@@ -1,6 +1,6 @@
 import { failedRequest, type Report } from "./failed-request.ts";
 import { bearerOf } from "@navvied/protocol";
-import { A2A_ERR as ERR, CARD_PATH, CARD_PATH_LEGACY, FINAL_STATES, a2aNow, agentCard, newId, redact, rpcError, rpcResult, textMessage, textOf, untrusted, type Skill, type TaskState } from "@navvied/engine";
+import { A2A_ERR as ERR, CARD_PATH, CARD_PATH_LEGACY, FINAL_STATES, a2aNow, agentCard, newId, coverKeys, rpcError, rpcResult, textMessage, textOf, untrusted, type Skill, type TaskState } from "@navvied/engine";
 import type { PromptFrom } from "@navvied/protocol";
 import type { A2aLimits } from "./a2a-config.ts";
 import type { PeerTokens } from "./a2a-tokens.ts";
@@ -84,7 +84,7 @@ export function startA2aServer(o: A2aServerOptions): A2aServer {
     return true;
   };
 
-  const words = (rec: Rec, t: string): object => ({ kind: "status-update", taskId: rec.id, contextId: rec.context, status: { state: "working", timestamp: a2aNow(now()), message: textMessage("agent", redact(t), rec.context, rec.id) }, final: false });
+  const words = (rec: Rec, t: string): object => ({ kind: "status-update", taskId: rec.id, contextId: rec.context, status: { state: "working", timestamp: a2aNow(now()), message: textMessage("agent", coverKeys(t), rec.context, rec.id) }, final: false });
   const view = (rec: Rec, withAnswer = true): object => ({
     kind: "task", id: rec.id, contextId: rec.context,
     status: { state: rec.state, timestamp: a2aNow(rec.finished ?? rec.created) },
@@ -146,11 +146,11 @@ export function startA2aServer(o: A2aServerOptions): A2aServer {
     const abort = new AbortController();
     const rec: Rec = { id: newId("task"), peer, context: ctx.id, state: "working", answer: "", created: now(), abort, done: Promise.resolve(), listen: new Set(), said: [], saidChars: 0 };
     tasks.set(rec.id, rec);
-    o.audit?.({ at: a2aNow(now()), peer, task: rec.id, what: "asked", text: redact(text).slice(0, 200) });
+    o.audit?.({ at: a2aNow(now()), peer, task: rec.id, what: "asked", text: coverKeys(text).slice(0, 200) });
     const timer = setTimeout(() => { abort.abort(); end(rec, "failed", `The task took longer than ${L.taskSeconds} seconds and was stopped.`); }, L.taskSeconds * 1000);
     timer.unref?.();
     rec.done = o.runner.run({ peer, context: ctx.id, from: fromOf(peer, message.metadata), text: untrusted("agent", text, peer), signal: abort.signal, progress: (t) => { if (t && rec.finished === undefined && rec.saidChars < L.answerChars) { rec.said.push(t); rec.saidChars += t.length; for (const f of rec.listen) f(words(rec, t)); } } })
-      .then((r) => end(rec, r.state, redact(r.text).slice(0, L.answerChars) || (r.state === "failed" ? "The task failed." : "")), () => end(rec, "failed", "The task failed."))
+      .then((r) => end(rec, r.state, coverKeys(r.text).slice(0, L.answerChars) || (r.state === "failed" ? "The task failed." : "")), () => end(rec, "failed", "The task failed."))
       .finally(() => clearTimeout(timer));
     return rec;
   };

@@ -2,7 +2,7 @@ import { appendFileSync, createReadStream, mkdirSync, readFileSync, statSync, wr
 import { dirname } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { format } from "node:util";
-import { ChildEnv, onSecretsRegistered, registerSecrets, secretsNow, spawn, type EngineLogEntry } from "@navvied/engine";
+import { ChildEnv, coverValues, onSecretsRegistered, registerSecrets, secretsNow, spawn, startedValue, type EngineLogEntry } from "@navvied/engine";
 import { engineLogPath, stateSecretFiles, type Env } from "./config.ts";
 
 const SAFE_VALUE = /^[\w.:@/-]+$/;
@@ -17,12 +17,10 @@ export function engineLogLine(entry: EngineLogEntry, at: Date): string {
   return `${at.toISOString()} ${what} ${Object.entries(fields).map(([name, value]) => `${name}=${valueOf(value)}`).join(" ")}\n`;
 }
 
-const withoutSecrets = (line: string, known: readonly string[]): string => known.reduce((text, secret) => text.split(secret).join(HIDDEN), line);
-const HIDDEN = "[hidden]";
 
-export const engineLog = (out: { write(text: string): void }, now: () => Date = () => new Date(), env: Record<string, string | undefined> = process.env) => (entry: EngineLogEntry): void => { out.write(withoutSecrets(engineLogLine(entry, now()), knownSecrets(env))); };
+export const engineLog = (out: { write(text: string): void }, now: () => Date = () => new Date(), env: Record<string, string | undefined> = process.env) => (entry: EngineLogEntry): void => { out.write(coverValues(engineLogLine(entry, now()), knownSecrets(env))); };
 
-export const redacting = (out: { write(text: string): void }, env: Env): { write(text: string): void } => ({ write: (text) => { out.write(withoutSecrets(text, knownSecrets(env))); } });
+export const redacting = (out: { write(text: string): void }, env: Env): { write(text: string): void } => ({ write: (text) => { out.write(coverValues(text, knownSecrets(env))); } });
 
 const HELD_MOST = 64 * 1024;
 export const LOG_KEPT = "NAVVIED_LOG_KEPT";
@@ -37,15 +35,13 @@ export class LineRedactor {
   #held = "";
   constructor(private readonly out: (text: string) => void, private readonly env: Env) {}
   write(text: string): void {
-    const known = knownSecrets(this.env), held = withoutSecrets(this.#held + text, known);
-    const cut = held.length > HELD_MOST ? held.length - startedSecret(held, known) : held.lastIndexOf("\n") + 1;
+    const known = knownSecrets(this.env), held = coverValues(this.#held + text, known);
+    const cut = held.length > HELD_MOST ? held.length - startedValue(held, known) : held.lastIndexOf("\n") + 1;
     this.#held = held.slice(cut);
     if (cut > 0) this.out(held.slice(0, cut));
   }
-  end(): void { if (this.#held) this.out(withoutSecrets(this.#held, knownSecrets(this.env))); this.#held = ""; }
+  end(): void { if (this.#held) this.out(coverValues(this.#held, knownSecrets(this.env))); this.#held = ""; }
 }
-
-const startedSecret = (text: string, known: readonly string[]): number => Math.max(0, ...known.map((secret) => { for (let n = Math.min(secret.length - 1, text.length); n > 0; n--) if (text.endsWith(secret.slice(0, n))) return n; return 0; }));
 
 export const secretFrame = (values: readonly string[]): string => values.map((v) => `${SECRET_MARK}${JSON.stringify(v)}\n`).join("");
 const unsealed = (line: string): string | undefined => { try { const v: unknown = JSON.parse(line); return typeof v === "string" ? v : undefined; } catch { return undefined; } };

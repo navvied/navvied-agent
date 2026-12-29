@@ -77,12 +77,12 @@ describe("a broken collaborator never takes the engine down", () => {
     r.cleanup();
   });
 
-  test("checkpoints whose git is missing or throws do not stop the work", async () => {
+  test("checkpoints whose git is missing or throws do not stop the work, and the files are kept without git", async () => {
     const d = tmp();
     const checkpoints = new Checkpoints({ dir: join(d, "cp"), session: "s", repositoryOf: pinRepository, git: () => { throw new Error("git not installed"); } });
     const r = rig(() => ({ text: "ok" }), { cwd: d, checkpoints });
     expect((await r.turn(prompt("hi"))).at(-1)).toEqual({ ev: "done", stop: "end_turn" });
-    expect((await r.turn({ cmd: "checkpoints" })).find((e) => e.ev === "checkpoints")).toEqual({ ev: "checkpoints", items: [] });
+    expect((await r.turn({ cmd: "checkpoints" })).find((e) => e.ev === "checkpoints")).toMatchObject({ items: [{ label: "hi" }] });
     r.cleanup();
   });
 

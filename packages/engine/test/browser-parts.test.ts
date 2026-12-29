@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test
 import { secretsIn } from "../src/redact.ts";
 import { browser } from "../src/tools/browser.ts";
 import { plain, readTree } from "../src/tools/browser/ax.ts";
-import { hideSecrets, holdsSecret, originOf, originsIn, whyNotHere } from "../src/tools/browser/credentials.ts";
+import { holdsSecret, originOf, originsIn, whyNotHere } from "../src/tools/browser/credentials.ts";
 import { startGuardProxy, type GuardProxy } from "../src/tools/browser/guard-proxy.ts";
 import { web } from "../src/tools/web-guard.ts";
 import { Tab } from "../src/tools/browser/tab.ts";
@@ -73,13 +73,11 @@ describe("the sites a person named", () => {
     expect(whyNotHere("https://bank.test", undefined)).toContain("has not named the site");
   });
 
-  test("a secret is found in a text, and hidden in what the model reads, longest first", () => {
+  test("a secret is found in a text", () => {
     const c = { secrets: ["abcdef", "abcdefgh1"], origins: [] };
     expect(holdsSecret("x abcdef y", c)).toBe(true);
     expect(holdsSecret("nothing", c)).toBe(false);
     expect(holdsSecret("abc", { secrets: ["abc"], origins: [] })).toBe(false);
-    expect(hideSecrets("pw abcdefgh1 and abcdef", c)).toBe("pw [hidden] and [hidden]");
-    expect(hideSecrets("plain", undefined)).toBe("plain");
   });
 });
 

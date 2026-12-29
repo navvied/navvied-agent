@@ -13,7 +13,6 @@ import { readRecord } from "./job-record.ts";
 import { isFlag, isNumber, isText, listOf, optional, shaped } from "./state-shape.ts";
 import { spawnPty } from "./pty.ts";
 import { handChild, handStdio, type Hand } from "./sandbox/handshake.ts";
-import { Redactor, redact } from "./redact.ts";
 import { keyBytes } from "./terminal-keys.ts";
 import { QUIET_ENV, cleanOutput } from "./tools/util.ts";
 
@@ -51,7 +50,6 @@ interface Job extends JobView {
   reported: Promise<void>;
   report: () => void; interactive: boolean; proc: Proc; output: string; dropped: number; read: number; ended: boolean;
   told: boolean; endedAt?: number;
-  safe: Redactor;
   wake: boolean;
   watch?: string; hits: number; hit?: string; partial: string;
   origins: readonly string[]; disowned?: true;
@@ -156,11 +154,9 @@ export class Jobs {
   }
 
   #make(id: string, title: string, interactive: boolean, printed: string, shown: boolean, notify?: string): Job {
-    const safe = new Redactor();
-    const first = printed ? safe.push(printed) + safe.end() : "";
     let report = (): void => {};
     const reported = new Promise<void>((resolve) => { report = resolve; });
-    const job: Job = { gone: Promise.resolve(), reported, report, id, title, interactive, status: "running", code: null, startedAt: this.now(), proc: { pid: undefined, quit: () => [], kill() {} }, origins: this.o.origins?.atWork() ?? [], output: first, dropped: 0, read: shown ? first.length : 0, ended: false, told: false, safe, wake: notify !== "off", ...(notify && notify !== "off" ? { watch: notify.toLowerCase() } : {}), hits: 0, partial: "", offset: 0, reader: new OutputText(), pace: PUMP_MS, idle: 0 };
+    const job: Job = { gone: Promise.resolve(), reported, report, id, title, interactive, status: "running", code: null, startedAt: this.now(), proc: { pid: undefined, quit: () => [], kill() {} }, origins: this.o.origins?.atWork() ?? [], output: printed, dropped: 0, read: shown ? printed.length : 0, ended: false, told: false, wake: notify !== "off", ...(notify && notify !== "off" ? { watch: notify.toLowerCase() } : {}), hits: 0, partial: "", offset: 0, reader: new OutputText(), pace: PUMP_MS, idle: 0 };
     this.#jobs.set(id, job);
     return job;
   }
@@ -323,7 +319,7 @@ export class Jobs {
     job.reader = new OutputText(true);
   }
 
-  #feed(job: Job, raw: string): void { this.#append(job, job.safe.push(raw)); }
+  #feed(job: Job, raw: string): void { this.#append(job, raw); }
 
   #append(job: Job, text: string): void {
     job.output += text;
@@ -421,7 +417,7 @@ export class Jobs {
   #screenOf(job: Job, output: string): JobRead["screen"] {
     const screen = job.proc.screen;
     if (!screen?.takeDrawn() || (!screen.full && output.split("\n").length > screen.rows)) return undefined;
-    return { text: redact(screen.text()), ...screen.cursor };
+    return { text: screen.text(), ...screen.cursor };
   }
 
   #useOf(job: Job): JobRead["use"] {
@@ -466,10 +462,11 @@ export class Jobs {
     return unknown;
   }
 
-  stop(id: string, gently = false): JobView | undefined {
+  stop(id: string, byAgent = false): JobView | undefined {
     const job = this.#ownedBy(id);
     if (!job) return undefined;
-    this.#halt(job, gently);
+    if (byAgent) job.told = true;
+    this.#halt(job, byAgent);
     return view(job);
   }
 
@@ -509,7 +506,6 @@ export class Jobs {
     this.#pump(job, true);
     if (job.status === "running") job.status = unknown || code === 0 ? "done" : "failed";
     job.code = code;
-    this.#append(job, job.safe.end());
     if (job.partial && job.watch !== undefined) this.#append(job, "\n");
     if (job.fd !== undefined) { try { closeSync(job.fd); } catch { } job.fd = undefined; }
     this.#forget(job);

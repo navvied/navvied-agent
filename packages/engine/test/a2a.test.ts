@@ -156,7 +156,7 @@ describe("the AskAgent tool", () => {
     };
     const r = rig((req) => (req.messages.at(-1)?.role === "tool" ? { text: "ok" } : { calls: [{ name: "AskAgent", args: { agent: "docs", message: "go" } }, { name: "AskAgent", args: { agent: "ops", message: "go" } }, { name: "AskAgent", args: { agent: "nobody", message: "go" } }, { name: "AskAgent", args: { agent: "docs", message: "" } }] }), { peers: book(async (n) => answers[n]!()) });
     await r.turn(prompt("ask the agents"));
-    const done = r.of("tool").filter((t) => t.status !== "running").map((t) => String(t.output));
+    const done = r.provider.requests[1]!.messages.filter((m) => m.role === "tool").map((m) => String(m.content));
     expect(done[0]).toContain("(no text)");
     expect(done[0]).toContain("[the agent says it could not do this]");
     expect(done[1]).toBe("Error: ops could not be reached (network error)");

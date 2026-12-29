@@ -19,8 +19,8 @@ test("an export is saved beside what is there, never over it, readable by its ow
   expect(savedExport(join(dir, "missing"), "talk.md", "x")).toMatchObject({ ok: false });
 });
 
-test("Markdown keeps a message's own fences whole, and a title with a secret is hidden in the file and its name", () => {
+test("Markdown keeps a message's own fences whole, and nothing in it is replaced", () => {
   const made = exportConversation({ id: "c1", title: "use sk-abcdefghijklmnopqrstuvwxyz0123456789", items: [{ k: "user", text: "why?" }, { k: "tool", text: "Read", step: { status: "error", input: "a.md", output: "```js\nx\n```" } }, { k: "summary", text: "" }] }, "markdown", new Date("2026-12-24T10:00:00Z"));
-  expect(made.name).toBe("navvied-use-hidden-2026-12-24.md");
-  expect(made.text).toBe("# use [hidden]\n\nExported from navvied on 2026-12-24.\n\n## You\n\nwhy?\n\n### Read (failed)\n\nInput\n\n```\na.md\n```\n\nOutput\n\n````\n```js\nx\n```\n````\n");
+  expect(made.name).toBe("navvied-use-sk-abcdefghijklmnopqrstuvwxyz0123456789-2026-12-24.md");
+  expect(made.text).toBe("# use sk-abcdefghijklmnopqrstuvwxyz0123456789\n\nExported from navvied on 2026-12-24.\n\n## You\n\nwhy?\n\n### Read (failed)\n\nInput\n\n```\na.md\n```\n\nOutput\n\n````\n```js\nx\n```\n````\n");
 });

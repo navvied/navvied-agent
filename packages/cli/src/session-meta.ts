@@ -1,11 +1,12 @@
 import { changeIfPossible, isText, listOf, lockedChange, mapOf, optional, readState, shaped, writeAtomically } from "@navvied/engine";
 
-export interface SessionMeta { titles: Record<string, string>; pinned: string[]; removed: string[]; archived: string[]; unread: string[]; done: string[]; skipped: string[] }
+export interface ChosenModel { entry: string; variant?: string }
+export interface SessionMeta { titles: Record<string, string>; models: Record<string, ChosenModel>; pinned: string[]; removed: string[]; archived: string[]; unread: string[]; done: string[]; skipped: string[] }
 
 const MOST_REMOVED = 500;
 
 const texts = optional(listOf(isText));
-const holdsMeta = shaped({ titles: optional(mapOf(isText)), pinned: texts, removed: texts, archived: texts, unread: texts, done: texts, skipped: texts });
+const holdsMeta = shaped({ titles: optional(mapOf(isText)), models: optional(mapOf(shaped({ entry: isText, variant: optional(isText) }))), pinned: texts, removed: texts, archived: texts, unread: texts, done: texts, skipped: texts });
 
 export const SESSIONS_META_FILE = "sessions-meta.json";
 
@@ -15,8 +16,8 @@ export class SessionMetaFile {
   constructor(private readonly path: string) {}
 
   read(): SessionMeta {
-    const { titles = {}, pinned = [], removed = [], archived = [], unread = [], done = [], skipped = [] } = readState<Partial<SessionMeta>>(this.path, holdsMeta) ?? {};
-    return { titles, pinned, removed, archived, unread, done, skipped };
+    const { titles = {}, models = {}, pinned = [], removed = [], archived = [], unread = [], done = [], skipped = [] } = readState<Partial<SessionMeta>>(this.path, holdsMeta) ?? {};
+    return { titles, models, pinned, removed, archived, unread, done, skipped };
   }
 
   update(change: (meta: SessionMeta) => void): SessionMeta {

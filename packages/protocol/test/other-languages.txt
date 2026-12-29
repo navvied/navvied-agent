@@ -8,3 +8,4 @@ packages/eval/src/newbie-prompts.ts	holds the messy messages of the newbie lane 
 packages/engine/test/language-free.test.ts	holds messy requests to prove no tool depends on how a request is worded
 packages/desktop/Cargo.lock	generated
 packages/eval/tasks/memory-earlier-indonesian/task.json	a beginner tells a fact in Indonesian and asks for it later in Indonesian
+packages/engine/test/memory-own.test.ts	naming an agent in the languages people write in

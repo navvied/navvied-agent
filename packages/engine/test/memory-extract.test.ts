@@ -80,10 +80,9 @@ describe("what the model is told, and one writer for a turn", () => {
 });
 
 describe("facts the model finds, when the host turns it on", () => {
-  test("the input is the person's words with secrets hidden and bounded; the reply is read line by line and checked as the rules are", async () => {
+  test("the input is the person's words, bounded; the reply is read line by line and checked as the rules are", async () => {
     let seen = "";
     const found = await extractByModel(async (_s, user) => { seen = user; return "project: The API is versioned in the path\nuser: The person likes short answers\nproject: Is this a question?\nuser: Keep the key sk-abcdefghijklmnopqrstuvwxyz0123456789\nnone"; }, ["My key is sk-abcdefghijklmnopqrstuvwxyz0123456789 " + "x".repeat(5_000)]);
-    expect(seen).not.toContain("sk-abcdefgh");
     expect(seen.length).toBeLessThanOrEqual(3_000);
     expect(found).toEqual([{ scope: "project", text: "The API is versioned in the path" }, { scope: "user", text: "The person likes short answers" }]);
     expect(parseProposals("I could not tell")).toEqual([]);
@@ -216,7 +215,7 @@ describe("what is put in front of the model for a request", () => {
 });
 
 describe("remember, use, forget", () => {
-  test("a note saved by the model is in the next conversation's request, and forgetting it by words is proposed and removes it once accepted", async () => {
+  test("a note saved by the model is in the next conversation's request, and forgetting it by words removes it at once", async () => {
     const p = paths();
     const first = rig((req) => (req.messages.at(-1)?.role === "tool" ? { text: "noted" } : { calls: [{ name: "Remember", args: { note: "Das Staging heisst alpha" } }] }), { memory: () => p });
     await first.turn(prompt("Das Staging heisst alpha", { mode: "auto" }));
@@ -225,8 +224,7 @@ describe("remember, use, forget", () => {
     const second = rig((req) => (req.messages.at(-1)?.role === "tool" ? { text: "gone" } : { calls: [{ name: "Remember", args: { action: "forget", target: "alpha" } }] }), { memory: () => p });
     await second.turn(prompt("Vergiss das mit alpha", { mode: "auto" }));
     second.cleanup();
-    expect(pendingNotes(p)).toMatchObject([{ action: "forget", text: "Das Staging heisst alpha" }]);
-    expect(resolvePending(p, pendingNotes(p)[0]!.id, true, "2026-12-25")).toContain("Forgot");
+    expect(pendingNotes(p)).toEqual([]);
     expect(memoryText(p, "staging")).toBeUndefined();
   });
 });

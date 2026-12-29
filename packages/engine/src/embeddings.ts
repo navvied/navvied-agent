@@ -1,4 +1,4 @@
-import { hideSecrets } from "./redact.ts";
+import { coverKeys } from "./redact.ts";
 
 export interface EmbeddingConfig {
   baseUrl: string;
@@ -14,7 +14,7 @@ const TIMEOUT_MS = 8_000;
 export class EmbeddingError extends Error {}
 
 export function forEmbedding(text: string): string {
-  return hideSecrets(text).replace(/\s+/g, " ").trim().slice(0, EMBED_TEXT_MAX);
+  return coverKeys(text).replace(/\s+/g, " ").trim().slice(0, EMBED_TEXT_MAX);
 }
 
 function unit(v: readonly number[]): Float32Array {

@@ -12,7 +12,6 @@ export interface Seen {
   inFiles(value: string): boolean;
 }
 
-const MARK = /\[hidden(?::\d+)?\]/;
 const HEX = /^[0-9a-f]{32,}$/i;
 const LONG_VALUE = 200;
 const decode = (s: string): string => { try { return decodeURIComponent(s.replace(/\+/g, " ")); } catch { return s; } };
@@ -29,7 +28,6 @@ export function carriesData(raw: string, seen: Seen, secrets: readonly string[])
   if (seen.mentions(raw) || seen.mentions(raw.replaceAll("&", "&amp;"))) return false;
   const values = [...u.searchParams.entries()].flatMap(([k, v]) => [k, v]);
   const parts = [decode(u.pathname), ...values].filter((x) => x);
-  if (parts.some((x) => MARK.test(x))) return true;
   if (secrets.some((s) => s.length >= 6 && parts.some((x) => x.includes(s)))) return true;
   if (seen.fromFiles(parts)) return true;
   const queried = [...u.searchParams.values()];

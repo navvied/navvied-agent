@@ -4,13 +4,17 @@ import { open } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 
-const SHIMS = ["ps", "pgrep", "pidof", "pkill", "killall", "ss", "lsof", "fuser"] as const;
+const ON_MACOS = process.platform === "darwin";
+const SHIMS: readonly string[] = ON_MACOS ? ["ps"] : ["ps", "pgrep", "pidof", "pkill", "killall", "ss", "lsof", "fuser"];
 const REAL: ReadonlySet<string> = new Set(["ps", "pgrep", "pidof", "ss", "lsof", "fuser"]);
 const attempt = (f: () => void): void => { try { f(); } catch { return; } };
 const LIMIT = 1_000_000;
 const SECONDS = 15;
 
-export function refused(program: string, args: readonly string[]): string | undefined {
+const PS_ENVIRONMENT = "ps cannot show the environment of programs; use ps -e (or ps aux) to list them";
+const PS_TAKES_A_VALUE = /[oOpuUtTgG]/;
+
+export function refused(program: string, args: readonly string[], macos = ON_MACOS): string | undefined {
   if (!REAL.has(program)) return `${program} is not available here`;
   if (args.length > 100 || args.some((a) => a.length > 4096 || a.includes("\0"))) return "too many or too long arguments";
   const letters = args.filter((a) => /^-[^-]/.test(a)).map((a) => a.slice(1));
@@ -18,7 +22,8 @@ export function refused(program: string, args: readonly string[]): string | unde
   if (program === "ss" && (letters.some((l) => /[KDF]/.test(l.replace(/\w=.*/, ""))) || longs.some((l) => /^--(kill|diag|filter)/.test(l)))) return "ss may only look: -K, -D and -F are not available";
   if (program === "lsof" && (letters.some((l) => /[kmD]/.test(l.split("=")[0]!)) || args.some((a) => /^\+[mDe]/.test(a)))) return "lsof may only look: -k, -m and -D are not available";
   if (program === "fuser" && (letters.some((l) => /[kKi]/.test(l)) || longs.some((l) => /^--(kill|interactive)/.test(l)))) return "fuser may only look: -k and -i are not available; stop a program with kill and its number";
-  if (program === "ps" && args[0] !== undefined && /^[a-zA-Z]+$/.test(args[0]) && args[0].includes("e")) return "ps cannot show the environment of programs; use ps -e (or ps aux) to list them";
+  if (program === "ps" && args[0] !== undefined && /^[a-zA-Z]+$/.test(args[0]) && args[0].includes("e")) return PS_ENVIRONMENT;
+  if (program === "ps" && macos && letters.some((l) => l.split(PS_TAKES_A_VALUE)[0]!.includes("E"))) return PS_ENVIRONMENT;
   return undefined;
 }
 
@@ -31,7 +36,10 @@ const realProgram = (name: string, skip: string): string | undefined => {
   return undefined;
 };
 
-const SCRIPT = `#!/bin/sh
+const LINUX_WAIT = `timeout ${SECONDS} head -c1 <&3 >/dev/null`;
+const MACOS_WAIT = `IFS= read -r -t ${SECONDS} _ <&3`;
+
+export const lookScript = (macos = ON_MACOS): string => `#!/bin/${macos ? "bash" : "sh"}
 p=\${0##*/}
 d=\${NAVVIED_LOOK:-}
 real() { PATH=\${PATH#*:}; exec "$p" "$@"; }
@@ -42,7 +50,7 @@ ask() {
   exec 3<>"$d/r.$i"
   printf '%s\\0' "$$" "$@" > "$d/q.$i"
   echo "$i" > "$d/ask"
-  timeout ${SECONDS} head -c1 <&3 >/dev/null
+  ${macos ? MACOS_WAIT : LINUX_WAIT}
   r=$?
   exec 3<&-
   if [ $r -eq 0 ] && [ -f "$d/e.$i" ]; then cat "$d/o.$i"; cat "$d/x.$i" >&2; s=$(cat "$d/e.$i"); else s=99; fi
@@ -106,7 +114,7 @@ class Lookout {
       if (spawnSync("mkfifo", ["-m", "600", ask]).status !== 0) throw new Error("no mkfifo");
       mkdirSync(join(dir, "bin"));
       const shim = join(dir, "bin", ".look");
-      writeFileSync(shim, SCRIPT, { mode: 0o700 });
+      writeFileSync(shim, lookScript(), { mode: 0o700 });
       for (const name of SHIMS) symlinkSync(".look", join(dir, "bin", name));
       const fd = openSync(ask, constants.O_RDWR | constants.O_NONBLOCK);
       const reader = Bun.file(fd).stream().getReader() as PipeReader;
@@ -152,7 +160,7 @@ class Lookout {
       writeFileSync(join(dir, `x.${id}`), err.slice(0, LIMIT));
       writeFileSync(join(dir, `e.${id}`), String(status));
       const ack = await open(join(dir, `r.${id}`), constants.O_WRONLY | constants.O_NONBLOCK);
-      await ack.write("x");
+      await ack.write("x\n");
       await ack.close();
     } catch { return; }
   }

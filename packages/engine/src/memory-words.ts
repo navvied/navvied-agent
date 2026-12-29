@@ -20,6 +20,7 @@ export interface RememberAsk {
 export interface Words {
   polite?: readonly string[];
   lead?: readonly string[];
+  agent: readonly string[];
   filler: readonly string[];
   ask: RememberAsk;
 }
@@ -38,6 +39,7 @@ export interface Phrases extends Words {
 
 export const ENGLISH: Words = {
   polite: ["please", "pls", "plz", "pleas", "kindly", "ok", "okay", "btw"],
+  agent: ["your name is", "you are called", "you're called", "call yourself", "i call you", "i will call you", "i'll call you", "name yourself"],
   lead: ["and", "also", "so", "well", "hello", "hi", "hey", "oh"],
   filler: ["keep that in mind", "keep this in mind", "keep it in mind", "remember that", "remember this", "for future reference", "please", "pls", "plz", "thanks", "thank you", "thx", "ty", "got it", "okay", "ok"],
   ask: {
@@ -61,6 +63,7 @@ export const ENGLISH: Words = {
 
 export const MEMORY_WORDS: Record<string, Phrases> = {
   id: {
+    agent: ["nama kamu", "nama mu", "namamu", "nama lu", "nama lo", "nama anda", "namain kamu", "kamu namanya", "kamu bernama", "kamu dipanggil", "aku panggil kamu", "saya panggil kamu", "gue panggil lu"],
     name: ["nama saya adalah", "nama saya", "namaku adalah", "namaku", "panggil saya", "panggil aku"],
     rule: ["selalu", "jangan pernah", "tidak pernah", "jangan gunakan", "jangan pakai", "jangan tambah", "jangan tambahkan", "jangan ubah", "jangan hapus", "jangan jalankan", "jangan edit", "jangan sentuh", "jangan commit", "jgn pernah", "jgn pake", "jgn pakai", "jangan pake", "slalu"],
     now: ["mulai sekarang", "mulai saat ini", "ke depannya", "selanjutnya", "mulai skrg", "mulai skarang", "mulai dari sekarang"],
@@ -88,6 +91,7 @@ export const MEMORY_WORDS: Record<string, Phrases> = {
     },
   },
   es: {
+    agent: ["tu nombre es", "te llamas", "te llamaré", "te llamare", "llámate", "llamate"],
     name: ["me llamo", "mi nombre es", "llámame", "llamame"],
     rule: ["siempre", "nunca", "no uses", "no utilices", "no agregues", "no añadas", "no edites", "no toques", "no borres", "no elimines", "no ejecutes", "no cambies"],
     now: ["a partir de ahora", "de ahora en adelante", "en adelante"],
@@ -115,6 +119,7 @@ export const MEMORY_WORDS: Record<string, Phrases> = {
     },
   },
   pt: {
+    agent: ["seu nome é", "seu nome e", "teu nome é", "você se chama", "voce se chama", "vou te chamar de"],
     name: ["meu nome é", "me chamo", "pode me chamar de", "chame-me de"],
     rule: ["sempre", "nunca", "não use", "não utilize", "não adicione", "não edite", "não toque", "não apague", "não exclua", "não execute", "não altere", "não mude"],
     now: ["a partir de agora", "de agora em diante", "daqui para frente", "daqui pra frente"],
@@ -142,6 +147,7 @@ export const MEMORY_WORDS: Record<string, Phrases> = {
     },
   },
   fr: {
+    agent: ["ton nom est", "tu t'appelles", "votre nom est", "vous vous appelez", "je t'appelle", "je vais t'appeler"],
     name: ["je m'appelle", "mon nom est", "appelez-moi", "appelle-moi"],
     rule: ["toujours", "jamais", "n'utilise pas", "n'utilisez pas", "n'ajoute pas", "ne modifie pas", "ne touche pas", "ne supprime pas", "ne lance pas", "n'exécute pas", "ne change pas", "ne commit pas"],
     now: ["à partir de maintenant", "désormais", "dorénavant", "à l'avenir"],
@@ -169,6 +175,7 @@ export const MEMORY_WORDS: Record<string, Phrases> = {
     },
   },
   de: {
+    agent: ["dein name ist", "du heißt", "du heisst", "ich nenne dich", "ihr name ist"],
     name: ["ich heiße", "ich heisse", "mein name ist", "nenn mich", "nennen sie mich"],
     rule: ["immer", "niemals", "nie", "benutze nie", "verwende nie", "benutze kein", "benutze keine", "verwende kein", "verwende keine", "benutze nicht", "verwende nicht", "ändere nicht", "lösche nicht", "berühre nicht", "committe nicht", "führe nicht"],
     now: ["ab sofort", "von jetzt an", "in zukunft", "künftig", "zukünftig"],
@@ -196,6 +203,7 @@ export const MEMORY_WORDS: Record<string, Phrases> = {
     },
   },
   ru: {
+    agent: ["тебя зовут", "твоё имя", "твое имя", "вас зовут", "буду звать тебя"],
     name: ["меня зовут", "моё имя", "мое имя", "зовите меня", "называй меня"],
     rule: ["всегда", "никогда", "не используй", "не используйте", "не добавляй", "не редактируй", "не трогай", "не удаляй", "не запускай", "не меняй", "не коммить"],
     now: ["с этого момента", "отныне", "впредь", "в будущем"],
@@ -223,6 +231,7 @@ export const MEMORY_WORDS: Record<string, Phrases> = {
     },
   },
   zh: {
+    agent: ["你叫", "你的名字是", "你的名字叫", "我叫你"],
     dense: true,
     caseless: true,
     name: ["我叫", "我的名字是", "我的名字叫", "叫我"],
@@ -251,6 +260,7 @@ export const MEMORY_WORDS: Record<string, Phrases> = {
     },
   },
   ja: {
+    agent: ["あなたの名前は", "君の名前は", "お前の名前は"],
     dense: true,
     caseless: true,
     nameEnd: ["です", "といいます", "と申します", "と言います", "だよ"],
@@ -278,6 +288,7 @@ export const MEMORY_WORDS: Record<string, Phrases> = {
     },
   },
   hi: {
+    agent: ["तुम्हारा नाम", "आपका नाम", "तेरा नाम"],
     caseless: true,
     nameEnd: ["है", "हैं"],
     name: ["मेरा नाम", "मुझे बुलाओ", "मुझे बुलाइए"],
@@ -306,6 +317,7 @@ export const MEMORY_WORDS: Record<string, Phrases> = {
     },
   },
   ar: {
+    agent: ["اسمك", "سأناديك", "سوف أناديك"],
     caseless: true,
     name: ["اسمي هو", "اسمي", "ناديني", "نادني"],
     rule: ["دائما", "دائماً", "أبدا", "أبداً", "لا تستخدم", "لا تضف", "لا تعدل", "لا تلمس", "لا تحذف", "لا تشغل", "لا تغير"],

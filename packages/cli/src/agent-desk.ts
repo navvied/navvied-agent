@@ -21,7 +21,7 @@ const NOT_REACHABLE = "not reachable";
 const carryLost = (name: string): string => `${name} could not be brought over from the earlier version.`;
 export const NOT_REACHABLE_SAID = " is not reachable.";
 const spawnedSoul = (team: string, leader: string): string => `A member of the ${team} team, led by ${leader}. Do the tasks you are given and answer with what you did.`;
-const stateOf = (a: { on: boolean; busy: boolean }): string => (a.on ? (a.busy ? "on, working" : "on") : "off");
+const stateOf = (a: { on: boolean; busy: boolean }): string => (a.busy ? "working" : a.on ? "ready" : "asleep, a message wakes it");
 const ANSWERED_KINDS: ReadonlySet<AgentMessageKind> = new Set(["message", "task_assignment"]);
 
 export interface Conversation { id: string; title?: string; running?: boolean }
@@ -46,10 +46,10 @@ const no = (msg: string): AwaySaid => ({ ok: false, msg });
 const yes = (msg: string): AwaySaid => ({ ok: true, msg });
 const THROUGH_RELAY = "A request from another computer must come through the relay from a computer of the account.";
 const NEEDS_SENDER = "A message from another computer must carry the id of the agent that sends it.";
-export interface DeskParts { profiles: AgentProfiles; teams: TeamBook; host: DeskHost; say(e: EngineEvent): void; conversations?(named: readonly string[]): readonly Conversation[]; gone?(named: readonly string[]): readonly string[]; away?: Away; named?(conversation: string, name: string): void; watch?(computers: readonly string[]): void; memory?(conversation: string): MemoryPaths; models?(): AgentModelInfo[]; noted?(what: string, error: unknown): void; now?(): number; stateRetryMs?: readonly number[]; answersKept?: number; pause?: Pause; book?: Pick<DeskBook, "read" | "save"> }
+export interface DeskParts { profiles: AgentProfiles; teams: TeamBook; host: DeskHost; say(e: EngineEvent): void; conversations?(named: readonly string[]): readonly Conversation[]; gone?(named: readonly string[]): readonly string[]; modelChosen?(conversation: string, model: string): void; away?: Away; named?(conversation: string, name: string): void; watch?(computers: readonly string[]): void; memory?(conversation: string): MemoryPaths; models?(): AgentModelInfo[]; noted?(what: string, error: unknown): void; now?(): number; stateRetryMs?: readonly number[]; answersKept?: number; pause?: Pause; book?: Pick<DeskBook, "read" | "save"> }
 
 interface Sent { message: AgentMessage; qid: string; read: boolean }
-interface On { run: RunningAgent; sent: Sent[]; waiting: AgentMessage[]; planning: boolean; stopping: boolean; borrowed?: true }
+interface On { run: RunningAgent; sent: Sent[]; waiting: AgentMessage[]; returned?: ReadonlySet<string>; planning: boolean; stopping: boolean; borrowed?: true }
 const SETTLED_KEPT = 200;
 const ALREADY = Symbol("already settled");
 const ANSWER_OF: Partial<Record<AgentMessageKind, Ask["kind"]>> = { plan_approval_response: "plan", stop_approved: "stop", stop_refused: "stop" };
@@ -81,10 +81,11 @@ interface Actor { name: string; rights: "person" | NamedAgent[]; agent?: NamedAg
 const ON_COMPUTER = " on ";
 const folded = (text: string): string => text.trim().toLowerCase().replace(/[\u2018\u2019\u02bc`]/g, "'");
 const same = (a: string, b: string): boolean => folded(a) === folded(b);
-const LISTED_STATE = /:\s*(?:on(?:,\s*working)?|off|not reachable)\s*$/i;
+const LISTED_STATE = /:\s*(?:on(?:,\s*working)?|off|working|ready|asleep(?:,\s*a message wakes it)?|not reachable)\s*$/i;
 const LISTED_TEAM = /\s+\((?:leader of|in) [^)]*\)\s*$/i;
 const ENDED_WITHOUT_WORDS = "My turn ended without an answer.";
 const stoppedWords = (by: StoppedBy, text: string): string => `${by === "person" || by === "closing" ? "The person" : by.name} stopped me before I finished.${text.trim() ? ` What I had so far: ${text.trim()}` : ""}`;
+const tooManyHops = (to: string, me: string): string => `${to} and ${me} have gone back and forth ${AGENT_MOST_HOPS} times in this talk; tell the person what you have instead.`;
 const answered = (): undefined => undefined;
 const begun = (m: AgentMessage): AgentMessage => ({ ...m, interrupted: true, tries: (m.tries ?? 0) + 1 });
 const letGoOf = ({ held: _held, ...m }: AgentMessage): AgentMessage => m;
@@ -545,8 +546,9 @@ export class AgentDesk {
     if (id !== undefined && (at?.id !== id || awayAgentOf(id))) return { ok: false, error: "That agent is gone." };
     const own = id ?? randomUUID(), twin = this.#agents().find((a) => a.id !== own && same(a.name, profile.name));
     if (twin) return { ok: false, error: `There is already an agent called ${twin.name}.` };
-    const saved = this.#write({ ...profile, id: own });
+    const before = at?.model, saved = this.#write({ ...profile, id: own });
     if (!saved.ok) return saved;
+    if (profile.model && profile.model !== before) this.d.modelChosen?.(own, profile.model);
     if (team) this.d.teams.join(team, own, leader === true); else this.d.teams.leave(own);
     this.d.named?.(own, saved.value.name);
     this.conversationsChanged();
@@ -739,11 +741,34 @@ export class AgentDesk {
 
   leftUnread(id: string, qids: readonly string[]): void {
     const on = this.#on.get(id);
-    if (!on) return;
-    const back = on.sent.filter((s) => qids.includes(s.qid)).map((s) => s.message);
+    if (on) this.#putBack(id, on, on.sent.filter((s) => qids.includes(s.qid)));
+  }
+
+  #putBack(id: string, on: On, sent: readonly Sent[]): void {
+    const back = sent.map((s) => (s.read ? begun(s.message) : s.message));
     on.waiting.unshift(...back);
+    on.returned = new Set(back.flatMap((m) => m.key ?? []));
     this.#note(id, back, (m) => m);
-    on.sent = on.sent.filter((s) => !qids.includes(s.qid));
+    on.sent = on.sent.filter((s) => !sent.includes(s));
+  }
+
+  engineReplaced(id: string): void {
+    const on = this.#on.get(id), agent = this.find(id);
+    if (!on || !agent) return;
+    this.#putBack(id, on, on.sent);
+    if (!on.run.busy()) this.#next(on, agent);
+  }
+
+  #next(on: On, a: NamedAgent, failed?: string): void {
+    const tried = failed === undefined ? undefined : on.returned;
+    if (tried) on.waiting = on.waiting.map((m) => (m.key && tried.has(m.key) ? { ...m, tries: (m.tries ?? 0) + 1 } : m));
+    delete on.returned;
+    const given = failed === undefined ? [] : on.waiting.filter((m) => (m.tries ?? 0) >= MOST_TRIES);
+    on.waiting = on.waiting.filter((m) => !given.includes(m));
+    for (const m of lastOfEach(given)) this.#answer(a, m, answerWords("", failed));
+    this.#note(a.id, given, answered);
+    const next = on.waiting.shift();
+    if (next && this.#on.get(a.id) === on) this.#send(on, a, next);
   }
 
   turnEnded(id: string, text: string, failed?: string, stoppedByPerson = false): void {
@@ -755,9 +780,8 @@ export class AgentDesk {
     this.#note(id, read, answered);
     if (on.stopping) { this.#stop(agent); return; }
     if (on.sent.length) return;
-    const next = stoppedByPerson ? undefined : on.waiting.shift();
-    if (next && this.#on.get(id) === on) this.#send(on, agent, next);
-    else if (on.borrowed && !on.waiting.length && this.#on.get(id) === on) this.#giveBack(id, on);
+    if (!stoppedByPerson) this.#next(on, agent, failed);
+    if (on.borrowed && !on.sent.length && !on.waiting.length && this.#on.get(id) === on) this.#giveBack(id, on);
     this.#tellLeader(agent);
   }
 
@@ -904,7 +928,7 @@ export class AgentDesk {
   #sayInThread(me: Actor, to: NamedAgent, { on, asked }: { on: On; asked: AgentMessage }, text: string): string {
     if (!asked.reply) { this.#answerNow(me.agent!, on, asked, text); return `Sent to ${to.name}.`; }
     const hop = asked.hop + 1;
-    if (hop >= AGENT_MOST_HOPS) return `${to.name} and ${me.name} have gone back and forth ${AGENT_MOST_HOPS} times in this talk; tell the person what you have instead.`;
+    if (hop >= AGENT_MOST_HOPS) return tooManyHops(to.name, me.name);
     this.#record(to.team ?? me.agent?.team, { from: me.name, to: to.name, kind: "message", text });
     return this.#deliver(to, { from: me.name, to: to.name, text, thread: asked.thread, hop, reply: false, sender: me.agent!.id }) ?? `Sent to ${to.name}.`;
   }
@@ -1023,12 +1047,15 @@ export class AgentDesk {
   async #messageAway(me: Actor, to: string, text: string, mode?: AgentRequest["mode"]): Promise<string> {
     const found = await this.#findAway(to);
     if (Array.isArray(found)) return this.#message(me, to, text, mode, found);
-    const name = `${found.name} on ${found.computer.name}`;
+    const name = `${found.name} on ${found.computer.name}`, talk = this.#answering(me, { id: awayAgentId(found.computer.id, found.id), name, soul: "" });
+    if (talk && !talk.asked.reply) { this.#answerNow(me.agent!, talk.on, talk.asked, text); return `Sent to ${name}.`; }
+    const hop = (talk?.asked.hop ?? 0) + 1;
+    if (hop >= AGENT_MOST_HOPS) return tooManyHops(name, me.name);
     if (this.#alreadyWaits(me, found.computer.id, found.id, text)) return alreadyThere(name);
     this.#record(me.agent?.team, { from: me.name, to: name, kind: "message", text, ...(mode ? { mode } : {}) });
     const id = thread();
     if (me.agent) this.#remember(id, me.agent.id, found.computer.id, found.id);
-    return (await this.#post(found.computer.id, name, me.agent?.id, { to: found.id, ...onWireStamp(stampOf(me)), thread: id, text, hop: 1 })).msg;
+    return (await this.#post(found.computer.id, name, me.agent?.id, { to: found.id, ...onWireStamp(stampOf(me)), thread: id, text, hop })).msg;
   }
 
   async #answerAway(reply: AgentMessage, asked: AgentMessage): Promise<void> {
@@ -1417,7 +1444,6 @@ export class AgentDesk {
   #send(on: On, a: NamedAgent, m: AgentMessage, joins = false): void {
     const qid = randomUUID(), sent: Sent = { message: m, qid, read: false };
     on.sent.push(sent);
-    if (!joins) this.#begin(a.id, sent);
     const text = rendered(m, a.team, m.reply ? [] : m.context ?? (m.team ? this.#contextFor(m.team, m) : []));
     on.run.prompt({ text, qid, ...(joins && m.kind !== "plan_approval_response" ? {} : { mode: on.planning ? "plan" as const : "usual" as const }), from: { agent: m.sender ?? NO_SENDER, name: m.from, ...(m.caps?.length ? { caps: m.caps } : {}) } });
     this.#tellLeader(a);

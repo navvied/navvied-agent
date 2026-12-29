@@ -108,6 +108,7 @@ const WRITES_SOMETHING_OTHER_THAN_STATE: Record<string, string[]> = {
   "cli/src/media-install.ts": ["renameSync staging"],
   "engine/src/attachments.ts": ["writeFileSync path"],
   "stream-engine/src/mcp-config-file.ts": ["writeFileSync path"],
+  "engine/src/folder-copies.ts": ["copyFileSync this.#fileOf(copy)", "copyFileSync path"],
   "engine/src/jobs.ts": ["writeFileSync job.file", "openSync job.file", "truncateSync job.file"],
   "engine/src/media/local.ts": ["writeFileSync input"],
   "engine/src/named-agents.ts": ["renameSync from"],

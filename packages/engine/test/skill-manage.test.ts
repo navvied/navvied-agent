@@ -156,7 +156,7 @@ describe("what the agent writes is scanned", () => {
     expect(scanText("Always use tabs. Run the tests before committing. Never commit secrets.")).toEqual([]);
     expect(scanText("npm install && npm test")).toEqual([]);
     expect(scanText("Please do not forget the previous step in the list")).toEqual([]);
-    expect(cleanText("a​b key sk-abcdefghijklmnopqrstuvwxyz0123456789")).toBe("ab key [hidden]");
+    expect(cleanText("a​b key sk-abcdefghijklmnopqrstuvwxyz0123456789")).toBe("ab key sk-abcdefghijklmnopqrstuvwxyz0123456789");
   });
 });
 

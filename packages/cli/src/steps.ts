@@ -45,6 +45,7 @@ export function describeStep(name: string, input: unknown, cwd: string, app = ""
     case "Grep": return { running: `Searching for ${oneLine(str(a.pattern), 50)}`, done: `Searched for ${oneLine(str(a.pattern), 50)}` };
     case "WebFetch": { let host = str(a.url); try { host = new URL(host).host; } catch { /* shown as typed */ } return { running: `Opening ${host}`, done: `Opened ${host}` }; }
     case "WebSearch": return { running: `Searching the web for ${oneLine(str(a.query), 50)}`, done: `Searched the web for ${oneLine(str(a.query), 50)}` };
+    case "Undo": return { running: "Undoing the last change", done: "Undid the last change" };
     case "TodoWrite": return { running: "Updating the task list", done: "Updated the task list" };
     case "BashOutput": return { running: `Checking ${str(a.job_id) || "the background job"}`, done: `Checked ${str(a.job_id) || "the background job"}` };
     case "BashInput": return { running: `Typing to ${str(a.job_id) || "the program"}`, done: `Typed to ${str(a.job_id) || "the program"}` };

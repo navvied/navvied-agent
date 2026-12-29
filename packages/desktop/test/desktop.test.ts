@@ -219,3 +219,11 @@ test("a release has one writer: it publishes a draft only after the command line
   expect(publish.match(/release-assets\.ts check/g)).toHaveLength(2);
   expect((release + desktop).match(/contents: write/g)).toHaveLength(1);
 });
+
+test("the Windows installer sets a running program aside before it copies the new one, under the name the program's own update cleans up", () => {
+  const hooks = read(join("src-tauri", json("src-tauri/tauri.conf.json").bundle.windows.nsis.installerHooks));
+  const before = hooks.split("!macro NSIS_HOOK_PREINSTALL")[1]!.split("!macroend")[0]!;
+  expect(before).toContain('Rename "$INSTDIR\\navvied.exe" "$INSTDIR\\navvied.exe.old.$0"');
+  expect(before.indexOf("Delete")).toBeLessThan(before.indexOf("Rename"));
+  expect(readFileSync(join(HERE, "../cli/src/commands/update.ts"), "utf8")).toContain("name.startsWith(`${basename(exe)}.old.`)");
+});

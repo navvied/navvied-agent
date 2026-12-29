@@ -1,5 +1,4 @@
 import { isTimeZone } from "../cron.ts";
-import { redact } from "../redact.ts";
 import { scanPrompt } from "../text-scan.ts";
 import { parseWhen } from "../schedule-when.ts";
 import type { ScheduleBackend, ScheduleJob, ScheduleRun, Tool } from "../types.ts";
@@ -47,11 +46,11 @@ export const schedule: Tool = {
     type: "object",
     properties: {
       action: { type: "string", enum: [...ACTIONS] },
-      id: { type: "string", description: "job id or name" },
+      id: { type: "string" },
       name: { type: "string" },
       prompt: { type: "string" },
       when: { type: "string" },
-      tz: { type: "string", description: "e.g. Asia/Jakarta" },
+      tz: { type: "string" },
       mode: { type: "string", enum: ["plan", "auto"] },
     },
     required: ["action"],
@@ -70,7 +69,7 @@ export const schedule: Tool = {
 
     const jobs = await backend.list();
     if (typeof jobs === "string") return problem(sentence(jobs));
-    const say = (r: string): string => redact(clip(r, 8_000));
+    const say = (r: string): string => clip(r, 8_000);
     if (action === "list") return say(jobs.length ? jobs.map(jobLine).join("\n") : "There are no jobs yet.");
 
     const mode: "plan" | "auto" | null | undefined = a.mode === undefined ? undefined : a.mode === "auto" || a.mode === "plan" ? a.mode : null;

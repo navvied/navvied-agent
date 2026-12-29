@@ -152,7 +152,7 @@ describe("navvied's own secret files", () => {
     registerStateSecrets(c.env);
     const out: string[] = [];
     redacting({ write: (t) => { out.push(t); } }, c.env).write("leaked computer-key-0123456789abcdef device-token-0123456789abcdef peer-token-0123456789abcdef\n");
-    expect(out.join("")).toBe("leaked [hidden] [hidden] [hidden]\n");
+    expect(out.join("")).toBe("leaked •••• •••• ••••\n");
   });
 
   test("navvied's own folders: the state and personal folders whole, a custom configuration only with navvied's files beside it; only this conversation's folders are open", () => {
@@ -206,7 +206,7 @@ describe("navvied's own secret files", () => {
     expect(out).toEqual([]);
     lines.write(" more\nlast sk-split-key-0123456789abcdef");
     lines.end();
-    expect(out.join("")).toBe("failed with [hidden] and more\nlast [hidden]");
+    expect(out.join("")).toBe("failed with •••• and more\nlast ••••");
   });
 
   test("a line longer than the redactor holds is let out except its last characters, so a secret across the cut is still hidden", () => {
@@ -216,11 +216,11 @@ describe("navvied's own secret files", () => {
     lines.write(filler + secret.slice(0, 10));
     lines.write(`${secret.slice(10)}\n`);
     lines.end();
-    expect(out.join("")).toBe(`${filler}[hidden]\n`);
+    expect(out.join("")).toBe(`${filler}••••\n`);
     const whole: string[] = [], again = new LineRedactor((t) => { whole.push(t); }, { ...c.env, NAVVIED_API_KEY: secret });
     again.write(`${"y".repeat(64 * 1024 - 10)}${secret}and the rest`);
     again.end();
-    expect(whole.join("")).toBe(`${"y".repeat(64 * 1024 - 10)}[hidden]and the rest`);
+    expect(whole.join("")).toBe(`${"y".repeat(64 * 1024 - 10)}••••and the rest`);
   });
 
   test("the engine hides the secrets it knows in its own output, every console line included, before writing it", async () => {
@@ -229,9 +229,9 @@ describe("navvied's own secret files", () => {
     const proc = Bun.spawn([process.execPath, script], { stdout: "pipe", stderr: "pipe", env: { ...process.env, ...c.env, NAVVIED_API_KEY: "sk-own-key-0123456789abcdef" } });
     const [said, out] = await Promise.all([new Response(proc.stderr).text(), new Response(proc.stdout).text()]);
     expect(await proc.exited).toBe(0);
-    expect(said.startsWith("own [hidden]\nbytes [hidden]\nTrace: trace [hidden]\n")).toBe(true);
+    expect(said.startsWith("own ••••\nbytes ••••\nTrace: trace ••••\n")).toBe(true);
     expect(said).not.toContain("sk-own-key");
-    expect(out).toBe("log [hidden]\n");
+    expect(out).toBe("log ••••\n");
   });
 
   const running = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch { return false; } };
@@ -255,7 +255,7 @@ describe("navvied's own secret files", () => {
     const proc = Bun.spawn([process.execPath, script], { stdout: "ignore", stderr: "pipe", env: { ...process.env, ...c.env, NAVVIED_API_KEY: "sk-held-key-0123456789abcdef" } });
     const said = await new Response(proc.stderr).text();
     expect(await proc.exited).toBe(1);
-    expect(said.startsWith("é [hidden]\nnavvied's engine failed (an error nothing caught): Error: failed with [hidden]")).toBe(true);
+    expect(said.startsWith("é ••••\nnavvied's engine failed (an error nothing caught): Error: failed with ••••")).toBe(true);
     expect(said).not.toContain("sk-held-key");
   });
 
@@ -267,7 +267,7 @@ describe("navvied's own secret files", () => {
       for (let at = 0; at < text.length; at += size) frames.push(text.slice(at, at + size));
       frames.end();
       lines.end();
-      expect([size, out.join("")]).toEqual([size, "before\nusing [hidden]\n"]);
+      expect([size, out.join("")]).toEqual([size, "before\nusing ••••\n"]);
     }
   });
 
@@ -275,7 +275,7 @@ describe("navvied's own secret files", () => {
     const { start } = stand(computer()), { proc } = start("end");
     const said = await new Response(proc.stderr).text();
     expect(await proc.exited).toBe(0);
-    expect(said).toContain("using [hidden]");
+    expect(said).toContain("using ••••");
     expect(said).not.toContain("sk-runtime-key");
   });
 
@@ -309,7 +309,7 @@ describe("navvied's own secret files", () => {
     const c = computer(), out: string[] = [], env = { ...c.env, NAVVIED_API_KEY: "sk-child-key-0123456789abcdef" };
     const script = "console.error('own sk-child-key-0123456789abcdef'); process.stderr.write('part sk-child-'); setTimeout(() => { process.stderr.write('key-0123456789abcdef\\n'); require('child_process').spawnSync('sh', ['-c', 'echo child sk-child-key-0123456789abcdef >&2'], { stdio: ['ignore', 'ignore', 'inherit'] }); process.exit(3); }, 20);";
     expect(await keepEngineLog([process.execPath, "-e", script], env, (t) => { out.push(t); })).toBe(3);
-    expect(out.join("")).toBe("own [hidden]\npart [hidden]\nchild [hidden]\n");
+    expect(out.join("")).toBe("own ••••\npart ••••\nchild ••••\n");
   });
 
   test("a secret navvied writes after the engine started is hidden from its log too", () => {
@@ -319,7 +319,7 @@ describe("navvied's own secret files", () => {
     write(join(state, "a2a-peers", "late.token"), "late-peer-token-0123456789abcdef");
     write(join(state, "devices.json"), JSON.stringify({ devices: [{ token: "late-device-token-0123456789ab" }] }));
     log.write("late-peer-token-0123456789abcdef late-device-token-0123456789ab\n");
-    expect(out.join("")).toBe("before\n[hidden] [hidden]\n");
+    expect(out.join("")).toBe("before\n•••• ••••\n");
   });
 
   test("the engine's log never holds the engine's token or a key", () => {

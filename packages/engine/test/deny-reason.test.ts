@@ -31,10 +31,4 @@ describe("a no that carries the person's own words", () => {
     }
   });
 
-  test("a secret the person typed in their words does not reach the model or the screen", async () => {
-    const { r, step } = await denied(`use ${SECRET} instead`, { secrets: [SECRET] });
-    expect(step.output).toMatch(/^Not run\. The person said: use \[hidden:\d+\] instead$/);
-    expect(JSON.stringify(r.provider.requests.at(-1)!.messages)).not.toContain(SECRET);
-    r.cleanup();
-  });
 });

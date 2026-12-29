@@ -4,7 +4,7 @@ import { ChildEnv, spawn, OriginBook, OriginWatch, ConversationGate, joinedOrigi
 import { LineSplitter, RecentIds, type Command, type Effort, type EngineEvent, type ModelInfo, type PermMode, type PromptCommand } from "@navvied/protocol";
 import { killTree, launch, usesProcessGroups, NO_BACKGROUND, type AgentEngine, type Background } from "@navvied/engine";
 import { CodexTranslator, changedFiles, friendlyFailure } from "./codex-translate.ts";
-import { ProgramSteps, turnNotEnded } from "./program-steps.ts";
+import { NO_UNDO_POINTS, ProgramSteps, turnNotEnded } from "./program-steps.ts";
 import { DEFAULT_MODEL } from "./stream-engine.ts";
 import { Lending, TOOL_CALL_MS, type Lend, type Lent } from "./lending.ts";
 import { TurnContext, type TurnSource } from "./turn-context.ts";
@@ -109,6 +109,7 @@ export class CodexEngine implements AgentEngine {
       case "approve": return this.#approve(cmd, grant);
       case "answer": case "job.stop": this.#lending.tools?.handle(cmd, grant); return;
       case "compact": this.#emit({ ev: "error", msg: "This engine cannot compact on demand." }); return;
+      case "checkpoints": case "restore": this.#emit({ ev: "error", msg: NO_UNDO_POINTS }); return;
       case "model": return this.#useModel(cmd.id);
       case "effort": return this.#setEffort(cmd.level);
       case "load": this.#emit({ ev: "error", msg: "Start the program with --session <id> to continue a thread." }); return;

@@ -3,6 +3,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Jobs, defaultTools } from "../src/index.ts";
+import { heldAtMost } from "../src/tools/bash.ts";
+import { run } from "../src/tools/util.ts";
 import { portsIn } from "../src/jobs.ts";
 import type { ToolContext } from "../src/types.ts";
 import { stopAllJobs } from "../src/index.ts";
@@ -22,6 +24,13 @@ const posix = process.platform !== "win32";
 const node = (code: string): string => `${JSON.stringify(process.execPath.replaceAll("\\", "/"))} -e ${JSON.stringify(code)}`;
 
 describe("a command that is not done in time", () => {
+  test("one that prints all the time is handed on too, after two minutes or the silence it was given", async () => {
+    expect([heldAtMost(45), heldAtMost(300)]).toEqual([120, 300]);
+    let handed = false;
+    const r = await run([process.execPath, "-e", "setInterval(() => console.log('tick'), 20)"], { cwd: tmpdir(), signal: new AbortController().signal, idleMs: 60_000, timeoutMs: 1_000, onTimeout: (child) => { handed = true; child.kill(); return true; } });
+    expect([handed, r.ranOut, r.adopted]).toEqual([true, "time", true]);
+  });
+
   test("keeps running as a job, and nothing it printed is lost or shown twice", async () => {
     const { jobs, ctx } = rig();
     const first = await tool("Bash").run({ command: node("console.log('one'); setTimeout(() => { console.log('two'); }, 1800); setTimeout(() => {}, 2600)"), timeout: 1 }, ctx);

@@ -1,11 +1,11 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { DEFAULT_SANDBOX, Jobs, Sandbox, defaultTools, sandboxAbility } from "../src/index.ts";
 import { handChild, handStdio } from "../src/sandbox/index.ts";
-import { refused } from "../src/sandbox/lookout.ts";
+import { lookScript, lookout, refused } from "../src/sandbox/lookout.ts";
 import { HOOK_MS, hook, removeTree } from "../../protocol/test/support/cleanup.ts";
 import { until } from "./helpers.ts";
 import { outsideFolder } from "./outside.ts";
@@ -68,6 +68,12 @@ describe("the program of the person is seen from inside the sandbox", () => {
     expect(child.signalCode).toBe("SIGTERM");
   }, 30_000);
 
+  test.skipIf(!works)("the words macOS gets, which has no timeout program, ask and wait the same way", async () => {
+    const { pid } = await holder(), look = lookout.start(sandbox)!, shim = join(look.bin, ".look");
+    writeFileSync(shim, lookScript(true));
+    try { expect((await confined(`ps -e -o pid,args | grep -E "^ *${pid} "`)).out).toContain(`${pid} python3`); } finally { writeFileSync(shim, lookScript(false)); }
+  }, 30_000);
+
   test.skipIf(!works)("what only looks is run, and what writes, kills or shows another program's environment is refused", async () => {
     const r = await confined(`ps eww 2>&1 | head -1; ss -K 2>&1 | head -1; lsof -D r 2>&1 | head -1; fuser -k 1/tcp 2>&1 | head -1; echo done`);
     expect(r.out).toContain("ps cannot show the environment");
@@ -76,6 +82,8 @@ describe("the program of the person is seen from inside the sandbox", () => {
     expect(r.out).toContain("fuser may only look");
     expect(refused("ps", ["-e"])).toBeUndefined();
     expect(refused("ps", ["aux"])).toBeUndefined();
+    for (const args of [["-E"], ["-axE"], ["-wwE", "-p", "1"]]) expect(refused("ps", args, true)).toContain("cannot show the environment");
+    expect(refused("ps", ["-axo", "pid,comm,TIME,ELAPSED"], true)).toBeUndefined();
     expect(refused("rm", ["x"])).toContain("not available");
   }, 30_000);
 

@@ -1,6 +1,7 @@
 import type { BrowserNote } from "@navvied/protocol";
 import { FRAME_ROLES, readTree, type AxNode, type Doc, type Place, type Ref } from "./ax.ts";
 import type { Cdp } from "./cdp.ts";
+import { isOwnPage } from "../own-pages.ts";
 import { openWithRetry } from "./launch.ts";
 
 export interface Dialog { type: string; message: string; defaultPrompt?: string }
@@ -42,6 +43,7 @@ export const KEY_NAMES = Object.values(KEYS).map((k) => k.key.trim() || "Space")
 export class Tab {
   refs = new Map<number, Ref>();
   /** Where the page went since the numbers were given; the numbers are void until it is read again. */
+  own = false;
   stale = "";
   /** The text of the last reading, so that the rest of a long page is cut from the same numbers. */
   reading = "";
@@ -68,7 +70,7 @@ export class Tab {
   #dialogsAnnounced = 0;
   #quiet = new Set<() => void>();
 
-  constructor(readonly cdp: Cdp, readonly targetId: string, readonly sessionId: string, private readonly gate: (url: string) => Promise<string | undefined>, private readonly said: (note: BrowserNote) => void = () => undefined) {}
+  constructor(readonly cdp: Cdp, readonly targetId: string, readonly sessionId: string, private readonly gate: (url: string, own: boolean) => Promise<string | undefined>, private readonly said: (note: BrowserNote) => void = () => undefined) {}
 
   async init(): Promise<void> {
     const on = (m: string, p: Record<string, unknown> = {}): Promise<unknown> => this.cdp.send(m, p, this.sessionId);
@@ -109,7 +111,7 @@ export class Tab {
       case "Page.javascriptDialogClosed": this.dialog = undefined; break;
       case "Page.fileChooserOpened": if (typeof p.backendNodeId === "number") { this.chooser = p.backendNodeId; this.said({ what: "upload", state: "asked" }); } break;
       case "Page.frameNavigated":
-        if (!p.frame?.parentId) { this.stale = String(p.frame?.url ?? ""); this.url = this.stale; this.console = []; this.failures = []; this.chooser = undefined; }
+        if (!p.frame?.parentId) { this.own = isOwnPage(String(p.frame?.url ?? "")); this.stale = String(p.frame?.url ?? ""); this.url = this.stale; this.console = []; this.failures = []; this.chooser = undefined; }
         break;
       case "Runtime.consoleAPICalled": this.#add(this.console, `[${p.type}] ${(p.args ?? []).map((a: any) => a.value ?? a.description ?? a.type).join(" ")}`); break;
       case "Runtime.exceptionThrown": this.#add(this.console, `[error] ${p.exceptionDetails?.exception?.description?.split("\n")[0] ?? p.exceptionDetails?.text ?? "a script failed"}`); break;
@@ -142,7 +144,7 @@ export class Tab {
   #done(id: string): void { this.#inflight.delete(id); this.#urls.delete(id); if (!this.#inflight.size) for (const q of this.#quiet) q(); }
 
   async #paused(requestId: string, url: string, session: string): Promise<void> {
-    const why = await this.gate(url);
+    const why = await this.gate(url, this.own);
     if (why) this.refuse(hostOf(url), why);
     try { await this.cdp.send(why ? "Fetch.failRequest" : "Fetch.continueRequest", why ? { requestId, errorReason: "AccessDenied" } : { requestId }, session); } catch { /* the browser is closing */ }
   }
@@ -324,6 +326,7 @@ export class Tab {
     this.#refusals.clear();
     this.#documents.clear();
     this.#documents.add(hostOf(url));
+    this.own = isOwnPage(url);
     const ask = async (): Promise<string | undefined> => (await this.send<{ errorText?: string }>("Page.navigate", { url })).errorText;
     const error = await openWithRetry(ask).catch((e: unknown) => { throw e instanceof Error && TOOK_TOO_LONG.test(e.message) ? new Error(`${e.message}; ${stillWaitedFor(this.#urls.values())}`) : e; });
     if (error) throw new Error(this.refusal && /ACCESS_DENIED/.test(error) ? `the page was not opened: ${this.refusal}` : `the page could not be opened (${error})`);

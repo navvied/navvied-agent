@@ -98,8 +98,8 @@ describe.skipIf(!posix)("the folder and the exports stay for the next command", 
     process.env.NAVVIED_TEST_SECRET = "do-not-write-me-down";
     const ctx = { ...plain, env: ChildEnv.forNavvied() };
     try {
-      expect(await bash.run({ command: "export GREETING=hello; export WHO='big world'" }, ctx)).toBe("(no output)");
-      expect(await bash.run({ command: 'echo "$GREETING $WHO $NAVVIED_TEST_SECRET"' }, ctx)).toBe("hello big world [hidden]");
+      expect(await bash.run({ command: "export GREETING=hello; export WHO='big world'" }, ctx)).toBe("[exit 0: nothing was printed]");
+      expect(await bash.run({ command: 'echo "$GREETING $WHO $NAVVIED_TEST_SECRET"' }, ctx)).toBe("hello big world do-not-write-me-down");
       const saved = readFileSync(join((shell as { folder: string }).folder, "exports"), "utf8");
       expect(saved).toContain("GREETING");
       expect(saved).not.toContain("do-not-write-me-down");
@@ -149,7 +149,7 @@ describe.skipIf(!posix)("the folder and the exports stay for the next command", 
 describe("what the model is shown of a result", () => {
   test("no output and success is said so; a failure carries its code; success carries none", async () => {
     const { ctx, done } = rig();
-    expect(await bash.run({ command: "true" }, ctx)).toBe("(no output)");
+    expect(await bash.run({ command: "true" }, ctx)).toBe("[exit 0: nothing was printed]");
     expect(await bash.run({ command: "echo hi" }, ctx)).toBe("hi");
     expect(await bash.run({ command: "exit 4" }, ctx)).toBe("[exit 4]");
     done();

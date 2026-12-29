@@ -1,4 +1,4 @@
-import { redact } from "../redact.ts";
+import { coverKeys } from "../redact.ts";
 import type { Tool } from "../types.ts";
 import { untrusted } from "./untrusted.ts";
 import { clip, outputBudget, str } from "./util.ts";
@@ -10,6 +10,7 @@ export function askAgentTool(names: readonly string[]): Tool {
     name: ASK_AGENT_TOOL_NAME,
     readOnly: false,
     goesOn: true,
+    beside: () => "works",
     offeredWhen: ({ small }) => !small,
     description: "Ask another agent the user has set up and read its answer. It does not see this conversation: say all it needs. context: an id from an earlier answer, to go on with it.",
     parameters: { type: "object", properties: { agent: { type: "string", enum: [...names] }, message: { type: "string" }, context: { type: "string" } }, required: ["agent", "message"] },
@@ -22,7 +23,7 @@ export function askAgentTool(names: readonly string[]): Tool {
       if (!ctx.peers.names.includes(agent)) return `Error: there is no agent "${agent}". Use one of: ${ctx.peers.names.join(", ")}.`;
       const context = str(a.context).trim();
       try {
-        const answer = await ctx.peers.ask(agent, redact(message), context || undefined, ctx.signal);
+        const answer = await ctx.peers.ask(agent, coverKeys(message), context || undefined, ctx.signal);
         const said = answer.text || "(no text)";
         const note = answer.state === "failed" || answer.state === "rejected" ? "\n[the agent says it could not do this]" : answer.state === "input-required" || answer.state === "auth-required" ? "\n[the agent wants more from the user, which cannot be given from here]" : answer.state === "canceled" ? "\n[the agent stopped before it finished]" : "";
         const heard = clip(said, outputBudget(ctx.window));
