@@ -1,3 +1,4 @@
+import { personShell } from "./person-shell.ts";
 /**
  * A client for MCP servers: programs that give the agent more tools, and also resources (things to read) and prompts (ready-made requests).
  * A server is either started here as a child process and spoken to in JSON lines over its standard input and output, or reached over the web.
@@ -285,6 +286,7 @@ export class McpClient extends McpBase {
 
   /** Starts the server and completes the handshake, or throws with the reason. */
   static async start(name: string, config: McpServerConfig, started?: (client: McpClient) => void, handlers?: McpHandlers): Promise<McpClient> {
+    await personShell();
     if (!config.command) throw new Error("a connected program needs a command or an address");
     const [program, ...args] = launch([config.command, ...(config.args ?? [])]);
     const child = spawn(program!, args, { cwd: config.cwd, env: ChildEnv.forServer().with(config.env), detached: usesProcessGroups(), windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });

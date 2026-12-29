@@ -149,10 +149,11 @@ export function startMockModel() {
   };
   const usage = (n: number) => ({ choices: [], usage: { prompt_tokens: n, completion_tokens: 10 } });
   const text = (t: string, n = 100, delay = 0, held = false) => sse([...t.split(" ").map((w, i) => ({ choices: [{ delta: { content: (i ? " " : "") + w } }] })), { choices: [{ delta: {}, finish_reason: "stop" }] }, usage(n)], delay, held);
+  let calls = 0;
   const call = (name: string, args: unknown) => {
     const a = JSON.stringify(args);
     return sse([
-      { choices: [{ delta: { tool_calls: [{ index: 0, id: "call_1", type: "function", function: { name, arguments: a.slice(0, 8) } }] } }] },
+      { choices: [{ delta: { tool_calls: [{ index: 0, id: `call_${++calls}`, type: "function", function: { name, arguments: a.slice(0, 8) } }] } }] },
       { choices: [{ delta: { tool_calls: [{ index: 0, function: { arguments: a.slice(8) } }] } }] },
       { choices: [{ delta: {}, finish_reason: "tool_calls" }] }, usage(120),
     ]);
@@ -170,6 +171,7 @@ export function startMockModel() {
       const user = String([...messages].reverse().find((m) => m.role === "user")?.content ?? "");
       if (!body.stream) return Response.json({ choices: [{ message: { content: "SUMMARY" } }] });
       if (/\bfail\b/.test(user)) return new Response("model is down", { status: 500 });
+      if (/\brefuse the key\b/.test(user) && !/\bmessage agent\b/.test(user)) return new Response("the key was refused", { status: 401 });
       const write = /\bwrite (\S+)/.exec(user);
       const justRead = last?.role === "tool" && messages.at(-2)?.tool_calls?.[0]?.function?.name === "Read";
       if (write && justRead) return call("Write", { file_path: write[1], content: "hello from the agent\n" });
@@ -194,8 +196,6 @@ export function startMockModel() {
       if (assigned) return call("Agents", { action: "assign", to: assigned[1], text: assigned[2] });
       const spawned = /\bspawn agent (\S+)(?: on (\S+) at (\S+))? to (.+)/.exec(user);
       if (spawned) return call("Agents", { action: "spawn", to: spawned[1], text: spawned[4], ...(spawned[2] ? { model: spawned[2], effort: spawned[3] } : {}) });
-      const waitingFor = /\bwait for agent (.+)/.exec(user);
-      if (waitingFor) return call("Agents", { action: "wait", to: waitingFor[1] });
       const toAgent = /\bmessage agent (\S+) (.+)/.exec(user);
       if (toAgent) return call("Agents", { action: "message", to: toAgent[1], text: toAgent[2] });
       if (/\bwhere are you working\b/.test(user)) return call("Bash", { command: "pwd" });

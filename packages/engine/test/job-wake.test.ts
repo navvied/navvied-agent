@@ -13,13 +13,24 @@ const starts = (command: string, extra: Record<string, unknown> = {}) => (req: M
 };
 
 describe("a command that ended wakes an idle conversation", () => {
-  test("past the most wakes in a row the person is told once that news waits, however many commands end after that", async () => {
-    const three = (n: number): Step => ({ calls: [1, 2, 3].map((k) => ({ name: "Bash", args: { command: node(`setTimeout(() => console.log('t${n}-${k}'), ${k * 80})`), run_in_background: true } })) });
-    const r = rig((req, n) => (req.messages.at(-1)?.role === "tool" ? { text: "started" } : three(n)), { wake: true, wakeGapMs: 0 });
+  test("work that goes on by itself is not cut off after a number of turns", async () => {
+    const LAST = 15;
+    const r = rig((req, n) => (req.messages.at(-1)?.role === "tool" ? { text: "started" } : n > LAST * 2 ? { text: "all done" } : { calls: [{ name: "Bash", args: { command: `echo part ${"x".repeat(n)}`, run_in_background: true } }] }), { wake: true, wakeGapMs: 0 });
     await r.turn(prompt("go", { mode: "auto" }));
-    await r.when(() => r.of("notice").some((e) => e.msg.startsWith("Paused after")));
-    await wait(800);
-    expect(r.of("notice").filter((e) => e.msg.startsWith("Paused after"))).toHaveLength(1);
+    await r.when(() => r.text().includes("all done"));
+    expect(woken(r).length).toBeGreaterThanOrEqual(LAST);
+    r.cleanup();
+  }, 30_000);
+
+  test("news that says the same again comes ever later, and as before once the person writes", async () => {
+    const GAP_MS = 40;
+    const r = rig((req) => (req.messages.at(-1)?.role === "tool" ? { text: "started" } : { calls: [{ name: "Bash", args: { command: "echo still waiting", run_in_background: true } }] }), { wake: true, wakeGapMs: GAP_MS });
+    const at: number[] = [];
+    await r.turn(prompt("go", { mode: "auto" }));
+    for (let n = 1; n <= 6; n++) { await r.when(() => woken(r).length >= n); at.push(performance.now()); }
+    const pauses = at.slice(1).map((t, i) => t - at[i]!);
+    expect(pauses.at(-1)!).toBeGreaterThan(GAP_MS * 2 ** 4);
+    expect(pauses.at(-1)!).toBeGreaterThan(pauses[1]!);
     r.cleanup();
   }, 30_000);
 
@@ -101,19 +112,19 @@ describe("a command that ended wakes an idle conversation", () => {
 });
 
 describe("a line the model asked to be told about", () => {
-  test("wakes it, at most three times, and the end of the job wakes it once more", async () => {
-    const lines = "let n = 0; const t = setInterval(() => { console.log('ready ' + (++n)); if (n === 6) { clearInterval(t); } }, 120);";
-    const r = rig(starts(node(lines), { notify: "ready" }), { wake: true, wakeGapMs: 0 });
+  test("wakes it for as long as the job prints it, lines that came together are told together, and the end wakes it once", async () => {
+    const LINES = 6;
+    const lines = `let n = 0; const t = setInterval(() => { console.log('ready ' + (++n)); if (n === ${LINES}) { clearInterval(t); setTimeout(() => {}, 700); } }, 250);`;
+    const r = rig(starts(node(lines), { notify: "ready" }), { wake: true, wakeGapMs: 1 });
     await r.turn(prompt("go", { mode: "auto" }));
     await r.when(() => woken(r).some((t) => t.includes("finished")));
-    const notes = woken(r);
-    const printed = notes.filter((t) => t.startsWith("[job1 printed"));
-    expect(printed.length).toBe(3);
-    expect(printed[2]).toContain("it does not wake you again");
-    expect(printed[0]).toMatch(/^\[job1 printed "ready \d"; BashOutput job1 for the rest\]/);
+    const notes = woken(r), printed = notes.filter((t) => t.includes('[job1 printed "ready'));
+    expect(printed.length).toBeGreaterThan(3);
+    expect(printed.reduce((sum, t) => sum + Number(/the last of (\d+) such lines/.exec(t)?.[1] ?? 1), 0)).toBe(LINES);
+    expect(printed.at(-1)).toContain(`ready ${LINES}`);
     expect(notes.filter((t) => t.includes("finished: exit 0")).length).toBe(1);
     r.cleanup();
-  }, 30_000);
+  }, 20_000);
 
   test("what it matches is the line, whatever its case, and a line cut between two reads is still found", async () => {
     const r = rig(starts(node("process.stdout.write('Listen'); setTimeout(() => { process.stdout.write('ing on 8080\\n'); setTimeout(() => {}, 400); }, 250)"), { notify: "listening on" }), { wake: true, wakeGapMs: 0 });

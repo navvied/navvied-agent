@@ -122,7 +122,7 @@ export interface ElicitDeps {
 const questionOf = (f: Field, first?: string): QuestionItem => {
   const header = first ?? f.note;
   const text = `${f.label}${f.description ? ` (${f.description})` : ""}`;
-  return { question: header ? `${header}\n${text}` : text, ...(f.kind === "boolean" ? { choices: ["Yes", "No"] } : f.options ? { choices: f.options.map((o) => o.label) } : {}), ...(f.kind === "choices" ? { multi: true as const } : {}) };
+  return { question: header ? `${header}\n${text}` : text, ...(f.kind === "boolean" ? { choices: ["Yes", "No"] } : f.options ? { choices: f.options.map((o) => o.label) } : {}), ...(f.secret && f.kind === "string" ? { secret: true as const } : {}), ...(f.kind === "choices" ? { multi: true as const } : {}) };
 };
 
 const place = (into: Record<string, unknown>, path: string[], value: unknown): void => {

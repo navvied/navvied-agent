@@ -276,6 +276,19 @@ const programOf = (w: W): string | undefined => {
   return w.t.includes("/") && tail && !/[$(`]/.test(tail) ? programName(tail) : undefined;
 };
 
+let aliases: ReadonlyMap<string, string> = new Map();
+export const knowAliases = (known: ReadonlyMap<string, string>): void => { aliases = known; };
+
+function unaliased(raw: Raw, mode: Mode, seen: ReadonlySet<string> = new Set()): Raw[] {
+  const head = raw.words[0], text = head && !head.dyn && !seen.has(head.t) ? aliases.get(head.t) : undefined;
+  if (text === undefined) return [raw];
+  const parser = new Parser(text, mode);
+  parser.run();
+  const last = parser.raws.at(-1) ?? { words: [], redirects: [] };
+  const whole: Raw = { ...raw, words: [...last.words, ...raw.words.slice(1)], redirects: [...last.redirects, ...raw.redirects] };
+  return [...parser.raws.slice(0, -1), whole].flatMap((r) => unaliased(r, mode, new Set([...seen, head!.t])));
+}
+
 interface State { cmds: Flat[]; found: Finding[]; code: string[]; files: string[]; mode: Mode; parser: Parser }
 
 const add = (st: State, f: Finding): void => { if (!st.found.some((x) => x.key === f.key)) st.found.push(f); };
@@ -291,7 +304,7 @@ function scanInto(text: string, st: State, depth: number, fed?: Flat["fed"]): vo
   const p = new Parser(text, st.mode, st.parser);
   p.run();
   if (p.bad) add(st, TOO_BIG);
-  for (const raw of p.raws) visit(raw, st, depth, fed);
+  for (const raw of p.raws.flatMap((r) => unaliased(r, st.mode))) visit(raw, st, depth, fed);
 }
 
 /** Text a script program is given with -c / -e: strings in it that look like commands are looked at when it can run commands. */
@@ -370,6 +383,6 @@ export function shellView(command: string, mode: Mode = "posix"): View {
   const st: State = { cmds: [], found: [], code: [], files: [], mode, parser: main };
   main.run();
   if (main.bad) add(st, TOO_BIG);
-  for (const raw of main.raws) visit(raw, st, 0);
+  for (const raw of main.raws.flatMap((r) => unaliased(r, mode))) visit(raw, st, 0);
   return { cmds: st.cmds, found: st.found, code: st.code, files: st.files };
 }

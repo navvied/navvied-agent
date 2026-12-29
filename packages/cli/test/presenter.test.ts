@@ -181,6 +181,13 @@ describe("while it works", () => {
     expect(r.ticking()).toBe(false);
     expect(r.lastLive()).toEqual([]);
   });
+  test("a message taken off the line is no longer shown as next", () => {
+    const r = rig();
+    r.send({ ev: "user", qid: "q", text: "go" });
+    r.presenter.queue("q2", "also add it to the menu");
+    r.send({ ev: "dropped", qids: ["q2"], unread: true });
+    expect(r.lastLive().some((l) => l.includes("Next, after"))).toBe(false);
+  });
   test("a message sent meanwhile waits under the line until it is taken in", () => {
     const r = rig();
     r.send({ ev: "user", qid: "q", text: "go" });

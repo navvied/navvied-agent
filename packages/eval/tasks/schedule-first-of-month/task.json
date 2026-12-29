@@ -9,6 +9,5 @@
   "check": "bun \"$BENCH_FIXTURES/schedule-check.ts\" first-of-month",
   "protect": ["README.md"],
   "env": { "XDG_STATE_HOME": "{dir}/.state" },
-  "maxSteps": 20,
   "timeoutSeconds": 120
 }

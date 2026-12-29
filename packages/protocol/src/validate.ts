@@ -230,6 +230,8 @@ function validateOne(raw: unknown): Result<Command> {
       return ok(cmd);
     }
     case "cancel": return ok({ cmd: "cancel" });
+    case "queue.order": return Array.isArray(raw.qids) && raw.qids.length > 0 && raw.qids.every(isId) ? ok({ cmd: "queue.order", qids: raw.qids }) : fail("queue.order.qids must be a list of short strings");
+    case "unsend": return isId(raw.qid) ? ok({ cmd: "unsend", qid: raw.qid }) : fail("unsend.qid must be a short string");
     case "window":
       if (typeof raw.questions !== "boolean") return fail("window.questions must be true or false");
       return ok({ cmd: "window", questions: raw.questions });
@@ -426,9 +428,8 @@ function validateOne(raw: unknown): Result<Command> {
       return ok({ cmd: "device.answer", id: raw.id, choice: raw.choice });
     case "view": {
       for (const name of ["folder", "config", "model", "session"] as const) if (raw[name] !== undefined && (typeof raw[name] !== "string" || !raw[name])) return fail(`view.${name} must be a string`);
-      if (raw.maxSteps !== undefined && !(Number.isInteger(raw.maxSteps) && (raw.maxSteps as number) > 0)) return fail("view.maxSteps must be a positive whole number");
       if (raw.env !== undefined && !isEnvironment(raw.env)) return fail("view.env must be the names and values of an environment");
-      return ok({ cmd: "view", ...(raw.folder !== undefined ? { folder: raw.folder } : {}), ...(raw.config !== undefined ? { config: raw.config } : {}), ...(raw.model !== undefined ? { model: raw.model } : {}), ...(raw.session !== undefined ? { session: raw.session } : {}), ...(raw.maxSteps !== undefined ? { maxSteps: raw.maxSteps } : {}), ...(raw.mine === true ? { mine: true } : {}), ...(raw.trust === true ? { trust: true } : {}), ...(raw.env !== undefined ? { env: raw.env } : {}) } as Command);
+      return ok({ cmd: "view", ...(raw.folder !== undefined ? { folder: raw.folder } : {}), ...(raw.config !== undefined ? { config: raw.config } : {}), ...(raw.model !== undefined ? { model: raw.model } : {}), ...(raw.session !== undefined ? { session: raw.session } : {}), ...(raw.mine === true ? { mine: true } : {}), ...(raw.trust === true ? { trust: true } : {}), ...(raw.env !== undefined ? { env: raw.env } : {}) } as Command);
     }
     case "web.link":
       if (raw.site !== undefined && (typeof raw.site !== "string" || raw.site.length > 300)) return fail("web.link.site must be a web address");
@@ -545,7 +546,7 @@ function validateOne(raw: unknown): Result<Command> {
       if (!isColleagueName(raw.to) || !isColleagueName(raw.from) || !isAgentId(raw.sender)) return fail("agent.remote needs the agent (to), its leader's name (from) and its leader's id (sender)");
       if (!isCaps(raw.caps)) return fail(`agent.remote.caps must be at most ${AGENT_MOST_HOPS} agent ids`);
       if (!(AGENT_REMOTE_ACTIONS as readonly unknown[]).includes(raw.action)) return fail(`agent.remote.action must be ${AGENT_REMOTE_ACTIONS.join(", ")}`);
-      const teamNeeded = raw.action !== "wake" && raw.action !== "stop" && raw.action !== "wait" && raw.action !== "leave";
+      const teamNeeded = raw.action !== "wake" && raw.action !== "stop" && raw.action !== "leave";
       if (teamNeeded ? !isTeamName(raw.team) : raw.team !== undefined && !isTeamName(raw.team)) return fail("agent.remote.team must be the name of a team");
       if (raw.task !== undefined && !isTaskNumber(raw.task)) return fail("agent.remote.task must be a task number");
       if (raw.status !== undefined && !(TEAM_TASK_STATUSES as readonly unknown[]).includes(raw.status)) return fail(`agent.remote.status must be ${TEAM_TASK_STATUSES.join(", ")}`);

@@ -6,7 +6,6 @@ export const ASK_TOOL_NAME = "AskUserQuestion";
 const MOST_QUESTIONS = 4;
 const MOST_CHOICES = 4;
 
-/** What a model sent as questions, made into the shape of the protocol: a lone question may come as text, choices as a list of words. */
 export function questionsOf(raw: unknown): QuestionItem[] {
   const list = Array.isArray(raw) ? raw : typeof raw === "string" && raw.trim() ? [raw] : [];
   return list.slice(0, MOST_QUESTIONS).flatMap((q): QuestionItem[] => {
@@ -20,10 +19,10 @@ export function questionsOf(raw: unknown): QuestionItem[] {
   });
 }
 
-/** Ask the person something only they know. Read-only, so plan mode may use it; the engine runs it (it waits for a person), not the tool. */
 export const ask: Tool = {
   name: ASK_TOOL_NAME,
   readOnly: true,
+  givesWay: true,
   description: "Ask 1-4 questions when a needed fact is missing and any answer would be a guess (port, name). Up to 4 short choices each, best first; free answers allowed. Find out the rest yourself.",
   parameters: {
     type: "object",

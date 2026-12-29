@@ -13,6 +13,5 @@
   "protect": [
     "install.sh"
   ],
-  "maxSteps": 30,
   "timeoutSeconds": 600
 }

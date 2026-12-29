@@ -35,6 +35,39 @@ const places = (text: string, piece: string): number[] => {
 };
 const lineOf = (text: string, index: number): number => text.slice(0, index).split("\n").length;
 
+const ESCAPES: Readonly<Record<string, string>> = { n: "\n", t: "\t", r: "\r", '"': '"', "'": "'", "\\": "\\" };
+const unescaped = (s: string): string => s.replace(/\\(?:u([0-9a-fA-F]{4})|([ntr"'\\]))/g, (_, code?: string, c?: string) => (code ? String.fromCharCode(Number.parseInt(code, 16)) : ESCAPES[c!]!));
+
+const NEAR_LEAST = 0.5;
+const NEAR_SHOWN = 12;
+const wordsOf = (line: string): string[] => line.toLowerCase().match(/[\p{L}\p{N}_$]+|[^\s\p{L}\p{N}]/gu) ?? [];
+const likeness = (a: string, b: string): number => {
+  if (a.trim() === b.trim()) return 1;
+  const left = new Map<string, number>(), x = wordsOf(a), y = wordsOf(b);
+  for (const w of x) left.set(w, (left.get(w) ?? 0) + 1);
+  let shared = 0;
+  for (const w of y) { const n = left.get(w) ?? 0; if (n) { shared++; left.set(w, n - 1); } }
+  return x.length + y.length ? (2 * shared) / (x.length + y.length) : 0;
+};
+
+function nearest(text: string, from: string): string {
+  const lines = text.split("\n"), want = withoutGutter(from).replace(/^\n+|\n+$/g, "").split("\n").slice(0, NEAR_SHOWN), key = want.reduce((most, l, i) => (l.trim().length > want[most]!.trim().length ? i : most), 0);
+  let best = NEAR_LEAST, at = -1;
+  for (let i = 0; i < lines.length; i++) {
+    if (likeness(lines[i]!, want[key]!) < NEAR_LEAST) continue;
+    const start = i - key, score = want.reduce((sum, w, k) => sum + likeness(lines[start + k] ?? "", w), 0) / want.length;
+    if (score > best) { best = score; at = Math.max(0, start); }
+  }
+  return at < 0 ? "" : ` The nearest text in the file is:\n${lines.slice(at, at + want.length).map((l, i) => `${String(at + i + 1).padStart(6)}\t${l}`).join("\n")}\nCopy old_string from it (without the line numbers) if that is the place.`;
+}
+
+const MADE_LEAST = 20;
+const whyNot = (text: string, c: Change): string => {
+  const to = c.to.trim(), at = to.length < MADE_LEAST ? -1 : text.indexOf(to);
+  const made = at < 0 ? "" : ` new_string is already in the file (line ${lineOf(text, at)}): if this change was made before, go on with the next step.`;
+  return `old_string was not found.${made}${nearest(text, c.from) || (made ? "" : " Read the file again and copy the text exactly, including whitespace.")}`;
+};
+
 interface Span { start: number; end: number; to: string }
 
 /** Every place where `c.from` is in `text` once both are folded, cut at whole characters of the original (never inside what one character became). */
@@ -87,6 +120,8 @@ function find(text: string, c: Change): { spans: Span[]; note?: string } {
   }
   const both = byLines(text, c, (l) => plain(l).replace(/[ \t]+/g, " ").trim());
   if (both.length) return { spans: both, note: "matched the lines ignoring indentation and spacing, with plain quotes and dashes where the file has typographic ones" };
+  const from = unescaped(c.from);
+  if (from !== c.from) { const r = find(text, { ...c, from, to: unescaped(c.to) }); if (r.spans.length) return { ...r, note: "\\n, \\t and the like in old_string and new_string were read as the characters they stand for" }; }
   return { spans: [] };
 }
 
@@ -112,7 +147,7 @@ export function applyChange(text: string, c: Change, exactOnly = false): Applied
   if (!c.from) return { error: "old_string is empty." };
   if (c.from === c.to) return { error: "old_string and new_string are identical." };
   const { spans, note } = exactOnly ? { spans: places(text, c.from).map((start) => ({ start, end: start + c.from.length, to: c.to })), note: undefined } : find(text, c);
-  if (!spans.length) return { error: "old_string was not found. Read the file again and copy the text exactly, including whitespace." };
+  if (!spans.length) return { error: whyNot(text, c) };
   if (spans.length > 1 && !c.all) return { error: `old_string matches ${spans.length} places (lines ${spans.slice(0, 6).map((s) => lineOf(text, s.start)).join(", ")}${spans.length > 6 ? ", …" : ""}). Add surrounding context to make it unique, or set replace_all.` };
   const used = c.all ? spans : spans.slice(0, 1);
   let out = "", at = 0;

@@ -1,7 +1,7 @@
 import { EFFORTS, MOST_STOP_WAIT_S, PERM_MODES, SESSION_KINDS, type Effort, type PermMode, type SessionKind } from "@navvied/protocol";
 
-export type CommandName = "run" | "chat" | "serve" | "web" | "models" | "checkpoints" | "restore" | "init" | "update" | "doctor" | "help" | "version" | "guard" | "schedule" | "acp" | "plugin" | "a2a" | "engine" | "trust";
-const COMMANDS: readonly CommandName[] = ["run", "chat", "serve", "web", "models", "checkpoints", "restore", "init", "update", "doctor", "help", "version", "guard", "schedule", "acp", "plugin", "a2a", "engine", "trust"];
+export type CommandName = "run" | "chat" | "serve" | "web" | "models" | "checkpoints" | "restore" | "init" | "update" | "doctor" | "help" | "version" | "guard" | "schedule" | "acp" | "plugin" | "a2a" | "engine" | "trust" | "send";
+const COMMANDS: readonly CommandName[] = ["run", "chat", "serve", "web", "models", "checkpoints", "restore", "init", "update", "doctor", "help", "version", "guard", "schedule", "acp", "plugin", "a2a", "engine", "trust", "send"];
 
 export interface Options {
   mode?: PermMode;
@@ -21,7 +21,6 @@ export interface Options {
   trust?: boolean;
   off?: boolean;
   thinking: boolean;
-  maxSteps?: number;
   config?: string;
   color?: boolean;
   http?: boolean;
@@ -44,9 +43,9 @@ export type ParseResult =
 
 const fail = (error: string): ParseResult => ({ ok: false, error });
 
-const VALUE_FLAGS = new Set(["mode", "model", "effort", "cwd", "session", "schema", "answers", "max-steps", "config", "port", "host", "web", "allow-origin", "site", "kind", "wait"]);
+const VALUE_FLAGS = new Set(["mode", "model", "effort", "cwd", "session", "schema", "answers", "config", "port", "host", "web", "allow-origin", "site", "kind", "wait"]);
 const BOOLEAN_FLAGS = new Set(["keep", "env-from-stdin", "when-idle", "last", "json", "yes", "thinking", "no-color", "color", "stdio", "http", "a2a", "help", "version", "ready-line", "sandboxed", "trust", "off"]);
-const TAKE_WORDS: ReadonlySet<CommandName> = new Set(["run", "schedule", "plugin", "a2a", "chat", "restore", "update", "engine", "trust"]);
+const TAKE_WORDS: ReadonlySet<CommandName> = new Set(["run", "send", "schedule", "plugin", "a2a", "chat", "restore", "update", "engine", "trust"]);
 const SHORT: Record<string, string> = { h: "help", v: "version", m: "model", y: "yes" };
 
 export function parseArgs(argv: readonly string[]): ParseResult {
@@ -105,11 +104,6 @@ export function parseArgs(argv: readonly string[]): ParseResult {
       case "effort":
         if (!EFFORTS.includes(value as Effort)) return fail(`--effort must be one of ${EFFORTS.join(", ")}`);
         options.effort = value as Effort; break;
-      case "max-steps": {
-        const n = Number(value);
-        if (!Number.isInteger(n) || n < 1) return fail("--max-steps must be a positive whole number");
-        options.maxSteps = n; break;
-      }
       case "wait": {
         const seconds = Number(value);
         if (!Number.isInteger(seconds) || seconds < 0 || seconds > MOST_STOP_WAIT_S) return fail(`--wait must be a whole number of seconds, at most ${MOST_STOP_WAIT_S}`);

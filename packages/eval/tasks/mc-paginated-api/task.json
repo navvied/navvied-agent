@@ -14,7 +14,6 @@
   "protect": [
     "README.md"
   ],
-  "maxSteps": 80,
   "timeoutSeconds": 600,
   "setup": "bun \"$BENCH_FIXTURES/start-web.ts\" && echo \"http://127.0.0.1:$(cat .bench-port)\" > docs-url.txt",
   "teardown": "bun \"$BENCH_FIXTURES/stop-web.ts\"",

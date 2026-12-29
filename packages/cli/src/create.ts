@@ -1,3 +1,4 @@
+import { CHECKERS_OFF, checkersFor } from "./checkers.ts";
 import { leanSoul, referenceFor, soulFor, type Brain } from "./soul.ts";
 import { DeviceStore } from "./devices.ts";
 import { mkdirSync, statSync } from "node:fs";
@@ -12,7 +13,7 @@ import { toolSwitch } from "./tools-info.ts";
 import { TerminalState, backendFor } from "./terminal.ts";
 import { SandboxState, sandboxSetting } from "./sandbox.ts";
 import { rulesOf } from "./project-rules.ts";
-import { accountPath, attachmentsDir, chatFilesDir, chatSessionsDir, checkpointsDir, configPath, mcpAuthPath, jobsDir, toolFilesDir, schedulesPath, skillLedgerPath, userSkillsDir, loadConfig, chatFolderOf, ownFoldersOf, stateSecretFiles, searchIndexPath, pluginStatePath, terminalStatePath, sandboxStatePath, spentModelsPath, a2aTokensPath, devicesPath, resolveModel, sessionsDir, type ConfigFile, type ModelEntry, type ResolvedModel, LOCAL_HOSTS, personalFolder } from "./config.ts";
+import { accountPath, attachmentsDir, chatFilesDir, chatSessionsDir, checkpointsDir, configPath, mcpAuthPath, jobsDir, toolFilesDir, schedulesPath, skillLedgerPath, userSkillsDir, loadConfig, chatFolderOf, ownFoldersOf, stateSecretFiles, searchIndexPath, pluginStatePath, terminalStatePath, sandboxStatePath, spentModelsPath, a2aTokensPath, devicesPath, resolveModel, sessionsDir, type ConfigFile, type ModelEntry, type ResolvedModel, LOCAL_HOSTS, personalFolder, runsInCloud } from "./config.ts";
 import { Conversations } from "./conversations.ts";
 import { scheduleFor } from "./schedule-tool.ts";
 import type { TaskDesk } from "./schedule-run.ts";
@@ -88,7 +89,7 @@ export function billingNow(m: ResolvedModel, at: Place): Billing {
 }
 
 const providerFor = (api: "chat" | "messages" | "responses" | "ollama" | undefined, cfg: ChatCompletionsConfig, window: number, credentials?: Credentials, pdf?: boolean): Provider =>
-  api === "messages" ? new MessagesApiProvider({ ...(pdf ? { readsPdf: true } : {}), baseUrl: cfg.baseUrl, model: cfg.model, ...(cfg.apiKey ? { apiKey: cfg.apiKey } : {}), ...(cfg.headers ? { headers: cfg.headers } : {}), ...(credentials ? { credentials } : {}) })
+  api === "messages" ? new MessagesApiProvider({ ...(pdf ? { readsPdf: true } : {}), baseUrl: cfg.baseUrl, model: cfg.model, window, ...(cfg.apiKey ? { apiKey: cfg.apiKey } : {}), ...(cfg.headers ? { headers: cfg.headers } : {}), ...(credentials ? { credentials } : {}) })
   : api === "responses" ? new ResponsesApiProvider({ ...(pdf ? { readsPdf: true } : {}), baseUrl: cfg.baseUrl, model: cfg.model, ...(cfg.apiKey ? { apiKey: cfg.apiKey } : {}), ...(cfg.headers ? { headers: cfg.headers } : {}), ...(credentials ? { credentials } : {}) })
   : api === "ollama" ? new OllamaProvider({ baseUrl: cfg.baseUrl, model: cfg.model, contextTokens: window, ...(cfg.headers ? { headers: cfg.headers } : {}) })
   : new ChatCompletionsProvider(cfg, credentials);
@@ -195,7 +196,7 @@ function switcherFor(file: ConfigFile | null, current: string, env: Record<strin
 }
 
 export interface EngineExtras {
-  launchedFrom?: Record<string, string>; programTools?: ToolDesk; originBook?: OriginBook; wake?: boolean; attended?: () => boolean; conversations?: Conversations; inbound?: true; computer?: ComputerHelper | (() => ComputerHelper | undefined); shelf?: MediaShelf; schedulesChanged?: () => void; tasks?: TaskDesk; lookOnly?: boolean; bornOf?: readonly string[]; localVision?: LocalVisionOf; earlier?: string; colleague?: Colleague }
+  launchedFrom?: Record<string, string>; programTools?: ToolDesk; originBook?: OriginBook; wake?: boolean; attended?: () => boolean; conversations?: Conversations; inbound?: true; computer?: ComputerHelper | (() => ComputerHelper | undefined); shelf?: MediaShelf; schedulesChanged?: () => void; backgroundChanged?: () => void; tasks?: TaskDesk; lookOnly?: boolean; bornOf?: readonly string[]; localVision?: LocalVisionOf; earlier?: string; colleague?: Colleague }
 export interface Colleague { control: AgentControl; profile(conversation: string): AgentProfile | undefined }
 
 const INBOUND_OFF = new Set(["Remember", "SkillManage", "Recall"]);
@@ -240,6 +241,7 @@ function builtEngine(options: Options, io: IO, say: (e: EngineEvent) => void, ex
   const emit = journal ? (e: EngineEvent): void => { journal.record(e); say(e); } : say;
   const home = homeFrom(io.env);
   const projectTrust = projectTrustFor(io.env, options.trust && !extras.inbound ? cwd : undefined), trusted = (): boolean => projectTrust.folderTrusted(cwd);
+  const checkers = kind === "agent" && !extras.inbound && !runsInCloud(options, io.env) ? checkersFor({ env: io.env, fetchFn: io.fetch ?? fetch, off: file.ok && file.value?.checkers === CHECKERS_OFF }) : undefined;
   const memory = (conversation: string): MemoryPaths => ({ ...memoryPathsFor(cwd, folder, conversation, home), trustedAt: projectTrust.trustedAt });
   const meaning = kind === "chat" || extras.inbound ? undefined : meaningFor(file.value?.memory?.embeddings, io.env, vectorsFor(searchIndexPath(io.env)));
   const byMeaning = meaning && notesByMeaning(meaning, (conversation = sessionId) => noteTexts(memory(conversation)));
@@ -291,8 +293,11 @@ function builtEngine(options: Options, io: IO, say: (e: EngineEvent) => void, ex
     ...(extras.inbound ? { outside: true as const } : file.value?.a2a && Object.keys(file.value.a2a.peers).length ? { peers: peerBook(file.value.a2a.peers, io.env, io.fetch, undefined, options.config) } : {}),
     backend: backendFor(new TerminalState(terminalStatePath(io.env)), file.value?.terminal),
     env: scrub,
+    trusted,
+    ...(checkers ? { checkers } : {}),
     confinement: { setting: () => sandboxSetting(new SandboxState(sandboxStatePath(io.env)), file.value?.sandbox), hide: () => programKeyFiles(io.env, options.config), protect: () => programKeyFiles(io.env, options.config), repositories: () => repositories, ready: scanned },
     jobsDir: jobsDir(io.env),
+    ...(extras.backgroundChanged ? { backgroundChanged: extras.backgroundChanged } : {}),
     originBook,
     bornOf: born,
     ...(extras.inbound ? {} : { recall: book.recall(sessionNow) }),
@@ -365,7 +370,6 @@ function builtEngine(options: Options, io: IO, say: (e: EngineEvent) => void, ex
       ...(byMeaning ? { prepare: byMeaning.prepare } : {}),
       ...(kind === "chat" || extras.inbound || !file.value?.memory?.extract ? {} : { memoryExtract: file.value.memory.extract }),
       ...(kind === "chat" ? {} : { checkpoints: new Checkpoints({ dir: checkpointsDir(io.env), session: sessionId, repositoryOf: inRepository }) }),
-      ...(options.maxSteps ? { maxSteps: options.maxSteps } : {}),
     });
     connectPrograms(own);
     return own;

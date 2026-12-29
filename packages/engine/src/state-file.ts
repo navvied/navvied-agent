@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { chmodSync, closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { open } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { NotSaved, withFileLock } from "./file-lock.ts";
 import type { Check } from "./state-shape.ts";
@@ -78,6 +79,34 @@ function refuseLeavingTheProject(path: string, target: string): void {
 const writtenHeard = new Set<(path: string) => void>();
 export const onStateWritten = (hear: (path: string) => void): (() => void) => { writtenHeard.add(hear); return () => { writtenHeard.delete(hear); }; };
 export function stateChanged(path: string): void { for (const hear of writtenHeard) hear(path); }
+
+const flushing = new Map<string, { again: boolean; done: Promise<void> }>();
+
+export function flushSoon(path: string): void {
+  const under = flushing.get(path);
+  if (under) { under.again = true; return; }
+  const flush = { again: false, done: Promise.resolve() };
+  flushing.set(path, flush);
+  flush.done = flushFile(path).catch((error: unknown) => {
+    if (!NOTHING_THERE.has((error as NodeJS.ErrnoException).code ?? "")) process.emitWarning(STATE_WORDS.notFlushed(path, error instanceof Error ? error.message : String(error)));
+  }).finally(() => { flushing.delete(path); if (flush.again) flushSoon(path); });
+}
+
+export async function flushed(): Promise<void> {
+  while (flushing.size) await Promise.all([...flushing.values()].map((flush) => flush.done));
+}
+
+async function flushFile(path: string): Promise<void> {
+  const file = await open(path, "r+");
+  try { await file.sync(); } finally { await file.close(); }
+}
+
+export function appendLine(path: string, line: string): void {
+  const file = openSync(path, "a", OWNER_ONLY);
+  try { writeFileSync(file, line); } finally { closeSync(file); }
+  flushSoon(path);
+  stateChanged(path);
+}
 
 export interface StateWrite { path: string; data: string | Uint8Array; mode?: number | "kept" }
 

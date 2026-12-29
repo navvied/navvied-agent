@@ -53,7 +53,7 @@ function mcpAsks(value: Record<string, unknown>): Pick<McpEntry, "sampling" | "e
 export interface McpEntry { command?: string; args?: string[]; env?: Record<string, string>; cwd?: string; url?: string; headers?: Record<string, string>; oauth?: { clientId?: string; clientSecret?: string; scope?: string }; sampling?: "ask" | "allow" | "off"; elicitation?: "ask" | "off"; maxTokens?: number; maxPerTurn?: number }
 
 export interface TerminalConfig { docker?: { image?: string }; env?: string[] }
-export interface ConfigFile { default?: string; a2a?: A2aConfig; terminal?: TerminalConfig; sandbox?: "on" | "off" | { network?: boolean }; folders?: string[]; guestModels?: boolean; steps?: "list" | "fold" | "all"; applyPatch?: "auto" | "on" | "off"; fallback?: string[]; theme?: string; accent?: string; autoUpdate?: boolean; autostart?: boolean; webProxy?: { url: string; token: string }; media?: MediaConfig; models: Record<string, ModelEntry>; providers?: Record<string, SavedProvider>; endpoints?: Record<string, EndpointRecord>; mcp?: Record<string, McpEntry>; hooks?: HookConfig; syncConversations?: boolean; permissions?: RuleSet; skills?: { approval?: "ask" | "auto"; compare?: CompareCommand }; memory?: { extract?: "off" | "rules" | "model"; embeddings?: EmbeddingSettings } }
+export interface ConfigFile { default?: string; a2a?: A2aConfig; terminal?: TerminalConfig; sandbox?: "on" | "off" | { network?: boolean }; checkers?: "on" | "off"; folders?: string[]; guestModels?: boolean; steps?: "list" | "fold" | "all"; applyPatch?: "auto" | "on" | "off"; fallback?: string[]; theme?: string; accent?: string; autoUpdate?: boolean; autostart?: boolean; webProxy?: { url: string; token: string }; media?: MediaConfig; models: Record<string, ModelEntry>; providers?: Record<string, SavedProvider>; endpoints?: Record<string, EndpointRecord>; mcp?: Record<string, McpEntry>; hooks?: HookConfig; syncConversations?: boolean; permissions?: RuleSet; skills?: { approval?: "ask" | "auto"; compare?: CompareCommand }; memory?: { extract?: "off" | "rules" | "model"; embeddings?: EmbeddingSettings } }
 
 export interface ResolvedModel {
   name: string;
@@ -96,6 +96,8 @@ export const searchIndexPath = (env: Env, platform: Platform = process.platform)
 export const terminalStatePath = (env: Env, platform: Platform = process.platform): string => joiner(platform)(stateDir(env, platform), "terminal.json");
 export const spentModelsPath = (env: Env, platform: Platform = process.platform): string => joiner(platform)(stateDir(env, platform), "spent-models.json");
 export const sandboxStatePath = (env: Env, platform: Platform = process.platform): string => joiner(platform)(stateDir(env, platform), "sandbox.json");
+export const deskNotesPath = (env: Env, platform: Platform = process.platform): string => joiner(platform)(stateDir(env, platform), "agents-under-way.json");
+export const openTurnsDir = (env: Env, platform: Platform = process.platform): string => joiner(platform)(stateDir(env, platform), "open-turns");
 export const jobsDir = (env: Env, platform: Platform = process.platform): string => joiner(platform)(stateDir(env, platform), "jobs");
 export const copiesPath = (env: Env, platform: Platform = process.platform): string => joiner(platform)(stateDir(env, platform), "copies.json");
 export const copiesDir = (env: Env, platform: Platform = process.platform): string => joiner(platform)(stateDir(env, platform), "copies");
@@ -354,6 +356,10 @@ function loadConfigFile(path: string): Result<ConfigFile | null> {
       endpoints[id] = { name: v.name, baseUrl: v.baseUrl, api: v.api, ...(typeof v.key === "string" && v.key ? { key: v.key } : {}), models, ...(typeof v.addedBy === "string" && v.addedBy ? { addedBy: v.addedBy } : {}) };
     }
     if (Object.keys(endpoints).length) config.endpoints = endpoints;
+  }
+  if (raw.checkers !== undefined) {
+    if (raw.checkers !== "on" && raw.checkers !== "off") return { ok: false, error: `${path}: "checkers" must be "on" or "off"` };
+    config.checkers = raw.checkers;
   }
   if (raw.sandbox !== undefined) {
     const s = raw.sandbox as unknown;

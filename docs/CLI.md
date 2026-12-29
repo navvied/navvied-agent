@@ -36,6 +36,7 @@ Prefer a window? The desktop app runs the same program with nothing to type: [do
 * A call to the model that fails because it was busy, asked to slow down, broke, or the connection dropped is made again by itself, up to 7 more times and about two minutes of waiting in all (the service's `Retry-After` is obeyed), and a line says so before each wait. A model server that nobody is listening on is not tried again: it is said at once, with the address ("Nothing answers at http://127.0.0.1:11434. Start the model server, then send again."). `NAVVIED_RETRIES=0` turns it off; any number up to 20 sets how many more tries.
 
 Sessions are saved under `~/.local/state/navvied/sessions`; continue one with `--session <id>`.
+`navvied send --session <id> "<message>"` (or the message on its standard input) gives a message to a conversation of this computer from another terminal or a script, whether it is open or not. A conversation at rest starts at once, one at work reads it at its next step, and the command ends as soon as navvied's engine has the message; the work goes on there. `--mode` sets how freely the agent may act.
 
 ## Models, effort and switching
 
@@ -256,6 +257,12 @@ While you use the interactive app, the installed program checks for a newer rele
 
 Turn it off with `"autoUpdate": false` in the configuration file, or by setting `NAVVIED_NO_UPDATE=1`. A copy run from source is never touched.
 
+The page the engine shows (in the browser and in the desktop app) can change without a new release. When the engine starts
+it asks navvied.com once for the newest page, and takes it only if navvied signed it, its bytes match what was signed, and it
+says it works with this engine. It is kept for the next start and used offline; a page that fails any check is never used,
+and the page built into the program stays. Files of the page before are still served, so an open tab keeps working until it
+reloads. Turn it off with `NAVVIED_PAGE_CHANNEL=off`.
+
 ## Connecting a model
 
 There is one place to add a model: `/providers`. The first run, `/model`'s last row, "Add model", and `navvied init` from a shell all open it. `/model` only chooses between what is already connected. Everything is chosen with the arrow keys, Enter, Left (back) and Esc (cancel); typing is only for a key, a field, an address or a search.
@@ -345,6 +352,32 @@ Besides a program started on your computer (`"command"`), a connected program (M
 ```
 
 Use `url` or `command`, not both. The headers are sent with every message (a token goes here; the file is kept private). Its tools join navvied's own as `mcp__issues__<tool>`, and are held to the same permission rules as any other tool. A server that cannot be reached, or turns the token down, is reported as a note and the rest carry on.
+
+## Mistakes a change brings to other files
+
+After every change to code the agent is told what it broke, in any common language, from the first start on:
+
+* A name the change took away that other files still use (25 families of languages, nothing to install).
+* A file that can no longer be read: by navvied itself for TypeScript, JavaScript, JSON, TOML and YAML, and by the language's own
+  tool where it is on the computer (Python, PHP, Ruby, shell, Go, Rust, Lua, Swift).
+* Wrong arguments and types in the files that use the changed one: TypeScript and Python always, C, Go and Rust when `clangd`,
+  `gopls` or `rust-analyzer` is on the computer.
+
+TypeScript is checked by the project's own copy. The Python checker (Pyright), and a TypeScript for a project whose copy cannot be
+used, are fetched once from the npm registry when a file of that language is first changed: 4 and 5 MB, one exact version, kept only
+when its SHA-256 is the expected one, in navvied's own folder. The work does not wait for it. They run in the same sandbox as
+commands; where there is no sandbox, only in a folder you trust. `"checkers": "off"` in the configuration, or `NAVVIED_CHECKERS=off`,
+fetches nothing.
+
+## Conversations talking to each other
+
+Every conversation is an agent under its title, on this computer and on your other computers. An agent messages another with the
+`Agents` tool (`message`, `assign`, `spawn`): the one asked is woken if it is off or idle and works in its own conversation, and its
+answer comes back by itself into the asker's conversation as a new message that starts the asker's next turn, so the asker never
+waits, checks or reads the other conversation. Every question gets exactly one reply: the asked agent's last words, or a message it
+sends back to the asker during that turn; when its turn ends without words, fails, or is stopped, the reply says so and why. A name
+copied whole from the list (with its computer, team or state) is found, and a talk that goes back and forth ends after a set number
+of hops.
 
 ## Other agents (A2A)
 
@@ -491,6 +524,10 @@ While it works, the line under your message shows what it is doing, how many ste
 What the agent **did** and what it **says** are shown apart. The steps sit in a block that starts with `⚙ Work` and has a rail on the left; it closes with a line saying what it came to (`└ Ran 5 commands, read 1 file · 1 failed · 9.0 s`). The answer comes after it under `⬢ navvied  report`. If the agent works, says something, and works again, there are two blocks and two reports. `/steps` shows every step of the last turn in detail (what it ran, how long it took, and what it printed); `/output` shows the last step's output in full.
 
 ### The steps of a block
+
+A message sent while navvied works is read at once, also in the middle of an answer; a long command, script or call goes on in the background. While a message still waits, the up key on an empty line takes it back so you can edit it. When navvied itself was closed or the computer went down during work, the next start goes on with it and then reads the messages that still waited, unless that was more than a day ago.
+
+Messages between agents are kept the same way: what an agent has not answered yet is taken up at the next start, and an agent that asked always hears back. A message to an agent on a computer that cannot be reached is kept and goes out as soon as that computer is back; after a day the sender is told it was not delivered.
 
 As in the web UI, every step of a finished block stays on the screen as **one line** (mark, what it did, how long it took); a step that went wrong (failed, refused, timed out, stopped) or changed a file shows more under its line: what it said, or the diff. The header says what the block came to (`⚙ Work  Ran 5 commands, read 1 file  ·  1 failed  ·  6.7 s  ·  Ctrl+O for details`). While the block is working, the live area lists the steps so far (the last eight) above the spinner and the last lines the running step printed. **Ctrl+O** opens every step of the turn in full on a page of its own: what each one ran and everything it printed. The arrows, PageUp/PageDown, Home/End and the mouse wheel scroll; it follows the end while work is still going on; Esc, `q` or Ctrl+O close it. It works while the agent is working. `/steps` prints the same in the conversation (40 lines per step) and `/output` the last step's output in full.
 

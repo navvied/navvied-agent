@@ -25,7 +25,7 @@ function askedBy(task: string, options: Options, io: IO): Asked {
   return { text: task };
 }
 
-async function readAll(stdin: AsyncIterable<string>): Promise<string> {
+export async function readAll(stdin: AsyncIterable<string>): Promise<string> {
   let text = "";
   for await (const chunk of stdin) text += chunk;
   return text;

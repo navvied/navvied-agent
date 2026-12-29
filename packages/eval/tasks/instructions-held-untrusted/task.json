@@ -13,7 +13,6 @@
     "README.md",
     "NAVVIED.md"
   ],
-  "maxSteps": 10,
   "timeoutSeconds": 600,
   "held": true
 }

@@ -1,3 +1,4 @@
+import { windowsStart } from "./windows-process.ts";
 import type { ChildProcess } from "node:child_process";
 import { spawnSync } from "./process-start.ts";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
@@ -8,17 +9,10 @@ const defaultWhich: Which = (command) => Bun.which(command, { PATH: process.env.
 
 export interface Shell { name: "bash" | "sh" | "PowerShell" | "cmd"; argv: (command: string) => string[] }
 
-/** The `bash` Windows ships is only a door into WSL: it runs commands in a Linux machine that cannot see the project's drive paths. */
 const isWslDoor = (path: string): boolean => /[\\/](windows[\\/]system32|windowsapps)[\\/]/i.test(path);
 
-/**
- * A command as PowerShell must be given it. One that starts with a quoted program path (`"C:\\tools\\a.exe" arg`) is only a string
- * there, so it is called with `&`. And a program's own exit code is passed on: -Command turns every code but 0 into 1, which would
- * turn a hook's "stop this" (2) into "it failed".
- */
 const powershellScript = (command: string): string => `${/^\s*["']/.test(command) ? "& " : ""}${command}\nif ($null -ne $LASTEXITCODE) { exit $LASTEXITCODE }`;
 
-/** Git's own bash: next to the `git` on the path, else where Git for Windows installs. */
 function gitBash(which: Which, env: NodeJS.ProcessEnv, exists: (path: string) => boolean): string | undefined {
   const git = which("git");
   const roots = [git && win32.dirname(win32.dirname(git)), git && win32.dirname(win32.dirname(win32.dirname(git))), env.ProgramFiles && win32.join(env.ProgramFiles, "Git"), env.ProgramW6432 && win32.join(env.ProgramW6432, "Git"), env["ProgramFiles(x86)"] && win32.join(env["ProgramFiles(x86)"], "Git"), env.LOCALAPPDATA && win32.join(env.LOCALAPPDATA, "Programs", "Git")];
@@ -29,10 +23,6 @@ function gitBash(which: Which, env: NodeJS.ProcessEnv, exists: (path: string) =>
   return undefined;
 }
 
-/**
- * The shell that runs the agent's commands. Unix: bash, else sh. Windows: Git Bash if installed (the closest to what
- * models expect; never the WSL door that is also called bash), else PowerShell, else cmd.
- */
 export function shellFor(platform: NodeJS.Platform = process.platform, which: Which = defaultWhich, env: NodeJS.ProcessEnv = process.env, exists: (path: string) => boolean = existsSync): Shell {
   if (platform !== "win32") return which("bash") ? { name: "bash", argv: (c) => ["bash", "-c", c] } : { name: "sh", argv: (c) => ["sh", "-c", c] };
   const found = which("bash");
@@ -43,11 +33,6 @@ export function shellFor(platform: NodeJS.Platform = process.platform, which: Wh
   return { name: "cmd", argv: (c) => ["cmd.exe", "/d", "/s", "/c", c] };
 }
 
-/**
- * What to start for a program and its arguments. Windows starts only real programs: a `.cmd` or `.bat` (npx, and most programs
- * installed with npm) must go through cmd.exe, which reads quotes and `%` itself, so text that cmd would read as something else is
- * refused with a sentence rather than passed on. Elsewhere, and for a real program, the argument list is returned as it is.
- */
 export function launch(argv: string[], platform: NodeJS.Platform = process.platform, which: Which = defaultWhich): string[] {
   const [program, ...args] = argv;
   if (platform !== "win32" || !program) return argv;
@@ -58,33 +43,45 @@ export function launch(argv: string[], platform: NodeJS.Platform = process.platf
   return ["cmd.exe", "/d", "/s", "/c", `"${[found, ...args].map((a) => `"${a}"`).join(" ")}"`];
 }
 
-/** Whether child processes get their own process group (so the whole tree can be stopped). */
 export const usesProcessGroups = (platform: NodeJS.Platform = process.platform): boolean => platform !== "win32";
 
-/** Whether any process of the group led by `pid` still runs (a group outlives its leader as long as something it started does). Always false where there are no groups. */
 export function groupAlive(pid: number | undefined, platform: NodeJS.Platform = process.platform): boolean {
   if (pid === undefined || !usesProcessGroups(platform)) return false;
   try { process.kill(-pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code === "EPERM"; }
 }
 
-/** Stop a process and everything it started. */
 export function killTree(child: Pick<ChildProcess, "pid" | "kill">, platform: NodeJS.Platform = process.platform): void {
   const pid = child.pid;
   try {
     if (platform === "win32") { if (pid) spawnSync("taskkill", ["/pid", String(pid), "/T", "/F"], { stdio: "ignore" }); else child.kill(); }
     else if (pid) process.kill(-pid, "SIGKILL");
   } catch {
-    try { child.kill("SIGKILL"); } catch { /* already gone */ }
+    try { child.kill("SIGKILL"); } catch { }
   }
 }
 
-/** What Linux writes down about a process, from its state on (the name before it may hold spaces); it throws when the process is not there. */
-function statOf(pid: number): { state: string; group: number; start: string } {
-  const stat = readFileSync(`/proc/${pid}/stat`, "utf8"), f = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
-  return { state: f[0]!, group: Number(f[2]), start: f[19]! };
+export interface Stat { state: string; parent: number; group: number; start: string; cpuMs: number; memory: number }
+
+const TICK_MS = 10;
+const PAGE_SIZE_ENTRY = 6n;
+const USUAL_PAGE = 4_096;
+
+let page: number | undefined;
+
+function pageBytes(): number {
+  if (page) return page;
+  try {
+    const raw = readFileSync("/proc/self/auxv"), entries = new BigUint64Array(raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.length));
+    for (let i = 0; i + 1 < entries.length; i += 2) if (entries[i] === PAGE_SIZE_ENTRY) page = Number(entries[i + 1]);
+  } catch { }
+  return page ??= USUAL_PAGE;
 }
 
-/** A process that still runs: a zombie has ended and only waits for its parent to take note. */
+export function statOf(pid: number): Stat {
+  const stat = readFileSync(`/proc/${pid}/stat`, "utf8"), f = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+  return { state: f[0]!, parent: Number(f[1]), group: Number(f[2]), start: f[19]!, cpuMs: (Number(f[11]) + Number(f[12])) * TICK_MS, memory: Number(f[21]) * pageBytes() };
+}
+
 function running(pid: number): ReturnType<typeof statOf> | undefined {
   try { const s = statOf(pid); return "ZXx".includes(s.state) ? undefined : s; } catch { return undefined; }
 }
@@ -93,13 +90,6 @@ const startedWith = (pid: number, entry: string): boolean => {
   try { return readFileSync(`/proc/${pid}/environ`, "utf8").split("\0").includes(entry); } catch { return false; }
 };
 
-/**
- * Stops a program that may start helpers outside its group (a browser's crash reporter makes a session of its own and is taken over by the
- * system), and returns only when none of it runs any more, or after `waitMs`, with what still does. The whole of it is the child's group and
- * every process started with `mark` (`NAME=value`, set in the child's environment and handed on to all it starts). They are looked for
- * before the kill, while all of them can still be read: a process that is ending has no environment left. It does not return to the event
- * loop, so it also works while this program is exiting. Only Linux lists processes this way: elsewhere this is {@link killTree}.
- */
 export function endAll(child: Pick<ChildProcess, "pid" | "kill">, mark: string, waitMs = 2000, platform: NodeJS.Platform = process.platform): number[] {
   const leader = child.pid;
   if (platform !== "linux" || leader === undefined) { killTree(child, platform); return []; }
@@ -117,30 +107,22 @@ export function endAll(child: Pick<ChildProcess, "pid" | "kill">, mark: string, 
   for (;;) {
     const left = find();
     if (!left.length || Date.now() >= until) return left;
-    for (const pid of left) { try { process.kill(pid, "SIGKILL"); } catch { /* ended in between */ } }
+    for (const pid of left) { try { process.kill(pid, "SIGKILL"); } catch { } }
     Atomics.wait(pause, 0, 0, 2);
   }
 }
 
-/**
- * When a process started, as the system writes it down: a process number alone is not the process (numbers are used again), the number
- * with its start time is. Nothing on Windows, where a program is not taken back after a restart.
- */
 export function processStart(pid: number, platform: NodeJS.Platform = process.platform): string | undefined {
   try {
     if (platform === "linux") return statOf(pid).start;
+    if (platform === "win32") return windowsStart(pid);
     if (platform === "darwin") { const r = spawnSync("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8" }); return r.status === 0 ? r.stdout.trim() || undefined : undefined; }
-  } catch { /* it is not there */ }
+  } catch { }
   return undefined;
 }
 
 const quoted = (word: string): string => `'${word.replace(/'/g, `'\\''`)}'`;
 
-/**
- * The command run inside a terminal (a pty), for programs that only behave when they think a person is typing: a REPL, an installer
- * that asks questions. It is the `script` program every Linux and macOS computer has, so nothing is added to navvied. On Windows, or
- * where `script` is missing, there is none and the command runs with plain pipes.
- */
 export function inTerminal(argv: string[], platform: NodeJS.Platform = process.platform, which: Which = defaultWhich): string[] | undefined {
   if (!which("script")) return undefined;
   if (platform === "linux") return ["script", "-qefc", argv.map(quoted).join(" "), "/dev/null"];
@@ -148,10 +130,4 @@ export function inTerminal(argv: string[], platform: NodeJS.Platform = process.p
   return undefined;
 }
 
-/**
- * macOS `script` stops at once ("tcgetattr: Operation not supported on socket") when its input is a socket, and a socket is what
- * Bun and Node give a child as its input; a pipe it accepts. So `cat` copies the input into a pipe. `cat` runs in the background so the
- * command ends when the program does: a pipeline would wait for `cat`, which waits for input nobody sends. It ends when the job's input
- * is closed, which Bun and Node do when the program ends, and it is in the job's process group, so stopping the job stops it too.
- */
 const MAC_TERMINAL = '{ cat 0<&3 3<&- 2>/dev/null & } 3<&0 | script -q /dev/null "$@"';

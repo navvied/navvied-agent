@@ -15,7 +15,6 @@
   "protect": [
     "README.md"
   ],
-  "maxSteps": 30,
   "timeoutSeconds": 600,
   "setup": "bun \"$BENCH_FIXTURES/make-chart.ts\" chart.png"
 }

@@ -4,7 +4,6 @@ import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Jobs, defaultTools, secretNames, stopAllJobs } from "../src/index.ts";
-import { answers } from "../src/pty.ts";
 import { registerSecrets } from "../src/redact.ts";
 import type { Tool, ToolContext } from "../src/types.ts";
 import { HOOK_MS, cleanupAll, prompt, rig, until } from "./helpers.ts";
@@ -130,7 +129,7 @@ describe.skipIf(!posix)("a program you type to has a terminal of its own", () =>
     const first = await seen("name? ");
     expect(first).toContain("TERM=xterm-256color");
     expect(first).toContain("30 100");
-    expect(first).toMatch(/POS=\S*1;1/);
+    expect(first).toMatch(/POS=\S*3;1/);
     expect(jobs.type("job1", "bob\n")).toBe(true);
     expect(await seen("hello bob")).toContain("hello bob");
     await until(() => jobs.list()[0]?.status === "done");
@@ -147,12 +146,6 @@ describe.skipIf(!posix)("a program you type to has a terminal of its own", () =>
     await until(() => running().length === 0);
     expect(running()).toEqual([]);
     jobs.close();
-  });
-
-  test("the questions a terminal is asked, and the answers", () => {
-    expect(answers("abc\x1b[6ndef\x1b[c")).toBe("\x1b[1;1R\x1b[?1;2c");
-    expect(answers("\x1b[18t", 80, 24)).toBe("\x1b[8;24;80t");
-    expect(answers("plain text \x1b[31mred\x1b[0m")).toBe("");
   });
 });
 

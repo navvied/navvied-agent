@@ -121,11 +121,8 @@ describe("a program you type to", () => {
     const id = /job\d+/.exec(started)![0];
     expect(c.jobs.typable).toBe(1);
     expect(await output.run({ job_id: id, wait: 3 }, c)).toContain("name?");
-    expect(await typeTool.run({ job_id: id, text: "world" }, c)).toContain("Typed to");
-    expect(await output.run({ job_id: id, wait: 3 }, c)).toContain("hello world");
-    await typeTool.run({ job_id: id, text: "ok" }, c);
-    const last = await output.run({ job_id: id, wait: 5 }, c);
-    expect(last).toContain("bye ok");
+    expect(await typeTool.run({ job_id: id, text: "world" }, c)).toContain("hello world");
+    expect(await typeTool.run({ job_id: id, text: "ok" }, c)).toContain("bye ok");
     c.jobs.stopAll();
   });
 
@@ -133,9 +130,7 @@ describe("a program you type to", () => {
     const c = ctx();
     const started = await bash.run({ command: "python3 -q", interactive: true }, c);
     const id = /job\d+/.exec(started)![0];
-    await typeTool.run({ job_id: id, text: "print(6*7)" }, c);
-    // The first thing that arrives may be the typed line coming back; the answer follows: read until it is there, as a model would.
-    let seen = "";
+    let seen = await typeTool.run({ job_id: id, text: "print(6*7)" }, c);
     for (let i = 0; i < 20 && !seen.includes("42"); i++) seen += await output.run({ job_id: id, wait: 3 }, c);
     expect(seen).toContain("42");
     await typeTool.run({ job_id: id, text: "exit()" }, c);

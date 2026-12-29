@@ -51,7 +51,10 @@ export interface PromptCommand {
 export interface PromptFrom { agent: string; name: string; caps?: string[] }
 export type PromptWriter = "person" | "model";
 export type PromptSender = Pick<PromptCommand, "from" | "writer">;
-export interface CancelCommand { cmd: "cancel" }
+export type StoppedBy = { name: string } | "person" | "closing";
+export interface CancelCommand { cmd: "cancel"; by?: StoppedBy }
+export interface UnsendCommand { cmd: "unsend"; qid: string }
+export interface QueueOrderCommand { cmd: "queue.order"; qids: string[] }
 export interface ApproveCommand { cmd: "approve"; id: string; optionId: string; input?: string; unasked?: boolean; pattern?: string }
 export interface AnswerCommand { cmd: "answer"; id: string; answers: string[][] }
 export interface CompactCommand { cmd: "compact" }
@@ -99,7 +102,7 @@ export interface EngineStopCommand { cmd: "engine.stop"; whenIdle?: true; waitSe
 export interface DeviceRemoveCommand { cmd: "devices.remove"; id: string }
 export type DeviceChoice = "once" | "always" | "no";
 export interface DeviceAnswerCommand { cmd: "device.answer"; id: string; choice: DeviceChoice }
-export interface ViewCommand { cmd: "view"; folder?: string; config?: string; model?: string; session?: string; maxSteps?: number; mine?: true; trust?: true; env?: Record<string, string> }
+export interface ViewCommand { cmd: "view"; folder?: string; config?: string; model?: string; session?: string; mine?: true; trust?: true; env?: Record<string, string> }
 export interface WebLinkCommand { cmd: "web.link"; site?: string }
 export interface PlaceInfo { id: string; host: string; name: string; port?: number; key?: string }
 export interface PlaceCommand { cmd: "place"; id?: string; folder?: string }
@@ -186,7 +189,7 @@ export interface AgentPictureSetCommand { cmd: "agent.picture.set"; id: string; 
 export interface AgentSaveCommand extends AgentFields { cmd: "agent.save"; id?: string }
 export interface AgentIdCommand { cmd: "agent.wake" | "agent.stop" | "agent.remove" | "agent.picture.clear" | "agent.picture.read"; id: string }
 export interface AgentMessageCommand { cmd: "agent.message"; to: string; text: string; from?: string; sender?: string; caps?: string[]; thread?: string; reply?: true; hop?: number; messageKind?: AgentMessageKind; approved?: boolean; team?: string; context?: TeamContextLine[] }
-export const AGENT_REMOTE_ACTIONS = ["wake", "stop", "wait", "join", "leave", "tasks", "take", "update", "state"] as const;
+export const AGENT_REMOTE_ACTIONS = ["wake", "stop", "join", "leave", "tasks", "take", "update", "state"] as const;
 export const AGENT_STATES = ["on", "working", "off"] as const;
 export type AgentState = (typeof AGENT_STATES)[number];
 export interface AgentRemoteCommand { cmd: "agent.remote"; to: string; action: (typeof AGENT_REMOTE_ACTIONS)[number]; from: string; sender: string; caps?: string[]; team?: string; task?: number; status?: TeamTaskStatus; text?: string; state?: AgentState }
@@ -235,7 +238,7 @@ export interface RemoveCommand { cmd: "remove"; id: string }
 export interface PinCommand { cmd: "pin"; id: string; pinned: boolean }
 export interface RestoreCommand { cmd: "restore"; id: string; preview?: boolean }
 
-export type Command = (InitCommand | MemoryAddCommand | LookSetCommand | EngineStopCommand | ScheduleCancelCommand | ScheduleDueCommand | McpSigninCommand | McpPromptsCommand | McpPromptCommand | ProvidersCommand | LocalRunCommand | LocalStopCommand | LocalFileCommand | LocalModelsCommand | AccountsCommand | AccountSigninCommand | AccountSigninCodeCommand | AccountSigninIdCommand | AccountLoginCommand | AccountInstallCommand | LocalRecommendedCommand | LocalOllamaCommand | LocalOllamaPullCommand | LocalRuntimeCommand | LocalSearchCommand | MachineCommand | EndpointsCommand | EndpointSaveCommand | EndpointRemoveCommand | EndpointModelsCommand | ProviderModelsCommand | ProviderUseCommand | ProviderSaveCommand | ProviderRemoveCommand | PromptCommand | CancelCommand | ApproveCommand | AnswerCommand | WindowCommand | CompactCommand | ModelCommand | EffortCommand | ModeCommand | LoadCommand | HistoryCommand | SessionsCommand | SearchCommand | CheckpointsCommand | RestoreCommand | JobStopCommand | NewCommand | RenameCommand | RemoveCommand | PinCommand | ImportCommand | ImportSourcesCommand | ExportCommand | TransferCommand | ForkCommand | ArchiveCommand | MarkCommand | ReceiveCommand | SchedulesCommand | ScheduleAddCommand | ScheduleUpdateCommand | ScheduleRemoveCommand | ScheduleRunCommand | ScheduleRunsCommand | ComputerStateCommand | ComputerPermissionCommand | ComputerOnCommand | PluginsCommand | PluginToggleCommand | DraftCommand | DraftsCommand | ToolsCommand | DevicesCommand | DeviceRemoveCommand | DeviceAnswerCommand | RemoteLinkCommand | ViewCommand | WebLinkCommand | AccountRefreshCommand | CopyCommand | PlaceCommand | PlacesCommand | PlaceAddCommand | PlaceRemoveCommand | PlaceAnswerCommand | ToolToggleCommand | ToolSetupCommand | ToolSetupAnswerCommand | TerminalUseCommand | SandboxUseCommand | ArtifactsCommand | ArtifactReadCommand | MemoryPendingCommand | SkillReviewCommand | SkillRollbackCommand | MediaReadCommand | A2aListCommand | A2aPeerAddCommand | A2aPeerRemoveCommand | A2aTokenAddCommand | A2aTokenRevokeCommand | MemoryListCommand | MemoryEditCommand | MemoryForgetCommand | MemoryRetireCommand | MemoryUnretireCommand | MemoryUndoCommand | MemoryRestoreCommand | MemoryAccountCommand | MemoryAccountUnlockCommand | MemoryCloudUnlockCommand | MemoryCloudRecordsCommand | MemoryCloudRefusedCommand | MemoryExportCommand | MemoryImportableCommand | MemoryImportCommand | AgentsListCommand | AgentPictureSetCommand | AgentSaveCommand | AgentIdCommand | AgentMessageCommand | AgentAnswerCommand | AgentRemoteCommand | TeamMemberCommand | TeamCommand | TeamSayCommand | TeamTaskAddCommand | TeamTaskUpdateCommand | MemoryExtractCommand | McpResourcesCommand | McpResourceCommand | McpToolsCommand | PluginInstallCommand | ComputerControlCommand) & { kind?: SessionKind };
+export type Command = (InitCommand | UnsendCommand | QueueOrderCommand | MemoryAddCommand | LookSetCommand | EngineStopCommand | ScheduleCancelCommand | ScheduleDueCommand | McpSigninCommand | McpPromptsCommand | McpPromptCommand | ProvidersCommand | LocalRunCommand | LocalStopCommand | LocalFileCommand | LocalModelsCommand | AccountsCommand | AccountSigninCommand | AccountSigninCodeCommand | AccountSigninIdCommand | AccountLoginCommand | AccountInstallCommand | LocalRecommendedCommand | LocalOllamaCommand | LocalOllamaPullCommand | LocalRuntimeCommand | LocalSearchCommand | MachineCommand | EndpointsCommand | EndpointSaveCommand | EndpointRemoveCommand | EndpointModelsCommand | ProviderModelsCommand | ProviderUseCommand | ProviderSaveCommand | ProviderRemoveCommand | PromptCommand | CancelCommand | ApproveCommand | AnswerCommand | WindowCommand | CompactCommand | ModelCommand | EffortCommand | ModeCommand | LoadCommand | HistoryCommand | SessionsCommand | SearchCommand | CheckpointsCommand | RestoreCommand | JobStopCommand | NewCommand | RenameCommand | RemoveCommand | PinCommand | ImportCommand | ImportSourcesCommand | ExportCommand | TransferCommand | ForkCommand | ArchiveCommand | MarkCommand | ReceiveCommand | SchedulesCommand | ScheduleAddCommand | ScheduleUpdateCommand | ScheduleRemoveCommand | ScheduleRunCommand | ScheduleRunsCommand | ComputerStateCommand | ComputerPermissionCommand | ComputerOnCommand | PluginsCommand | PluginToggleCommand | DraftCommand | DraftsCommand | ToolsCommand | DevicesCommand | DeviceRemoveCommand | DeviceAnswerCommand | RemoteLinkCommand | ViewCommand | WebLinkCommand | AccountRefreshCommand | CopyCommand | PlaceCommand | PlacesCommand | PlaceAddCommand | PlaceRemoveCommand | PlaceAnswerCommand | ToolToggleCommand | ToolSetupCommand | ToolSetupAnswerCommand | TerminalUseCommand | SandboxUseCommand | ArtifactsCommand | ArtifactReadCommand | MemoryPendingCommand | SkillReviewCommand | SkillRollbackCommand | MediaReadCommand | A2aListCommand | A2aPeerAddCommand | A2aPeerRemoveCommand | A2aTokenAddCommand | A2aTokenRevokeCommand | MemoryListCommand | MemoryEditCommand | MemoryForgetCommand | MemoryRetireCommand | MemoryUnretireCommand | MemoryUndoCommand | MemoryRestoreCommand | MemoryAccountCommand | MemoryAccountUnlockCommand | MemoryCloudUnlockCommand | MemoryCloudRecordsCommand | MemoryCloudRefusedCommand | MemoryExportCommand | MemoryImportableCommand | MemoryImportCommand | AgentsListCommand | AgentPictureSetCommand | AgentSaveCommand | AgentIdCommand | AgentMessageCommand | AgentAnswerCommand | AgentRemoteCommand | TeamMemberCommand | TeamCommand | TeamSayCommand | TeamTaskAddCommand | TeamTaskUpdateCommand | MemoryExtractCommand | McpResourcesCommand | McpResourceCommand | McpToolsCommand | PluginInstallCommand | ComputerControlCommand) & { kind?: SessionKind };
 export interface MachineInfo {
   os: "linux" | "wsl" | "macos" | "windows" | "unknown";
   arch: "x64" | "arm64" | "unknown";
@@ -308,7 +311,7 @@ export interface ModelInfo {
 }
 
 export type ToolStatus = "running" | "done" | "error";
-export type StopReason = "end_turn" | "cancelled" | "compacted" | "error" | (string & {});
+export type StopReason = "end_turn" | "cancelled" | "compacted" | "error" | "stuck" | (string & {});
 
 export interface ApprovalOption {
   optionId: string;
@@ -366,7 +369,7 @@ export type ApprovalChange =
   | { tool: "Write"; file: string; content: string; truncated?: true }
   | { tool: "Bash"; command: string; truncated?: true };
 export interface PlanEntry { title: string; status: "pending" | "in_progress" | "completed" | (string & {}); activeForm?: string }
-export interface QuestionItem { question: string; choices?: string[]; multi?: true }
+export interface QuestionItem { question: string; choices?: string[]; multi?: true; secret?: true }
 
 export interface Capabilities {
   steer: boolean;
@@ -462,7 +465,8 @@ type EngineEventBody =
   | { ev: "endpoint.models"; api: "chat" | "responses" | "messages" | "ollama"; items: { id: string; window?: number }[] }
   | { ev: "provider.models"; id: string; models: string[]; skipped?: { id: string; reason: string }[] }
   | { ev: "queued"; qid: string; text: string; place?: number; images?: number; files?: FileNote[]; from?: PromptFrom }
-  | { ev: "dropped"; qids: string[] }
+  | { ev: "dropped"; qids: string[]; unread?: true }
+  | { ev: "queue.order"; qids: string[] }
   | { ev: "tools"; items: ToolInfo[]; sets: ToolSetInfo[]; entries: ToolEntry[]; categories: ToolCategory[]; backends: BackendInfo[]; sandbox?: SandboxInfo }
   | { ev: "background"; items: { id: string; kind?: SessionKind; state: BackgroundState }[] }
   | { ev: "drafts"; items: { key: string; text: string; updated: number }[] }
@@ -494,7 +498,7 @@ type EngineEventBody =
   | { ev: "summarized" }
   | { ev: "sessions"; items: SessionInfo[]; before?: number; more?: true }
   | { ev: "found"; query: string; items: SearchHit[] }
-  | { ev: "caps"; kind?: SessionKind; questions?: true; init?: true; manage?: true; rowActions?: true; exports?: true; imports?: true; schedule?: true; plugins?: true; skillReview?: true; memory?: true; memoryNotes?: true; agents?: true; media?: true; a2a?: true; mcpBrowse?: true; pluginInstall?: true; toolList?: true; devices?: true; drafts?: true; places?: true; artifacts?: true; scheduleNote?: string; folders?: Capabilities["folders"]; steer: boolean; modes: PermMode[]; defaultMode?: PermMode; mode?: PermMode; compact: boolean; checkpoints?: boolean; models?: ModelInfo[]; efforts?: Effort[]; effort?: Effort; vision?: boolean }
+  | { ev: "caps"; kind?: SessionKind; unsend?: true; queueOrder?: true; questions?: true; init?: true; manage?: true; rowActions?: true; exports?: true; imports?: true; schedule?: true; plugins?: true; skillReview?: true; memory?: true; memoryNotes?: true; agents?: true; media?: true; a2a?: true; mcpBrowse?: true; pluginInstall?: true; toolList?: true; devices?: true; drafts?: true; places?: true; artifacts?: true; scheduleNote?: string; folders?: Capabilities["folders"]; steer: boolean; modes: PermMode[]; defaultMode?: PermMode; mode?: PermMode; compact: boolean; checkpoints?: boolean; models?: ModelInfo[]; efforts?: Effort[]; effort?: Effort; vision?: boolean }
   | { ev: "checkpoints"; items: CheckpointInfo[] }
   | { ev: "restore"; id: string; preview: boolean; changes: RestoreEntry[]; undoId?: string }
   | { ev: "user"; qid: string; text: string; images?: number; files?: FileNote[]; from?: PromptFrom }
@@ -515,7 +519,7 @@ type EngineEventBody =
   | { ev: "queue"; position: number }
   | { ev: "done"; stop: StopReason }
   | { ev: "retry"; reason: string; attempt: number; of: number; inSeconds: number }
-  | { ev: "notice"; msg: string; report?: string }
+  | { ev: "notice"; msg: string }
   | { ev: "error"; msg: string; status?: number; fault?: ModelFault }
   | { ev: "state.refused"; file: string; msg: string };
 

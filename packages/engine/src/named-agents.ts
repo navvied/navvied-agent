@@ -1,6 +1,8 @@
+import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { AGENT_ID as ID, AGENT_MOST_HOPS, AGENT_PICTURE_MOST, AGENT_SKILLS_MOST, EFFORTS, PICTURE_KIND, PICTURE_TOO_BIG, SKILL_NAME, classifyFile, type AgentMessageKind, type Effort, type TeamContextLine } from "@navvied/protocol";
+import { isStillRunning, isThisProcess, thisProcess, type ProcessIdentity } from "./process-identity.ts";
 import { lockedChange, stateChanged, writeAtomically } from "./state-file.ts";
 
 export const AGENT_FILE = "AGENT.md";
@@ -28,7 +30,7 @@ export interface AgentProfile {
 export interface NamedAgent extends AgentProfile { team?: string; leader?: boolean }
 
 export interface Team { name: string; leader?: string; members: string[] }
-export interface AgentMessage { from: string; to: string; text: string; thread: string; hop: number; reply: boolean; sender?: string; caps?: string[]; interrupted?: true; team?: string; context?: TeamContextLine[]; kind?: AgentMessageKind; approved?: boolean }
+export interface AgentMessage { from: string; to: string; text: string; thread: string; hop: number; reply: boolean; sender?: string; caps?: string[]; interrupted?: true; resumes?: true; key?: string; tries?: number; held?: ProcessIdentity; team?: string; context?: TeamContextLine[]; kind?: AgentMessageKind; approved?: boolean }
 export type Saved = { ok: true; value: AgentProfile } | { ok: false; error: string };
 export interface AgentPicture { mime: string; data: Buffer }
 
@@ -40,6 +42,8 @@ export const replyOf = (text: string | undefined): Reply | undefined => {
 };
 const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 const messagesIn = (file: string): AgentMessage[] => readFileSync(file, "utf8").split("\n").filter(Boolean).flatMap((l) => { try { return [JSON.parse(l) as AgentMessage]; } catch { return []; } });
+const linesOf = (messages: readonly AgentMessage[]): string => messages.map((m) => `${JSON.stringify(m)}\n`).join("");
+const isFree = ({ held }: AgentMessage): boolean => !held || isThisProcess(held) || !isStillRunning(held);
 const oneLine = (t: string): string => t.replace(/\s+/g, " ").trim();
 
 const TEXT_FIELDS = ["role", "model", "effort", "folder"] as const;
@@ -168,20 +172,45 @@ export class AgentProfiles {
     return true;
   }
 
-  post(id: string, ...messages: AgentMessage[]): void {
-    if (!messages.length) return;
-    const file = join(this.dir, id, INBOX_FILE);
-    mkdirSync(join(this.dir, id), { recursive: true, mode: 0o700 });
-    lockedChange(file, () => writeAtomically(file, `${existsSync(file) ? readFileSync(file, "utf8") : ""}${messages.map((m) => `${JSON.stringify(m)}\n`).join("")}`));
+  post(id: string, ...messages: AgentMessage[]): AgentMessage[] {
+    const kept = messages.map((m) => ({ ...m, key: m.key ?? randomUUID() }));
+    if (!kept.length) return kept;
+    const file = this.#inbox(id);
+    lockedChange(file, () => writeAtomically(file, `${existsSync(file) ? readFileSync(file, "utf8") : ""}${linesOf(kept)}`));
+    return kept;
   }
 
-  take(id: string): AgentMessage[] {
-    const file = join(this.dir, id, INBOX_FILE);
-    if (!existsSync(file)) return [];
-    return lockedChange(file, () => {
-      const messages = messagesIn(file);
-      rmSync(file, { force: true });
-      return messages;
+  inbox(id: string): AgentMessage[] {
+    const file = this.#inbox(id);
+    return existsSync(file) ? messagesIn(file) : [];
+  }
+
+  resumes(id: string): boolean { return this.inbox(id).some((m) => m.resumes || (m.held !== undefined && isFree(m))); }
+
+  hold(id: string): AgentMessage[] {
+    const taken: AgentMessage[] = [];
+    this.#rewrite(id, (all) => all.map((m) => {
+      if (!isFree(m)) return m;
+      const { resumes: _resumes, ...message } = m, mine = { ...message, key: m.key ?? randomUUID(), held: thisProcess() };
+      taken.push(mine);
+      return mine;
+    }));
+    return taken;
+  }
+
+  settle(id: string, changes: ReadonlyMap<string, AgentMessage | undefined>): void {
+    if (changes.size) this.#rewrite(id, (all) => all.flatMap((m) => (m.key !== undefined && changes.has(m.key) ? changes.get(m.key) ?? [] : [m])));
+  }
+
+  #inbox(id: string): string { return join(this.dir, id, INBOX_FILE); }
+
+  #rewrite(id: string, change: (all: AgentMessage[]) => AgentMessage[]): void {
+    const file = this.#inbox(id);
+    if (!existsSync(file)) return;
+    lockedChange(file, () => {
+      if (!existsSync(file)) return;
+      const left = change(messagesIn(file));
+      if (left.length) writeAtomically(file, linesOf(left), { durable: false }); else rmSync(file, { force: true });
     });
   }
 

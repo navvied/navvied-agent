@@ -45,8 +45,10 @@ export class CodeSession {
   #child: ChildProcess | undefined;
   #held = "";
   #starts = 0;
+  #running = 0;
   constructor(private readonly o: { python: string; dir: string; cwd: string; env: ChildEnv }) {}
   get dir(): string { return this.o.dir; }
+  get busy(): boolean { return this.#running > 0; }
 
   #start(): ChildProcess {
     const child = spawn(this.o.python, ["-u", "-c", RUNNER], { cwd: this.o.cwd, env: this.o.env.with({ NAVVIED_CODE_DIR: this.o.dir, PYTHONDONTWRITEBYTECODE: "1", PYTHONUTF8: "1" }), detached: usesProcessGroups(), windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
@@ -64,9 +66,10 @@ export class CodeSession {
     const child = this.#child ?? this.#start();
     const lost = !had && this.#starts > 1;
     this.#held = "";
+    this.#running++;
     return new Promise<Ran>((done) => {
       let timedOut = false, interrupted = false, settled = false;
-      const finish = (r: Omit<Ran, "lost">): void => { if (settled) return; settled = true; clearTimeout(timer); o.signal.removeEventListener("abort", onAbort); child.stdout!.off("data", onData); child.off("close", onClose); done({ ...r, lost: lost || timedOut || interrupted }); };
+      const finish = (r: Omit<Ran, "lost">): void => { if (settled) return; settled = true; this.#running--; clearTimeout(timer); o.signal.removeEventListener("abort", onAbort); child.stdout!.off("data", onData); child.off("close", onClose); done({ ...r, lost: lost || timedOut || interrupted }); };
       const stop = (): void => { killTree(child); this.#child = undefined; };
       const timer = setTimeout(() => { timedOut = true; stop(); }, o.timeoutMs);
       const onAbort = (): void => { interrupted = true; stop(); };

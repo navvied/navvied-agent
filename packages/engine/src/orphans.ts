@@ -3,13 +3,14 @@ import { isNumber, isText, shaped } from "./state-shape.ts";
 import { readRecord } from "./job-record.ts";
 import { readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { processStart } from "./platform.ts";
+import { killTree, processStart } from "./platform.ts";
 
 interface Entry { pid: number; start: string; owner: number; ownerStart: string }
 
 const isEntry = shaped({ pid: isNumber, start: isText, owner: isNumber, ownerStart: isText });
 
 const name = (owner: number, pid: number): string => `orphan-${owner}-${pid}.json`;
+export const isOrphan = (file: string): boolean => file.startsWith("orphan-") && file.endsWith(".json");
 const same = (pid: number, start: string, startOf: (pid: number) => string | undefined): boolean => startOf(pid) === start;
 
 let own: string | undefined;
@@ -26,13 +27,13 @@ export function track(dir: string, pid: number | undefined, startOf: (pid: numbe
 export function sweep(dir: string, startOf: (pid: number) => string | undefined = processStart): number[] {
   const ended: number[] = [];
   let files: string[];
-  try { files = readdirSync(dir).filter((f) => f.startsWith("orphan-") && f.endsWith(".json")); } catch { return ended; }
+  try { files = readdirSync(dir).filter(isOrphan); } catch { return ended; }
   for (const f of files) {
     const file = join(dir, f);
     const r = readRecord<Entry>(file, isEntry);
     if (!r) continue;
     if (same(r.owner, r.ownerStart, startOf)) continue;
-    if (same(r.pid, r.start, startOf)) { try { process.kill(-r.pid, "SIGKILL"); ended.push(r.pid); } catch { /* gone in between */ } }
+    if (same(r.pid, r.start, startOf)) { killTree({ pid: r.pid, kill: (signal) => process.kill(r.pid, signal) }); ended.push(r.pid); }
     rmSync(file, { force: true });
   }
   return ended;

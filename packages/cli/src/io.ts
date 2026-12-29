@@ -3,7 +3,7 @@ import type { Env } from "./config.ts";
 import { realSystem, type System } from "./system.ts";
 import { runInline } from "./tui/inline.ts";
 import { Menu, Secret, workLines, type Chip, type Choice, type Frame, type Suggest, type Watch, type WorkContext } from "./tui/menu.ts";
-import { Tui } from "./tui/terminal.ts";
+import { Tui, type IdleKey } from "./tui/terminal.ts";
 import { columnsOf } from "./tui/columns.ts";
 
 export type { Chip, Choice, Frame, Watch, WorkContext } from "./tui/menu.ts";
@@ -30,11 +30,12 @@ export interface IO {
   env: Env;
   onInterrupt(handler: () => void): () => void;
   lines(options?: LineOptions): AsyncIterable<string>;
+  giveBack?(text: string): void;
   choose?(title: string, items: Choice[], initial?: number, frame?: Frame, watch?: Watch, closed?: AbortSignal): Promise<number | "back" | undefined>;
   secret?(prompt: string, frame?: Frame): Promise<string | "back" | undefined>;
   text?(title: string, initial?: string, frame?: Frame): Promise<string | "back" | undefined>;
   work?<T>(title: string, frame: Frame, task: (context: WorkContext) => Promise<T>): Promise<T | "back" | undefined>;
-  keys?(handler: (key: "shift-tab" | "escape" | "ctrl-o") => void): () => void;
+  keys?(handler: (key: IdleKey) => boolean | void): () => void;
   view?(title: string, source: () => string[]): Promise<void>;
   dock?(status: () => string): Dock | undefined;
   live?(lines: readonly string[]): void;
@@ -133,6 +134,7 @@ export function processIO(): IO {
       const t = tui;
       return { refresh: () => { t.refresh(); }, clear: () => { t.clearConversation(); }, release: () => { t.stop(); } };
     },
+    giveBack(text) { live()?.giveBack(text); },
     live(lines) { live()?.setLive(lines); },
     prompt(text, placeholder = "") {
       const t = live();

@@ -55,6 +55,12 @@ describe("ChatCompletionsProvider", () => {
     ]);
   });
 
+  test("a call the model wrote loosely goes back as strict JSON, so a server that reads it does not refuse the conversation", () => {
+    const wrote = ["{'command': 'ls',}", '{"command": "ls"}', "", "not an object"];
+    const sent = toWire({ role: "assistant", toolCalls: wrote.map((args, i) => ({ id: `c${i}`, name: "Bash", arguments: args })) }).tool_calls as { function: { arguments: string } }[];
+    expect(sent.map((c) => c.function.arguments)).toEqual(['{"command":"ls"}', '{"command": "ls"}', "{}", "{}"]);
+  });
+
   test("the system text, the tools and the earlier messages are the same bytes on the next turn, so a server that caches by itself can", async () => {
     seen = []; mode = "text";
     const p = new ChatCompletionsProvider({ baseUrl: base(), model: "m", apiKey: "sk" });

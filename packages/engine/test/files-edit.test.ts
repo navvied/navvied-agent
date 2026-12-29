@@ -138,10 +138,10 @@ describe("what Edit gives back and keeps", () => {
     await edit.run({ file_path: f, old_string: "héllo", new_string: "hola" }, c);
     expect([...readFileSync(f)]).toEqual([0xff, 0xfe, ...Buffer.from("hola\n", "utf16le")]);
   });
-  test("a file that is not valid UTF-8 is not touched", async () => {
-    const { f, c } = await known(Buffer.from([0x61, 0xe9, 0x62]));
-    expect(await edit.run({ file_path: f, old_string: "a", new_string: "b" }, c)).toMatch(/not valid UTF-8/);
-    expect([...readFileSync(f)]).toEqual([0x61, 0xe9, 0x62]);
+  test("a file of broken UTF-8 is not touched", async () => {
+    const { f, c } = await known(Buffer.from([0x61, 0xc3, 0xa9, 0xc3, 0xa9, 0xe9, 0x62]));
+    expect(await edit.run({ file_path: f, old_string: "a", new_string: "b" }, c)).toMatch(/not text that can be written back exactly/);
+    expect([...readFileSync(f)]).toEqual([0x61, 0xc3, 0xa9, 0xc3, 0xa9, 0xe9, 0x62]);
   });
   test("the write is made beside the file and renamed: no temporary file is left, and a link is followed", async () => {
     const { d, f, c } = await known("a\n");

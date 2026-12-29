@@ -7,24 +7,26 @@ type Asked = Extract<EngineEvent, { ev: "question" }>;
 export const QUESTION_TITLE = "A question";
 const OWN_WORDS = "In my own words…";
 const DONE = "Done";
+const HIDDEN = "••••••••";
 export const ANSWERED = "Answered. navvied is continuing.";
 
 export function answeredLines(color: boolean, e: Asked, answers: string[][]): string[] {
   const given = e.questions.flatMap((q, i) => (answers[i]?.length ? [{ q, said: answers[i]! }] : []));
   if (!given.length) return [];
-  return [...given.flatMap(({ q, said }) => [q.question, ...said.map((a) => `${paint(color, "cyan", "●")} ${a}`)]), "", paint(color, "dim", ANSWERED)];
+  return [...given.flatMap(({ q, said }) => [q.question, ...said.map((a) => `${paint(color, "cyan", "●")} ${q.secret ? HIDDEN : a}`)]), "", paint(color, "dim", ANSWERED)];
 }
 
-/**
- * Asks the person the agent's questions with the arrow keys, one list a question; the choices are the agent's, and the person's own
- * words come from the last row. A question with several answers is a list that is picked from until the person is done. Escape skips
- * the question (and with it the rest). One list of answers per question, as the `answer` command takes them.
- */
 export async function askQuestions(io: IO, e: Asked): Promise<string[][]> {
   const answers: string[][] = [];
   if (!io.choose) return e.questions.map(() => []);
   for (const q of e.questions) {
-    const frame = { body: ["", q.question] };
+    const frame = { body: ["", ...q.question.split("\n")] };
+    if (q.secret) {
+      const typed = await io.secret?.(QUESTION_TITLE, frame);
+      if (typeof typed !== "string" || !typed || typed === "back") return [...answers, ...e.questions.slice(answers.length).map(() => [])];
+      answers.push([typed]);
+      continue;
+    }
     const picked: string[] = [];
     for (;;) {
       const left = (q.choices ?? []).filter((c) => !picked.includes(c));

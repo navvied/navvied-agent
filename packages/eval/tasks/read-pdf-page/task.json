@@ -11,6 +11,5 @@
   "protect": [
     "report.pdf"
   ],
-  "maxSteps": 20,
   "timeoutSeconds": 600
 }

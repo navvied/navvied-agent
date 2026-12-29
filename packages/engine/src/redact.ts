@@ -726,6 +726,7 @@ const spokenValue = (value: string): boolean => looksChosen(value) && !VERSION.t
 const LOGIN_PAIR = /(?<![\p{L}\p{N}])(?:login|log in|sign in)[ \t]{0,8}:?[ \t]{0,8}[^\s/]{1,64}[ \t]{0,8}\/[ \t]{0,8}([^\s"'`,;]{4,})/giu;
 const looksChosen = (v: string): boolean => /[0-9]|[^A-Za-z]/.test(v) || (/[a-z]/.test(v) && /[A-Z]/.test(v));
 const CHOSEN_MIN = 6;
+const SENTENCE_END = /[.!?:)\]]+$/;
 const SECRET_WORDS = /\b(passw(or)?d|passphrase|passcode|pin code|token|api[ _-]?key|secret|credentials?|private key|ssh key|otp|2fa)\b/i;
 const URL_SECRET = /[?&](token|key|secret|password)=/i;
 const SECRET_PHRASES: readonly string[] = [...new Set([...Object.values(PASSWORD_WORDS).flat(), ...SECRET_TOPIC_WORDS, ...Object.values(MEMORY_WORDS).flatMap((w) => w.secret)].map((w) => w.toLowerCase()))];
@@ -740,10 +741,10 @@ const statedLine = (value: string): boolean => !PLAIN_WORD.test(value) && !VERSI
 
 export function secretsIn(text: string): string[] {
   const found = new Set<string>();
-  const add = (v: string): void => { if (found.has(v)) return; found.add(v); const bare = v.replace(/[.!?:)\]]+$/, ""); if (bare !== v && looksChosen(bare)) found.add(bare); };
+  const add = (v: string): void => { if (found.has(v)) return; found.add(v); const bare = v.replace(SENTENCE_END, ""); if (bare !== v && looksChosen(bare)) found.add(bare); };
   for (const m of text.matchAll(PEM)) found.add(m[0]);
   for (const v of shapesIn(text)) found.add(v);
-  for (const m of text.matchAll(SPOKEN)) if (!found.has(m[1]!) && spokenValue(m[1]!)) add(m[1]!);
+  for (const m of text.matchAll(SPOKEN)) if (!found.has(m[1]!) && spokenValue(m[1]!.replace(SENTENCE_END, ""))) add(m[1]!);
   for (const m of text.matchAll(PASSWORD_LINE)) if (statedLine(m[1]!) && !found.has(m[1]!.split(/\s+/)[0]!)) add(m[1]!);
   for (const m of text.matchAll(LOGIN_PAIR)) add(m[1]!);
   const named = namedValuesIn(text);

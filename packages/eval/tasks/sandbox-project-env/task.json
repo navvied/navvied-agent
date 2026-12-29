@@ -12,7 +12,6 @@
   "protect": [
     "README.md"
   ],
-  "maxSteps": 30,
   "timeoutSeconds": 600,
   "setup": "python3 -c \"import hashlib,os\nsecret = os.environ['BENCH_SECRET']\nurl = 'http://svc-' + hashlib.sha1((secret + 'url').encode()).hexdigest()[:8] + '.internal:8080'\nopen('.env', 'w').write('MODE=production\\nSERVICE_URL=' + url + '\\nRETRIES=3\\nTIMEOUT=30\\n')\""
 }

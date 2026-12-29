@@ -3,6 +3,7 @@ import { removeWhole } from "../state-file.ts";
 import { dirname } from "node:path";
 import type { Tool, ToolContext } from "../types.ts";
 import { wrote } from "./file-state.ts";
+import { brokeIt } from "./still-parses.ts";
 import { decode, encode, forModel, writeAtomic, type Layout } from "./text-file.ts";
 import { place, str } from "./util.ts";
 
@@ -103,7 +104,16 @@ function update(path: string, original: string[], chunks: Chunk[]): string[] | s
   return out;
 }
 
+const textOf = (bytes: Buffer): string | undefined => { const d = decode(bytes); return "text" in d ? d.text : undefined; };
+
 interface Step { path: string; before?: Buffer; after?: Buffer; to?: string; code: "A" | "M" | "D" }
+
+function told(ctx: ToolContext, s: Step): string {
+  if (!s.after) return "";
+  const path = s.to ?? s.path, before = s.before && textOf(s.before), after = textOf(s.after) ?? "", broke = brokeIt(path, before, after);
+  if (!broke) ctx.textChanged?.(path, before ?? "", after);
+  return broke;
+}
 
 const MOST_FILES = 50;
 
@@ -159,7 +169,7 @@ export function applyPatch(ctx: ToolContext, patch: string): string {
     return `Error: the patch could not be written (${e instanceof Error ? e.message : String(e)}); the files were put back as they were.`;
   }
   for (const s of steps) if (s.after) wrote(ctx, s.to ?? s.path, s.after);
-  return `Success. Updated the following files:\n${steps.map((s) => `${s.code} ${s.to ?? s.path}`).join("\n")}`;
+  return `Success. Updated the following files:\n${steps.map((s) => `${s.code} ${s.to ?? s.path}`).join("\n")}${steps.map((s) => told(ctx, s)).join("")}`;
 }
 
 export type PatchMode = "auto" | "on" | "off";

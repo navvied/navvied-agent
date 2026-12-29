@@ -224,7 +224,7 @@ export async function runTask(task: Task, opts: RunOptions): Promise<TaskResult>
       restoreTree(fresh.home.root, asTold.home, fresh.home.keeps);
     }
     const proc = bunSpawn(
-      other ? other.argv : [program!, ...base, "run", turn.text, "--cwd", dir, "--json", "--mode", "auto", "--max-steps", String(task.maxSteps), ...(task.answers ? ["--answers", JSON.stringify(task.answers)] : []), ...(opts.model ? ["--model", opts.model] : []), ...("session" in turn ? ["--session", turn.session!] : [])],
+      other ? other.argv : [program!, ...base, "run", turn.text, "--cwd", dir, "--json", "--mode", "auto", ...(task.answers ? ["--answers", JSON.stringify(task.answers)] : []), ...(opts.model ? ["--model", opts.model] : []), ...("session" in turn ? ["--session", turn.session!] : [])],
       { cwd: dir, env: handed, stdin: "ignore", stdout: "pipe", stderr: "pipe" },
     );
     current = proc;

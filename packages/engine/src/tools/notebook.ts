@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto";
 import type { Tool } from "../types.ts";
 import { changedSince, check, wrote } from "./file-state.ts";
 import { decode, encode, writeAtomic } from "./text-file.ts";
-import { place, str } from "./util.ts";
+import { missing, place, str } from "./util.ts";
 
 interface Cell { cell_type?: string; id?: string; source?: string | string[]; outputs?: Output[]; execution_count?: number | null; metadata?: object; [k: string]: unknown }
 interface Output { output_type?: string; name?: string; text?: string | string[]; data?: Record<string, string | string[]>; ename?: string; evalue?: string }
@@ -39,6 +39,7 @@ const MODES = ["replace", "insert", "delete"];
 
 export const notebookEdit: Tool = {
   name: "NotebookEdit",
+  path: { in: "file_path" },
   readOnly: false,
   description: "Change one .ipynb cell: edit_mode replace (default), insert (after cell_id) or delete. cell_id: id or number from Read.",
   parameters: {
@@ -57,7 +58,7 @@ export const notebookEdit: Tool = {
   title: (a) => `Edit notebook: ${str(a.file_path)}`,
   async run(a, ctx) {
     const path = place(ctx, a.file_path);
-    if (!existsSync(path)) return `Error: ${path} does not exist.`;
+    if (!existsSync(path)) return missing(ctx, path, "Use Glob to find the right path.");
     const bytes = readFileSync(path);
     const guard = check(ctx.files, path, bytes);
     if (guard === "stale") return changedSince(path);

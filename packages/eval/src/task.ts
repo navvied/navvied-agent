@@ -40,7 +40,6 @@ export interface Task {
   check: string;
   protect: string[];
   mayAdd?: string[];
-  maxSteps: number;
   timeoutSeconds: number;
   script?: ScriptedCall[];
   within?: true;
@@ -94,7 +93,6 @@ export function loadTask(dir: string): Task {
     ...(Array.isArray(raw.answers) ? { answers: raw.answers.filter(isString) } : {}),
     ...(raw.plan === true ? { plan: true } : {}),
     ...(raw.oracle && typeof raw.oracle === "object" ? { oracle: raw.oracle as NonNullable<Task["oracle"]> } : {}),
-    maxSteps: typeof raw.maxSteps === "number" ? raw.maxSteps : 30,
     timeoutSeconds: typeof raw.timeoutSeconds === "number" ? raw.timeoutSeconds : 300,
   };
 }

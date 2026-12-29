@@ -53,6 +53,17 @@ describe("the questions of the agent in the terminal", () => {
   });
 });
 
+describe("a question whose answer is hidden", () => {
+  test("is typed in the hidden field and never shown in the conversation; leaving it skips it", async () => {
+    const e = asked({ question: "Password for sudo\nsudo apt update", secret: true }), titles: unknown[] = [];
+    const io = (typed: string | undefined): IO => ({ color: false, choose: async () => undefined, secret: async (title: string, frame: unknown) => { titles.push([title, frame]); return typed; } }) as unknown as IO;
+    expect(await askQuestions(io("Tangerine-41-boat"), e)).toEqual([["Tangerine-41-boat"]]);
+    expect(titles).toEqual([["A question", { body: ["", "Password for sudo", "sudo apt update"] }]]);
+    expect(await askQuestions(io(undefined), e)).toEqual([[]]);
+    expect(answeredLines(false, e, [["Tangerine-41-boat"]]).join("\n")).not.toContain("Tangerine");
+  });
+});
+
 describe("--answers", () => {
   test("a list of words, or of lists of words, and nothing else", () => {
     expect(parseArgs(["run", "x", "--answers", '["a",["b","c"]]'])).toMatchObject({ ok: true, options: { answers: [["a"], ["b", "c"]] } });

@@ -77,13 +77,13 @@ describe("the files a conversation has read, through the engine", () => {
     expect(readFileSync(join(r.dir, "a.txt"), "utf8")).toBe("two\n");
     r.cleanup();
   });
-  test("a part read twice is answered with a stub, but after the conversation is summarised it is given in full again and an edit still goes through", async () => {
+  test("a part read twice is given in full both times, and an edit still goes through after the conversation is summarised", async () => {
     const read = { calls: [{ name: "Read", args: { file_path: "a.txt" } }] };
     const plan: Step[] = [read, read, { text: "ok" }];
     const r = rig(() => plan.shift() ?? { text: "ok" });
     writeFileSync(join(r.dir, "a.txt"), "one\n");
     await r.turn(prompt(`read it ${"x".repeat(600)}`, { mode: "auto" }));
-    expect(toolOutputs(r)[1]).toMatch(/unchanged since you read it/);
+    expect(toolOutputs(r)[1]).toContain("     1\tone");
     for (let i = 0; i < 3; i++) await r.turn(prompt(`question ${i} ${"x".repeat(600)}`));
     await r.turn({ cmd: "compact" });
     plan.push(read, { calls: [{ name: "Edit", args: { file_path: "a.txt", old_string: "one", new_string: "1" } }] }, { text: "ok" });

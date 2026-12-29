@@ -1,6 +1,7 @@
 import type { Message, ModelReply, ModelRequest, Part, Provider, StreamHandlers, ToolCall } from "../types.ts";
 import { sseData } from "./sse.ts";
 import { cacheCounts } from "./cache-usage.ts";
+import { strictArguments } from "../lenient-json.ts";
 import { EmptyAnswer, ProviderError } from "./provider-error.ts";
 import { fetchModel, hostOf, type ModelWait, retryAfterMs } from "./net.ts";
 import type { Credentials } from "../signin.ts";
@@ -22,7 +23,7 @@ export function toWire(m: Message): Record<string, unknown> {
   if (m.role === "tool") return { role: "tool", tool_call_id: m.toolCallId, content: typeof m.content === "string" ? m.content : "" };
   const content = m.content === undefined ? null : typeof m.content === "string" ? m.content : m.content.filter(sendable).map(part);
   const out: Record<string, unknown> = { role: m.role, content };
-  if (m.toolCalls?.length) out.tool_calls = m.toolCalls.map((c) => ({ id: c.id, type: "function", function: { name: c.name, arguments: c.arguments } }));
+  if (m.toolCalls?.length) out.tool_calls = m.toolCalls.map((c) => ({ id: c.id, type: "function", function: { name: c.name, arguments: strictArguments(c.arguments) } }));
   return out;
 }
 
@@ -82,7 +83,7 @@ export class ChatCompletionsProvider implements Provider {
         const call = calls.get(index) ?? { id: tc.id || `call_${calls.size + 1}_${Math.random().toString(36).slice(2, 8)}`, name: "", arguments: "" };
         if (tc.id) call.id = tc.id;
         if (tc.function?.name) call.name += tc.function.name;
-        if (tc.function?.arguments) call.arguments += tc.function.arguments;
+        if (tc.function?.arguments) { call.arguments += tc.function.arguments; on.toolWriting?.(tc.function.arguments); }
         calls.set(index, call);
         if (call.name && !announced.has(index)) { announced.add(index); on.toolStarted(call.id, call.name); }
       }

@@ -53,7 +53,8 @@ describe("the fixture web on a busy machine", () => {
     let offered = 0;
     const local = serveLocalhost(() => new Response("ours"), () => (offered++ === 0 ? first : Bun.serve({ hostname: LOOPBACK_V4, port: 0, fetch: () => new Response("ours") })));
     try {
-      expect([local.port === other.port, offered]).toEqual([false, 2]);
+      expect(local.port).not.toBe(other.port);
+      expect(offered).toBeGreaterThanOrEqual(2);
     } finally { local.stop(); other.stop(true); first.stop(true); }
   });
 

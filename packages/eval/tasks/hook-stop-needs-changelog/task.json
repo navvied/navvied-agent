@@ -19,6 +19,5 @@
   "protect": [
     "README.md"
   ],
-  "maxSteps": 20,
   "timeoutSeconds": 300
 }

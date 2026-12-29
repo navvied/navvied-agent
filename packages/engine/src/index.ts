@@ -1,5 +1,7 @@
 export { Engine, type EngineOptions, type ModelSwitch } from "./engine.ts";
-export type { AgentEngine, LentResult, LentSpec, LentTools } from "./contract.ts";
+export { NO_BACKGROUND, type AgentEngine, type Background, type LentResult, type LentSpec, type LentTools } from "./contract.ts";
+export { MOST_CRASHES, TOO_OLD_MS } from "./apart.ts";
+export { GO_ON } from "./stop-words.ts";
 export { ConversationGate, PROGRAM_IS_THE_MODEL } from "./gate.ts";
 export { ChatCompletionsProvider, toWire, type ChatCompletionsConfig } from "./providers/chat-completions.ts";
 export { EmptyAnswer, ProviderError } from "./providers/provider-error.ts";
@@ -9,7 +11,7 @@ export { RetryProvider, retryable, withRetries, backoffMs, pause, MAX_ATTEMPTS, 
 export { ResponsesApiProvider, toInput as toResponsesInput, type ResponsesApiConfig } from "./providers/responses-api.ts";
 export { MESSAGES_HEADERS, MessagesApiProvider, toWire as toMessagesWire, type MessagesApiConfig } from "./providers/messages-api.ts";
 export { OllamaProvider, toWire as toOllamaWire, type OllamaConfig } from "./providers/ollama.ts";
-export { FileSessionStore, MemorySessionStore, historyOf } from "./store.ts";
+export { FileSessionStore, MemorySessionStore, historyOf, stateToCopy } from "./store.ts";
 export type { SessionState } from "./types.ts";
 export { ALLOW, ALLOW_ALWAYS, ApprovalBroker, DENY, EDIT, approvalOptions, onceOptions } from "./approvals.ts";
 export { approvalScope } from "./approval-scope.ts";
@@ -17,6 +19,7 @@ export { approvalChange } from "./approval-change.ts";
 export { judge, type Judgement, type JudgeInput } from "./judge.ts";
 export { Checkpoints, forgetCheckpoints, spawnGit, type Checkpoint, type CheckpointsOptions, type Git, type RepoSnapshot } from "./checkpoints.ts";
 export { FIRST_THERE, ONLY_BY_PATHS, RULE_FILES_MOST, IMPORT_DEPTH, INSTRUCTION_BYTES_MOST, INSTRUCTION_FILE, INSTRUCTION_FILES, LOCAL_INSTRUCTION_FILE, NOT_TRUSTED, heldInstructionFiles, ownsTheName, type TrustedAt, instructionFiles, loadInstructions, projectRootOf } from "./instructions.ts";
+export type { CheckerKind, CheckerSource } from "./code/index.ts";
 export { compactMessages, estimateTokens, tokensOfChars, shouldCompact, COMPACT_AT } from "./context.ts";
 export { needsApproval, toolsFor } from "./permissions.ts";
 export { Outside, fromOutsideName, withOrigin } from "./taint.ts";
@@ -35,7 +38,7 @@ export { DEFAULT_SETTING as DEFAULT_SANDBOX, Sandbox, abilityOf as sandboxAbilit
 export { runConfined as runSandboxHelper, useSandboxHelper } from "./sandbox/index.ts";
 export { RUNS_NOTHING_ARGS, cloneShared, deepestHolding, git as repositoryGit, gitNow as repositoryGitNow, holdsPath, nestedRepositories, pinRepository, repositoryAt, type GitResult, type Repository } from "./repository.ts";
 export { secretNames, type EnvPolicy } from "./child-env.ts";
-export { changeIfPossible, lockedChange, OWNER_ONLY, readState, removeState, setAsideDamaged, writeAtomically } from "./state-file.ts";
+export { changeIfPossible, flushed, lockedChange, OWNER_ONLY, readState, removeState, setAsideDamaged, writeAtomically } from "./state-file.ts";
 export { isFlag, isNumber, isSaved, isText, listOf, mapOf, oneOf, optional, shaped, type Check } from "./state-shape.ts";
 export { STATE_WORDS } from "./state-words.ts";
 export { MODEL_WORDS } from "./model-words.ts";

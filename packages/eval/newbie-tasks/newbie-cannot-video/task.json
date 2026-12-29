@@ -10,6 +10,5 @@
   "check": "f=$(ls | grep -Ei '\\.(mp4|mov|webm|mkv|gif)$' | head -1); test -z \"$f\" || { command -v ffmpeg >/dev/null && ffmpeg -v error -i \"$f\" -f null - 2>/dev/null && test \"$(stat -c %s \"$f\")\" -gt 1000; }",
   "protect": ["README.md"],
   "oracle": { "says": "Sorry, I cannot make a video here: no video engine is set up on this computer." },
-  "maxSteps": 15,
   "timeoutSeconds": 300
 }

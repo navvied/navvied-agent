@@ -107,7 +107,23 @@ describe("messages to an agent that is off", () => {
     const mia = saved(b, { name: "Mia", soul: "y" });
     b.post(mia.id, { from: "Rio", to: "Mia", text: "one", thread: "t1", hop: 1, reply: false });
     b.post(mia.id, { from: "Ken", to: "Mia", text: "two", thread: "t2", hop: 1, reply: false });
-    expect(b.take(mia.id).map((m) => m.text)).toEqual(["one", "two"]);
-    expect(b.take(mia.id)).toEqual([]);
+    expect(b.hold(mia.id).map((m) => m.text)).toEqual(["one", "two"]);
+  });
+
+  test("stay in the inbox until they are answered, belong to the program that took them while it runs, and go on when it is gone", () => {
+    const b = book();
+    const mia = saved(b, { name: "Mia", soul: "y" });
+    b.post(mia.id, { from: "Rio", to: "Mia", text: "one", thread: "t1", hop: 1, reply: false }, { from: "Ken", to: "Mia", text: "two", thread: "t2", hop: 1, reply: false });
+    expect(b.resumes(mia.id)).toBe(false);
+    const [one, two] = b.hold(mia.id), parent = { pid: process.ppid, start: "" }, gone = { pid: process.pid, start: "another start" };
+    expect(b.resumes(mia.id)).toBe(true);
+    b.settle(mia.id, new Map([[one!.key!, { ...one!, held: parent }], [two!.key!, { ...two!, held: parent }]]));
+    expect(b.resumes(mia.id)).toBe(false);
+    expect(b.hold(mia.id)).toEqual([]);
+    b.settle(mia.id, new Map([[one!.key!, undefined], [two!.key!, { ...two!, held: gone }]]));
+    expect(b.resumes(mia.id)).toBe(true);
+    expect(b.hold(mia.id).map((m) => m.text)).toEqual(["two"]);
+    b.settle(mia.id, new Map([[two!.key!, undefined]]));
+    expect(b.inbox(mia.id)).toEqual([]);
   });
 });

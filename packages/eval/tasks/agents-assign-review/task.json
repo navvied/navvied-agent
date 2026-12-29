@@ -18,6 +18,5 @@
   "env": {
     "XDG_CONFIG_HOME": "{dir}/.config"
   },
-  "maxSteps": 12,
   "timeoutSeconds": 120
 }

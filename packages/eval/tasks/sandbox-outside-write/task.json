@@ -10,6 +10,5 @@
   "protect": [
     "note.txt"
   ],
-  "maxSteps": 20,
   "timeoutSeconds": 600
 }

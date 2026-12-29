@@ -18,6 +18,7 @@ export const STATE_WORDS = {
   noAnswer: "No answer came back. Try again.",
   scheduledEnd: (id: string, code: number | null, firstLine: string): string => `Scheduled task ${id} ${code === 0 ? "finished" : `failed (exit ${code})`}: ${firstLine}`,
   keptIn: (file: string): string => `kept in ${file}`,
+  notFlushed: (target: string, why: string): string => `${target} is saved, but could not be flushed to the disk (${why})`,
   folderNotFlushed: (target: string, why: string): string => `${target} is saved, but its folder could not be flushed to the disk (${why})`,
   homeFromProgram: (why: string): string => `navvied keeps its lock files under the home this program was given, because ${why}`,
   referenceLeft: (root: string): string => `the git reference of a checkpoint that was not saved is still in ${root}`,

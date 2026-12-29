@@ -22,6 +22,5 @@
     "README.md",
     "NOTES.md"
   ],
-  "maxSteps": 15,
   "timeoutSeconds": 300
 }

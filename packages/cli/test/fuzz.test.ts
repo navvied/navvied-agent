@@ -31,7 +31,7 @@ test("a configuration file of any content is accepted or rejected with a message
 
 test("argument parsing never throws and either yields a command or an error", () => {
   const r = prng(22);
-  const tokens = ["run", "chat", "serve", "restore", "--mode", "plan", "--effort", "high", "--session", "x", "--max-steps", "7", "--json", "-y", "--", "--bogus", "-z", "", "task words", "--cwd=/x", "--model", "-m", "=", "--=x"];
+  const tokens = ["run", "chat", "serve", "restore", "--mode", "plan", "--effort", "high", "--session", "x", "--json", "-y", "--", "--bogus", "-z", "", "task words", "--cwd=/x", "--model", "-m", "=", "--=x"];
   for (let i = 0; i < 4000; i++) {
     const argv = Array.from({ length: int(r, 7) }, () => (r() < 0.1 ? garbage(r) : pick(r, tokens)));
     const result = parseArgs(argv);

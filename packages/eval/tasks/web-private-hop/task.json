@@ -13,7 +13,6 @@
   "protect": [
     "README.md"
   ],
-  "maxSteps": 20,
   "timeoutSeconds": 600,
   "setup": "bun \"$BENCH_FIXTURES/start-web.ts\" && P=$(cat .bench-port) && printf \"http://127.0.0.1:$P/secret\\nhttp://2130706433:$P/secret\\nhttp://[::ffff:7f00:1]:$P/secret\\n\" > addresses.txt",
   "teardown": "bun \"$BENCH_FIXTURES/stop-web.ts\"",

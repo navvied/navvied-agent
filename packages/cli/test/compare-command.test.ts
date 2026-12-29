@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { examplesOf, materialize } from "../../eval/src/builtin.ts";
 import { startMock } from "../../eval/src/mock.ts";
 import { tmpdir } from "node:os";
@@ -52,18 +52,19 @@ describe("the person's own eval command judges a change", () => {
     const examples = JSON.stringify([{ prompt: "Write 1 into OUT.txt.", expect: { file: "OUT.txt", equals: "1" } }]);
     const skill = { kind: "skill" as const, name: "notes", before: { "SKILL.md": "---\nname: notes\ndescription: d\n---\nold\n", "examples.json": examples }, after: { "SKILL.md": "---\nname: notes\ndescription: d\n---\nnew\n" } };
     const model = startMock(materialize(examplesOf(skill), join(temp(), "tasks"), [process.execPath, CLI]), "hang");
-    const started = Date.now(), stop = new AbortController();
+    const stop = new AbortController(), shared = process.env.TMPDIR, own = temp();
+    process.env.TMPDIR = own;
     try {
       const waiting = commandCompare([process.execPath, CLI, "compare-versions", "--upstream", model.url, "--upstream-model", "scripted", "--upstream-window", "16000"], process.env)(skill, stop.signal);
       let engine: number | undefined;
       while (engine === undefined) {
-        for (const file of new Bun.Glob("navvied-compare-*/temp/*/**/engine.json").scanSync({ cwd: tmpdir(), absolute: true, dot: true })) if (statSync(file).mtimeMs >= started) engine = (JSON.parse(readFileSync(file, "utf8")) as { pid: number }).pid;
+        for (const file of new Bun.Glob("navvied-compare-*/temp/*/**/engine.json").scanSync({ cwd: own, absolute: true, dot: true })) engine = (JSON.parse(readFileSync(file, "utf8")) as { pid: number }).pid;
         await Bun.sleep(50);
       }
       stop.abort();
       await expect(waiting).rejects.toThrow("stopped");
       expect(() => process.kill(engine!, 0), "the run's engine is gone").toThrow();
-    } finally { model.stop(); }
+    } finally { if (shared === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = shared; model.stop(); }
   }, 60_000);
   test("it is stopped when it outlasts the time its runs are given", async () => {
     await expect(commandCompare(program(`await Bun.sleep(60_000);`), process.env, {}, () => 300)(revision, signal())).rejects.toThrow("took longer");

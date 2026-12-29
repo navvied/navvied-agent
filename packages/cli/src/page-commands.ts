@@ -85,12 +85,12 @@ export function pageCommand(cmd: Command, d: PageDeps): Answered | Promise<Answe
 
 const NO_AGENTS_HERE = "Named agents live on a computer, not in the cloud.";
 
-export interface Agents { teams: TeamBook; desk: AgentDesk; computer?: string; gone?: AbortSignal }
+export interface Agents { teams: TeamBook; desk: AgentDesk; computer?: string }
 
 function agentCommand(cmd: Extract<Command, { cmd: `agent${string}` }>, a: Agents): Answered | Promise<Answered> {
-  const told = (msg: string, report?: string): Answered => ({ say: [a.desk.event()], reply: [{ ev: "notice", msg, ...(report ? { report } : {}) }] });
+  const told = (msg: string): Answered => ({ say: [a.desk.event()], reply: [{ ev: "notice", msg }] });
   const notice = (msg: string | Promise<string>): Answered | Promise<Answered> => (typeof msg === "string" ? told(msg) : msg.then(told));
-  const fromAway = (said: Promise<AwaySaid>): Promise<Answered> => said.then((r) => (r.ok ? told(r.msg, r.report) : error(r.msg)));
+  const fromAway = (said: Promise<AwaySaid>): Promise<Answered> => said.then((r) => (r.ok ? told(r.msg) : error(r.msg)));
   const person = a.desk.screen();
   switch (cmd.cmd) {
     case "agents.list": return said(a.desk.event(), a.desk.asksEvent());
@@ -109,7 +109,7 @@ function agentCommand(cmd: Extract<Command, { cmd: `agent${string}` }>, a: Agent
     case "agent.wake": { const found = a.desk.find(cmd.id); return found ? notice(person.act({ action: "wake", to: found.id })) : error("That agent is gone."); }
     case "agent.stop": return told(a.desk.screenStop(cmd.id, cmd.kind ?? "agent"));
     case "agent.message": return cmd.from ? fromAway(a.desk.receive({ from: cmd.from, ...(cmd.sender ? { sender: cmd.sender } : {}), ...(cmd.caps ? { caps: cmd.caps } : {}), ...(cmd.thread ? { thread: cmd.thread } : {}), to: cmd.to, text: cmd.text, hop: cmd.hop ?? 1, ...(cmd.reply ? { reply: true } : {}), ...(cmd.messageKind ? { kind: cmd.messageKind } : {}), ...(cmd.approved !== undefined ? { approved: cmd.approved } : {}), ...(cmd.team ? { team: cmd.team } : {}), ...(cmd.context ? { context: cmd.context } : {}) }, a.computer)) : notice(person.act({ action: "message", to: cmd.to, text: cmd.text }));
-    case "agent.remote": { const { cmd: _cmd, ...request } = cmd; return fromAway(a.desk.remote(request, a.computer, a.gone)); }
+    case "agent.remote": { const { cmd: _cmd, ...request } = cmd; return fromAway(a.desk.remote(request, a.computer)); }
     case "agent.answer": return notice(a.desk.answer(cmd.id, cmd.accept, cmd.text));
   }
 }

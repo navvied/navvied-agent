@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { spawn } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { holdingFrom, removeNow } from "./support/cleanup.ts";
@@ -37,6 +37,7 @@ describe("a folder a test cannot remove says who may be holding it", () => {
     writeFileSync(join(held, "f"), "x");
     const child = spawn("sleep", ["30"], { cwd: held, stdio: "ignore" });
     await new Promise<void>((resolve) => child.once("spawn", () => resolve()));
+    while (!readFileSync(`/proc/${child.pid}/cmdline`, "utf8").includes("sleep")) await Bun.sleep(1);
     chmodSync(held, 0o500);
     try {
       expect(() => removeNow(held)).toThrow(/maybe held by: .*sleep 30/);

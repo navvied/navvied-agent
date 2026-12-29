@@ -17,6 +17,5 @@
   "embeddings": {
     "api": "chat"
   },
-  "maxSteps": 20,
   "timeoutSeconds": 600
 }

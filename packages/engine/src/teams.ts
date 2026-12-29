@@ -39,7 +39,7 @@ const appended = (file: string, line: unknown, kept: number): void => {
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
   lockedChange(file, () => {
     const earlier = existsSync(file) ? readFileSync(file, "utf8").split("\n").filter(Boolean).slice(1 - kept) : [];
-    writeAtomically(file, `${[...earlier, JSON.stringify(line)].join("\n")}\n`);
+    writeAtomically(file, `${[...earlier, JSON.stringify(line)].join("\n")}\n`, { durable: false });
   });
 };
 const readJson = <T>(file: string, empty: T): T => { try { return JSON.parse(readFileSync(file, "utf8")) as T; } catch { return empty; } };

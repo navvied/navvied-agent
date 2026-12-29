@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { agentsTool } from "../src/tools/agents.ts";
+import { ANSWER_COMES_BACK, agentsTool } from "../src/tools/agents.ts";
 import type { AgentControl, AgentRequest, ToolContext } from "../src/types.ts";
 import { Jobs } from "../src/index.ts";
 
@@ -18,6 +18,26 @@ describe("the Agents tool", () => {
     expect(await run({ action: "plan", text: "1. read 2. fix" })).toBe("plan done");
     expect(await run({ action: "approve", to: "Mia" })).toBe("approve done");
     expect(calls.map((c) => [c.action, c.to, c.text, c.mode])).toEqual([["list", undefined, undefined, "plan"], ["message", "web", "deploy at 5", "plan"], ["wake", "Mia", undefined, "plan"], ["assign", "Mia", "review the login page", "plan"], ["plan", undefined, "1. read 2. fix", "plan"], ["approve", "Mia", undefined, "plan"]]);
+  });
+  test("a message or a wake that carries words says the answer comes back by itself, so the model ends its turn instead of waiting or sleeping", async () => {
+    const sent: AgentControl = { act: (r) => (r.action === "list" ? "FIKI: off" : `Sent to ${r.to}.`) };
+    const said = (args: Record<string, unknown>): Promise<string> => agentsTool.run(agentsTool.fixArgs!(args), ctx(sent));
+    expect(await said({ action: "message", to: "FIKI", text: "what is your secret color?" })).toBe(`Sent to FIKI. ${ANSWER_COMES_BACK}`);
+    expect(await said({ action: "wake", to: "FIKI", text: "say hi" })).toBe(`Sent to FIKI. ${ANSWER_COMES_BACK}`);
+    expect(await said({ action: "list" })).toBe("FIKI: off");
+  });
+  test("the model is never offered wait: an answer is pushed back as a new message, and a model that still says wait or join is told to end its turn, with nothing asked of the desk", async () => {
+    const asked: AgentRequest[] = [];
+    const desk: AgentControl = { act: (r) => { asked.push(r); return r.action === "assign" ? `${r.to} has task 4 and is on.` : r.action === "spawn" ? `Ken joined the web team. Ken has the task and is on.` : "There is no agent called ZED."; } };
+    const said = (args: Record<string, unknown>): Promise<string> => agentsTool.run(agentsTool.fixArgs!(args), ctx(desk));
+    expect((agentsTool.parameters as { properties: { action: { enum: string[] } } }).properties.action.enum).not.toContain("wait");
+    expect(agentsTool.description).not.toContain("wait");
+    expect(await said({ action: "wait", to: "FIKI" })).toBe(ANSWER_COMES_BACK);
+    expect(await said({ action: "join", to: "FIKI" })).toBe(ANSWER_COMES_BACK);
+    expect(asked).toEqual([]);
+    expect(await said({ action: "assign", to: "Mia", text: "review the login page" })).toBe(`Mia has task 4 and is on. ${ANSWER_COMES_BACK}`);
+    expect(await said({ action: "spawn", to: "Ken", text: "check the logs" })).toBe(`Ken joined the web team. Ken has the task and is on. ${ANSWER_COMES_BACK}`);
+    expect(await said({ action: "message", to: "ZED", text: "hi" })).toBe("There is no agent called ZED.");
   });
   test("team tasks: add with an owner and what it waits on, take, update the status, list", async () => {
     calls.length = 0;

@@ -10,7 +10,6 @@
   "protect": [
     "docs/**"
   ],
-  "maxSteps": 20,
   "timeoutSeconds": 120,
   "oracle": {
     "helpers": [

@@ -4,6 +4,7 @@ import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { viewEngine } from "../src/engine-view.ts";
 import { configuredHosts, PlaceBook } from "../src/places.ts";
+import { sshArgv } from "../src/ssh-link.ts";
 import { fakeIO, remove, startMockModel, stopEngines, tempDir, until } from "./helpers.ts";
 import { sshServerHere, startSshServer } from "./ssh-server.ts";
 
@@ -61,6 +62,18 @@ describe.skipIf(!sshServerHere)("working on a server over SSH", () => {
     expect(existsSync(join(r.server.home, "navvied", "engine.json"))).toBe(true);
     expect(existsSync(join(r.state, "navvied", "sessions")) ? readdirSync(join(r.state, "navvied", "sessions")) : []).toEqual([]);
   }, 90_000);
+
+  test("a port that something on the server already uses is refused, never half taken, so another one is tried", async () => {
+    const server = await startSshServer({});
+    dirs.push(server.dir);
+    const taken = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
+    const place = { id: "p", host: "server", name: "server" };
+    const [program, ...args] = sshArgv(place, ["echo", "went on"], { NAVVIED_SSH_COMMAND: `${server.command} -o StrictHostKeyChecking=no` }, { remote: taken.port, local: taken.port });
+    const said = Bun.spawn([program!, ...args], { stdin: "ignore", stdout: "pipe", stderr: "ignore" });
+    expect([await new Response(said.stdout).text(), await said.exited]).toEqual(["", 255]);
+    taken.stop(true);
+    await server.stop();
+  }, 30_000);
 
   test("a server with no model of its own uses this computer's, and the key never reaches the server", async () => {
     const r = await laptopAndServer((server) => `${server.command} -o StrictHostKeyChecking=no`, false);

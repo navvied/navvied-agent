@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdirSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { HOOK_MS, hook } from "../../protocol/test/support/cleanup.ts";
 import { pageList } from "../src/tools/read.ts";
@@ -137,28 +137,7 @@ describe("Read of text", () => {
   });
 });
 
-describe("what a conversation has read", () => {
-  test("the same part read again, unchanged, is answered with a stub; a change or another part is read in full", async () => {
-    const d = workdir();
-    const f = join(d, "a.txt");
-    writeFileSync(f, "one\ntwo\nthree\n");
-    const c = conversation(d);
-    expect(await read.run({ file_path: "a.txt" }, c)).toContain("two");
-    expect(await read.run({ file_path: "a.txt" }, c)).toMatch(/is unchanged since you read it \(lines 1-3\)/);
-    expect(await read.run({ file_path: "a.txt", offset: 2 }, c)).toContain("two");
-    writeFileSync(f, "one\nTWO\nthree\n");
-    utimesSync(f, new Date(), new Date(Date.now() + 5000));
-    expect(await read.run({ file_path: "a.txt", offset: 2 }, c)).toContain("TWO");
-  });
-  test("after the conversation was summarised the stub is not given but the file stays known", async () => {
-    const d = workdir();
-    writeFileSync(join(d, "a.txt"), "one\n");
-    const c = conversation(d);
-    await read.run({ file_path: "a.txt" }, c);
-    c.files!.forgetShown();
-    expect(await read.run({ file_path: "a.txt" }, c)).toContain("one");
-    expect(c.files!.get(join(d, "a.txt"))).toBeDefined();
-  });
+describe("what is not read", () => {
   test("a folder is not read, and a path outside a confined conversation is refused", async () => {
     const d = workdir();
     mkdirSync(join(d, "sub"));

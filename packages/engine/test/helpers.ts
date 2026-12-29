@@ -25,6 +25,8 @@ export interface Step {
   /** Says this, then the connection drops the way Bun reports it (code ECONNRESET). */
   cutAfter?: string;
   cache?: { read: number; write: number };
+  finish?: string;
+  status?: number;
 }
 
 const sleep = (ms: number, signal: AbortSignal) => new Promise<void>((resolve, reject) => {
@@ -38,23 +40,26 @@ export class ScriptedProvider implements Provider {
   requests: ModelRequest[] = [];
   summaries: string[] = [];
   summaryFails = false;
+  host: string | undefined;
   constructor(private script: (req: ModelRequest, n: number) => Step) {}
 
   async stream(req: ModelRequest, signal: AbortSignal, on: StreamHandlers) {
     const n = this.requests.length;
     this.requests.push(structuredClone(req));
+    if (this.host) on.calling?.({ model: "scripted", host: this.host });
     const step = this.script({ ...req, messages: req.messages.filter((m) => !m.context) }, n);
     if (step.delayMs) {
       if (step.text) { on.text(step.text.split(" ")[0] ?? ""); }
       await sleep(step.delayMs, signal);
     }
-    if (step.fail) throw new Error(step.fail);
+    if (step.fail) throw Object.assign(new Error(step.fail), step.status ? { status: step.status } : {});
     if (step.cutAfter !== undefined) { if (step.cutAfter) on.text(step.cutAfter); throw Object.assign(new Error("The socket connection was closed unexpectedly. For more information, pass `verbose: true` in the second argument to fetch()"), { code: "ECONNRESET" }); }
     if (step.thought) on.thought(step.thought);
-    if (step.text) for (const [i, w] of step.text.split(" ").entries()) on.text((i ? " " : "") + w);
+    if (step.text) for (const [i, w] of step.text.split(" ").entries()) { signal.throwIfAborted(); on.text((i ? " " : "") + w); }
+    signal.throwIfAborted();
     const calls: ToolCall[] = (step.calls ?? []).map((c, i) => ({ id: c.id ?? `call_${n}_${i}`, name: c.name, arguments: c.rawArgs ?? JSON.stringify(c.args ?? {}) }));
-    for (const c of calls) on.toolStarted(c.id, c.name);
-    return { content: step.text ?? "", calls, finish: calls.length ? "tool_calls" : "stop", usage: { prompt: estimateTokens(req.messages), completion: 10, ...(step.cache ? { cacheRead: step.cache.read, cacheWrite: step.cache.write } : {}) } };
+    for (const c of calls) { on.toolStarted(c.id, c.name); for (let i = 0; i < c.arguments.length; i += 40) { on.toolWriting?.(c.arguments.slice(i, i + 40)); signal.throwIfAborted(); } }
+    return { content: step.text ?? "", calls, finish: step.finish ?? (calls.length ? "tool_calls" : "stop"), usage: { prompt: estimateTokens(req.messages), completion: 10, ...(step.cache ? { cacheRead: step.cache.read, cacheWrite: step.cache.write } : {}) } };
   }
 
   async complete(_system: string, user: string, _signal?: AbortSignal): Promise<string> {

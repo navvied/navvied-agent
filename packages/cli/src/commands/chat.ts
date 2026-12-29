@@ -80,13 +80,14 @@ export async function chatCommand(initial: string | undefined, options: Options,
   const cwd = options.cwd ?? process.cwd();
   const shown = new Map<string, string>();
   const renderer = new Renderer(io, { thinking: options.thinking, status: () => ({ model: current?.modelName ?? "", mode }) });
-  const presenter = io.interactive && io.live ? new Presenter(io, renderer, { cwd: () => current?.cwd ?? cwd, thinking: options.thinking, steps: (() => { const f = loadConfig(configPath(io.env, options.config), io.env); return f.ok ? (f.value?.steps ?? "list") : "list"; })(), display: (qid) => shown.get(qid) }) : undefined;
+  const presenter = io.interactive && io.live ? new Presenter(io, renderer, { cwd: () => current?.cwd ?? cwd, thinking: options.thinking, steps: (() => { const f = loadConfig(configPath(io.env, options.config), io.env); return f.ok ? (f.value?.steps ?? "list") : "list"; })(), display: (qid) => shown.get(qid), takesBack: () => capsNow?.unsend === true, reorders: () => capsNow?.queueOrder === true }) : undefined;
   const view = presenter ?? renderer;
   let before: PermMode = mode === "plan" ? "auto" : mode;
   let busy = false;
   let approval: string | undefined;
   const asksShown = new Set<string>();
   let proposed = false;
+  const takingBack = new Set<string>();
   let capsNow: Extract<EngineEvent, { ev: "caps" }> | undefined;
   let capsFor: string | undefined;
   let switching = false;
@@ -152,6 +153,7 @@ export async function chatCommand(initial: string | undefined, options: Options,
     if (e.ev === "copy") say(paint(io.color, "dim", e.state === "made" ? COPY_WORDS.made : e.state === "merged" ? `Merged into the folder: ${e.files?.join(", ") || "nothing had changed"}.` : e.state === "dropped" ? "The copy was discarded." : `Nothing was merged: ${e.files?.length ? `${e.files.join(", ")} changed in both places` : e.said ?? "the folder has changes that are in the way"}.`));
     if (e.ev === "queued" && e.place !== undefined) say(paint(io.color, "dim", e.place > 1 ? `Waiting for its turn: ${e.place - 1} ahead.` : "Waiting for its turn. It starts when another conversation is done."));
     if (e.ev === "taken") busy = true;
+    if (e.ev === "dropped") { const back = e.qids.flatMap((qid) => (takingBack.delete(qid) || e.unread ? shown.get(qid) ?? [] : [])); if (back.length) io.giveBack?.(back.join("\n")); }
     if (menus?.onEvent(e)) return;
     view.handle(e);
     if (e.ev === "tool" && e.name === "Computer") dock?.refresh();
@@ -648,6 +650,19 @@ export async function chatCommand(initial: string | undefined, options: Options,
       if (!presenter?.steps.length) { say("No steps yet in this turn."); return; }
       void io.view("Steps of this turn  (Ctrl+O or Esc closes)", () => stepsText(presenter?.steps ?? [], io.color, Infinity).split("\n"));
       return;
+    }
+    if (key === "up") {
+      const qid = capsNow?.unsend ? presenter?.lastQueued : undefined;
+      if (!qid) return false;
+      takingBack.add(qid);
+      command({ cmd: "unsend", qid });
+      return true;
+    }
+    if (key === "tab") {
+      const waiting = capsNow?.queueOrder ? presenter?.waiting ?? [] : [];
+      if (waiting.length < 2) return false;
+      command({ cmd: "queue.order", qids: [waiting.at(-1)!, ...waiting.slice(0, -1)] });
+      return true;
     }
     if (key === "escape") {
       if (busy && interrupts === 0) { command({ cmd: "cancel" }); say("cancelling…"); }

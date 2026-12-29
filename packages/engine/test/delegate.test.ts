@@ -15,7 +15,6 @@ afterAll(cleanupAll, HOOK_MS);
 const isMain = (req: ModelRequest): boolean => req.tools.some((t) => t.name === "Agent");
 const tools = (req: ModelRequest): string[] => req.messages.filter((m) => m.role === "tool").map((m) => String(m.content));
 
-const MOST_HELPER_WAKES = 12;
 const MEMORY_BOUND = 256 * 1024 * 1024;
 
 describe("background helpers", () => {
@@ -227,22 +226,18 @@ describe("a helper's own model and effort", () => {
 });
 
 describe("a background helper that ends at once", () => {
-  test("its answers carry the conversation on by itself only a bounded number of times; after that the answers wait, the person is told, and after the person's next message they come as turns of their own", async () => {
-    const before = process.memoryUsage().rss;
-    const r = rig((req) => (req.tools.some((t) => t.name === "Agent") && req.messages.at(-1)?.role !== "tool" && !JSON.stringify(req.messages.at(-1)).includes("now stop") ? { calls: [{ name: "Agent", args: { description: "again", prompt: "go", agent: "isolated", background: true } }] } : { text: "ok" }), { agents: [{ name: "isolated", description: "x", prompt: "x", tools: ["Write"], isolation: "worktree" }], mode: "auto" } as never);
+  test("a helper started again and again with the same answer comes ever later instead of filling the time with turns, and the person's message is answered at once", async () => {
+    const GAP_MS = 50, WATCHED_MS = 2_500;
+    const r = rig((req) => (req.tools.some((t) => t.name === "Agent") && req.messages.at(-1)?.role !== "tool" && !JSON.stringify(req.messages.at(-1)).includes("now stop") ? { calls: [{ name: "Agent", args: { description: "again", prompt: "say hi", background: true } }] } : { text: "hi" }), { wakeGapMs: GAP_MS });
     try {
       r.send(prompt("start", { mode: "auto" }));
-      await until(() => r.of("notice").some((e) => e.msg.startsWith("Paused after")));
-      await r.engine.idle();
       const started = (): number => r.provider.requests.filter((q) => q.messages.at(-1)?.role === "tool").length;
-      const count = started();
-      expect(count).toBeLessThanOrEqual(MOST_HELPER_WAKES + 1);
-      expect(r.of("notice").find((e) => e.msg.startsWith("Paused after"))!.msg).toBe(`Paused after ${MOST_HELPER_WAKES} automatic turns. One answer waits.`);
+      await until(() => started() >= 4);
+      await Bun.sleep(WATCHED_MS);
+      expect(started()).toBeLessThanOrEqual(Math.ceil(Math.log2(WATCHED_MS / GAP_MS)) + 5);
       r.send(prompt("now stop", { mode: "auto" }));
-      await r.engine.idle();
-      expect(r.provider.requests.some((q) => JSON.stringify(q.messages.at(-1)).includes("[Helper") && !JSON.stringify(q.messages.at(-1)).includes("now stop"))).toBe(true);
-      expect(JSON.stringify(r.provider.requests.find((q) => JSON.stringify(q.messages.at(-1)).includes("now stop"))!.messages.at(-1))).not.toContain("[Helper");
-      expect(process.memoryUsage().rss - before).toBeLessThan(MEMORY_BOUND);
+      await until(() => r.provider.requests.some((q) => JSON.stringify(q.messages.at(-1)).includes("now stop")));
+      expect(r.of("notice").some((e) => e.msg.startsWith("Paused"))).toBe(false);
     } finally { r.cleanup(); }
   }, 20_000);
 });

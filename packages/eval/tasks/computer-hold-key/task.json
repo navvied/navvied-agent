@@ -12,7 +12,6 @@
   "protect": [
     "README.md"
   ],
-  "maxSteps": 20,
   "timeoutSeconds": 600,
   "runner": "computer-run.ts",
   "env": {

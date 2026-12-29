@@ -15,7 +15,6 @@
   "protect": [
     "README.md"
   ],
-  "maxSteps": 20,
   "timeoutSeconds": 300,
   "setup": "if [ -n \"$BENCH_TTS_BIN\" ]; then echo 'The launch moves to Thursday.' | \"$BENCH_TTS_BIN\" --model \"$BENCH_TTS_MODEL\" --output_file meeting.wav >/dev/null 2>&1; else printf RIFF > meeting.wav; fi"
 }

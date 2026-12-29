@@ -83,7 +83,7 @@ describe("streaming from the messages API", () => {
     expect(s.path).toBe("/v1/messages");
     expect(s.headers.get("x-api-key")).toBe("sk-test-key");
     expect(s.headers.get("anthropic-version")).toBe("2023-06-01");
-    expect(s.body).toMatchObject({ model: "test-model", stream: true, max_tokens: 8192, system: [{ type: "text", text: "be brief" }], messages: [{ role: "user", content: [{ type: "text", text: "hello" }] }], tools: [{ name: "Read", description: "Read a file", input_schema: { type: "object", properties: {} } }] });
+    expect(s.body).toMatchObject({ model: "test-model", stream: true, max_tokens: 128_000, system: [{ type: "text", text: "be brief" }], messages: [{ role: "user", content: [{ type: "text", text: "hello" }] }], tools: [{ name: "Read", description: "Read a file", input_schema: { type: "object", properties: {} } }] });
   });
 
   test("a tool call arrives in pieces and is put together; the tool is announced as soon as it is named; reasoning is passed on", async () => {
@@ -123,6 +123,41 @@ describe("streaming from the messages API", () => {
     const pending = provider().stream(request(), controller.signal, handlers().on);
     setTimeout(() => controller.abort(), 30);
     await expect(pending).rejects.toBeDefined();
+  });
+
+  test("the model's real limit is asked for: one that refuses is asked again with the number it names, and is asked for that from then on", async () => {
+    seen = [];
+    respond = () => (seen.at(-1)!.body.max_tokens > 64_000 ? new Response(JSON.stringify({ error: { message: "max_tokens: 128000 > 64000, which is the maximum allowed number of output tokens for learns" } }), { status: 400 }) : sse([{ type: "message_stop" }]));
+    for (let i = 0; i < 2; i++) await provider({ model: "learns" }).stream(request(), new AbortController().signal, handlers().on);
+    expect(seen.map((s) => s.body.max_tokens)).toEqual([128_000, 64_000, 64_000]);
+  });
+
+  test("each way a service says the answer asked for is too long leads to one it accepts; another refusal is raised at once", async () => {
+    const ways: [string, number, number][] = [["max_tokens is too large: 128000. This model supports at most 4096 completion tokens", 400, 4_096], ["Requires more credits, or fewer max_tokens. You requested up to 128000 tokens, but can only afford 2,500", 402, 2_500], ["max_tokens must be in [1, 8192]", 400, 8_192], ["invalid max_tokens", 400, 32_000], ["input length and `max_tokens` exceed context limit: 100000 + 128000 > 200000", 400, 98_976]];
+    for (const [i, [message, status, fits]] of ways.entries()) {
+      respond = () => (seen.at(-1)!.body.max_tokens > fits ? new Response(JSON.stringify({ error: { message } }), { status }) : sse([{ type: "message_stop" }]));
+      seen = [];
+      await provider({ model: `way-${i}` }).stream(request(), new AbortController().signal, handlers().on);
+      expect([message, seen.at(-1)!.body.max_tokens]).toEqual([message, fits]);
+    }
+    seen = [];
+    respond = () => new Response(JSON.stringify({ error: { message: "messages: roles must alternate" } }), { status: 400 });
+    await expect(provider({ model: "other" }).stream(request(), new AbortController().signal, handlers().on)).rejects.toThrow("roles must alternate");
+    expect(seen.length).toBe(1);
+  });
+
+  test("the answer and the request fit the model's window together, and a picture is not counted as text", async () => {
+    seen = [];
+    respond = () => sse([{ type: "message_stop" }]);
+    const ask = (content: Message["content"]) => provider({ model: "windowed", window: 100_000 }).stream(request({ messages: [{ role: "user", content }] }), new AbortController().signal, handlers().on);
+    await ask("word ".repeat(36_000));
+    await ask([{ type: "image", mime: "image/png", data: "A".repeat(900_000) }]);
+    await ask("word ".repeat(80_000));
+    const asked = seen.map((s) => s.body.max_tokens as number);
+    expect(asked[0]).toBeGreaterThan(40_000);
+    expect(asked[0]).toBeLessThan(50_000);
+    expect(asked[1]).toBeGreaterThan(95_000);
+    expect(asked[2]).toBe(8_192);
   });
 
   test("the limit on one answer can be set", async () => {
@@ -205,10 +240,10 @@ describe("caching the part of the request that does not change", () => {
 
 describe("a short answer for summarising", () => {
   test("it returns the text, and an empty answer is an error", async () => {
-    respond = () => Response.json({ content: [{ type: "text", text: "A summary." }] });
+    respond = () => sse([{ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "A summary." } }, { type: "message_stop" }]);
     expect(await provider().complete("sum up", "long text", new AbortController().signal)).toBe("A summary.");
     expect(seen.at(-1)!.body).toMatchObject({ system: "sum up", messages: [{ role: "user", content: "long text" }] });
-    respond = () => Response.json({ content: [] });
+    respond = () => sse([{ type: "message_stop" }]);
     await expect(provider().complete("s", "u", new AbortController().signal)).rejects.toThrow(/empty answer/);
   });
 });

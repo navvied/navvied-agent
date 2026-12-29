@@ -14,6 +14,7 @@ import { webCommand } from "./commands/web.ts";
 import { updateCommand } from "./commands/update.ts";
 import { modelsCommand } from "./commands/models.ts";
 import { EXIT, runCommand } from "./commands/run.ts";
+import { sendCommand } from "./commands/send.ts";
 import { serveCommand } from "./commands/serve.ts";
 import { ensureGuestModels } from "./guest-models.ts";
 import { serveHttpCommand } from "./commands/serve-network.ts";
@@ -23,7 +24,7 @@ import { HELP, VERSION } from "./help.ts";
 import { configPath, devicesPath, loadConfig } from "./config.ts";
 import { DeviceStore } from "./devices.ts";
 import { processIO, type IO } from "./io.ts";
-import { NotSaved, runSandboxHelper, useSandboxHelper } from "@navvied/engine";
+import { flushed, NotSaved, runSandboxHelper, useSandboxHelper } from "@navvied/engine";
 import { selfArgv } from "./create.ts";
 import { resolveTheme, setTheme } from "./theme.ts";
 
@@ -32,7 +33,7 @@ export async function main(argv: readonly string[], io: IO = processIO()): Promi
     if (!(error instanceof NotSaved)) throw error;
     io.stderr.write(`error: ${error.message} (${error.path})\n`);
     return EXIT.failed;
-  }
+  } finally { await flushed(); }
 }
 
 async function carryOut(argv: readonly string[], io: IO): Promise<number> {
@@ -64,6 +65,7 @@ async function carryOut(argv: readonly string[], io: IO): Promise<number> {
     case "checkpoints": return checkpointsCommand(options, env);
     case "restore": return restoreCommand(prompt, options, env);
     case "run": return runCommand(prompt, options, env);
+    case "send": return sendCommand(prompt, options, env);
     case "a2a": return a2aCommand(prompt, env);
     case "serve": if (options.a2a && !options.http) return serveA2aCommand(options, env);
       if (options.http) await ensureGuestModels(env, options); return options.http ? serveHttpCommand(options, env) : serveCommand(options, env);

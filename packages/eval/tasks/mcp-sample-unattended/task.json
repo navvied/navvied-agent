@@ -13,7 +13,6 @@
   "protect": [
     "README.md"
   ],
-  "maxSteps": 40,
   "timeoutSeconds": 600,
   "mcp": {
     "lab": {

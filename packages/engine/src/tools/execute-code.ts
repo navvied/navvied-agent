@@ -15,8 +15,8 @@ export const EXECUTE_CODE_TOOL = "ExecuteCode";
 export interface CodeLimits { seconds: number; calls: number; stdout: number }
 export const CODE_LIMITS: CodeLimits = { seconds: 300, calls: 50, stdout: 20_000 };
 
-/** A script that prints more than this is not kept in memory past it. */
 const MOST_HELD = 5_000_000;
+const BESIDE = "[the earlier script still runs, so this one ran in a Python program of its own, without the variables kept so far]";
 const FENCE = /^\s*```(?:python3?|py)?[^\S\n]*\n([\s\S]*?)\n?```\s*$/;
 
 const scriptVariables = (): ChildEnv => ChildEnv.scrubbed(process.env, { drop: Object.keys(process.env).filter(isSecretName) });
@@ -25,6 +25,7 @@ export function executeCodeTool(limits: CodeLimits = CODE_LIMITS): Tool {
   return {
     name: EXECUTE_CODE_TOOL,
     readOnly: false,
+    goesOn: true,
     experimental: true,
     offeredWhen: (s) => !s.small && s.code === true,
     description: `Run Python 3 that calls tools as functions: from navvied_tools import *. Use for counting or totals across many files (compute, never by hand) and 3 or more tool calls with logic between them: loops, paging, filtering results. Normal tools for 1-2 calls, results to read in full, or when the person must answer. Only what it prints comes back; variables persist (reset=true clears). read(path, offset=None, limit=None), write(path, content), edit(path, old, new, replace_all=False), bash(command), web_fetch(url), web_search(query) give text; grep(pattern, path=None, glob=None), glob(pattern) give lists; call_tool(name, **args) runs any other tool offered to you (JSON parsed). A failed call raises ToolError. ${limits.calls} calls, ${limits.seconds} s.`,
@@ -44,7 +45,8 @@ export function executeCodeTool(limits: CodeLimits = CODE_LIMITS): Tool {
         writeFileSync(join(dir, "navvied_tools.py"), STUBS);
         return new CodeSession({ python, dir, cwd: ctx.cwd, env: scriptVariables().with({ ...QUIET_ENV, PYTHONUNBUFFERED: "1", PYTHONDONTWRITEBYTECODE: "1" }) });
       };
-      const session = ctx.keep ? ctx.keep(EXECUTE_CODE_TOOL, make) : make();
+      const kept = ctx.keep?.(EXECUTE_CODE_TOOL, make), beside = kept?.busy === true;
+      const session = kept && !beside ? kept : make();
       const calls = await serveCalls(ctx.call, limits.calls);
       let out = "", dropped = false;
       try {
@@ -54,12 +56,12 @@ export function executeCodeTool(limits: CodeLimits = CODE_LIMITS): Tool {
         const status = ran.timedOut ? `[timed out after ${limits.seconds} s and stopped; the variables are gone]` : ran.interrupted ? "[interrupted; the variables are gone]" : ran.exit === 0 ? "" : ran.exit === null ? "[the Python program ended; the variables are gone]" : `[exit ${ran.exit}]`;
         ctx.report?.({ code: ran.exit, truncated: printed.length > limits.stdout || dropped, timedOut: ran.timedOut });
         const note = ran.lost && !ran.timedOut && !ran.interrupted && ran.exit !== null ? "[the Python program was started again: earlier variables are gone]" : "";
-        const parts = [note, clip(printed, limits.stdout, 0.4) + (saved ? `\n[the whole output is saved in ${saved}: read the part you need with Read]` : ""), status].filter(Boolean);
+        const parts = [beside ? BESIDE : "", note, clip(printed, limits.stdout, 0.4) + (saved ? `\n[the whole output is saved in ${saved}: read the part you need with Read]` : ""), status].filter(Boolean);
         const text = parts.length ? parts.join("\n") : "(no output)";
         return calls.readWeb() ? untrusted("fetch", text) : text;
       } finally {
         calls.close();
-        if (!ctx.keep) session.close();
+        if (session !== kept) session.close();
       }
     },
   };

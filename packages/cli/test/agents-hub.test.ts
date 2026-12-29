@@ -183,6 +183,18 @@ describe("named agents in the hub", () => {
     await endHub(h.hub);
   }, 90_000);
 
+  test("a woken agent whose turn fails pushes why back to the asker as its answer, so the asker is never left with a blank or with nothing", async () => {
+    const h = open();
+    await conversation(h, "FARHAN");
+    h.send({ cmd: "new" });
+    await conversation(h, "JOKO");
+    const before = mock.requests.length;
+    h.send({ cmd: "prompt", text: "message agent FARHAN refuse the key", qid: "tell" });
+    const why = framed("FARHAN", "answer", "I could not answer: the model endpoint answered 401: the key was refused");
+    await until(() => mock.requests.slice(before).some((r) => JSON.stringify(r.body.messages).includes(why)), 60_000);
+    await endHub(h.hub);
+  }, 90_000);
+
   test("an agent whose conversation is open on screen is that same lane: a message from another agent is its next turn, and waking it starts no second engine", async () => {
     const h = open();
     const joko = await conversation(h, "JOKO");
@@ -198,7 +210,7 @@ describe("named agents in the hub", () => {
     await until(() => h.got.some((e) => e.ev === "notice" && e.msg === "JOKO is already on."));
     const sessions = mock.requests.filter((r) => JSON.stringify(r.body.messages).includes(framed("Rio", "message", "please review the page")));
     expect(sessions.every((r) => JSON.stringify(r.body.messages).includes("hello JOKO"))).toBe(true);
-    expect(existsSync(join(h.agentsDir, joko, "inbox.jsonl"))).toBe(false);
+    await until(() => !existsSync(join(h.agentsDir, joko, "inbox.jsonl")));
     await endHub(h.hub);
   }, 90_000);
 
@@ -254,7 +266,7 @@ describe("named agents in the hub", () => {
     await until(() => h.last("agents")?.items?.some((a: { name: string; on: boolean }) => a.name === "Mia" && a.on));
     expect(JSON.parse(readFileSync(join(dirname(h.agentsDir), "teams", "Rio", "team.json"), "utf8"))).toMatchObject({ leader: rio });
     await until(() => mock.requests.slice(before).some((r) => JSON.stringify(r.body.messages.at(-1)).includes("The Rio team is formed, led by Rio. Mia joined the Rio team.")));
-    expect(mock.requests.slice(before).filter((r) => JSON.stringify(r.body.messages.at(-1)).includes("tool_call_id")).length).toBe(1);
+    expect(mock.requests.slice(before).filter((r) => JSON.stringify(r.body.messages).includes(h.work) && JSON.stringify(r.body.messages.at(-1)).includes("tool_call_id")).length).toBe(1);
     await endHub(h.hub);
   }, 60_000);
 

@@ -19,6 +19,6 @@ describe("what another computer said, as the desk sees it", () => {
 
   test("a computer with an older navvied that does not know an action is said in plain words", async () => {
     const older = awayAgents({ computers, here: () => "c-here", talk: async (_c, _s, until) => until({ ev: "error", msg: "agent.remote.action must be wake, stop, join, leave, tasks, take, update, state" }) ?? { ok: true } });
-    expect(await older.request("c-mac", { to: "m1", action: "wait", from: "Rio", sender: "c-rio", team: "web" })).toEqual({ ok: false, msg: "Mac has an older navvied that cannot do this. Update navvied on Mac.", delivery: "refused" });
+    expect(await older.request("c-mac", { to: "m1", action: "state", from: "Rio", sender: "c-rio", team: "web" })).toEqual({ ok: false, msg: "Mac has an older navvied that cannot do this. Update navvied on Mac.", delivery: "refused" });
   });
 });

@@ -99,7 +99,8 @@ describe("scheduled tasks through the hub", () => {
     const env = { HOME: state, XDG_STATE_HOME: state, NAVVIED_BASE_URL: mock.url, NAVVIED_MODEL: "mock-model", NAVVIED_WINDOW: "100000" };
     // A task that came due while nothing was running, from the file the computer keeps.
     const first = createHub({ json: false, yes: false, thinking: false, cwd: work } as never, fakeIO({ env }).io, { watch: false, engine: true });
-    first.command(JSON.stringify({ cmd: "schedule.add", cron: "* * * * *", prompt: "every minute", folder: folderId(work) }), () => undefined);
+    const passed = new Date(Date.now() - 5 * 60_000);
+    first.command(JSON.stringify({ cmd: "schedule.add", cron: `${passed.getMinutes()} ${passed.getHours()} * * *`, prompt: "every day", folder: folderId(work) }), () => undefined);
     await first.stop();
     const { writeFileSync, readFileSync } = await import("node:fs");
     const { schedulesPath } = await import("../src/config.ts");
@@ -112,7 +113,7 @@ describe("scheduled tasks through the hub", () => {
     const hub = createHub({ json: false, yes: false, thinking: false, cwd: work } as never, fakeIO({ env }).io, { watch: false, engine: true, runner: (async (job: { prompt: string }) => { ran.push(job.prompt); return { job, code: 0, text: "", file: "" }; }) as never });
     await until(() => ran.length === 1);
     await new Promise((r) => setTimeout(r, 200));
-    expect(ran).toEqual(["every minute"]);
+    expect(ran).toEqual(["every day"]);
     await until(() => (JSON.parse(readFileSync(file, "utf8")) as { jobs: { runs?: { code?: number }[] }[] }).jobs[0]!.runs?.[0]?.code === 0);
     const kept = (JSON.parse(readFileSync(file, "utf8")) as { jobs: { runs: { at: number; due?: number }[] }[] }).jobs[0]!.runs;
     expect(kept).toHaveLength(1);

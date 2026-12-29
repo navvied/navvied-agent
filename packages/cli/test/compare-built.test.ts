@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { HOSTED_SESSION_ENV } from "@navvied/protocol";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, dirname } from "node:path";
 import { commandCompare, comparisonFor } from "../src/compare-command.ts";
 import { COMPARE_REPEATS, type Revision } from "../../engine/src/change-compare.ts";
 import { examplesOf, materialize } from "../../eval/src/builtin.ts";
@@ -11,6 +11,8 @@ import type { ScriptedCall, Task } from "../../eval/src/task.ts";
 import { HOOK_MS, hook, removeTrees } from "../../protocol/test/support/cleanup.ts";
 
 const REPO = join(import.meta.dir, "../../..");
+const ENTRY = "packages/cli/src/main.ts";
+const asBuilt = (): string => (JSON.parse(readFileSync(join(REPO, "package.json"), "utf8")) as { scripts: Record<string, string> }).scripts["build:cli"]!;
 const CLI_ENTRY = /packages\/cli\/src\/main\.ts/;
 const root = mkdtempSync(join(tmpdir(), "navvied-built-"));
 const program = join(root, process.platform === "win32" ? "navvied.exe" : "navvied");
@@ -31,7 +33,7 @@ beforeAll(async () => {
   mkdirSync(join(project, ".github", "workflows"), { recursive: true });
   writeFileSync(join(project, ".github", "workflows", "check.yml"), "steps:\n  - run: sh scripts/check.sh\n");
   writeFileSync(join(project, "scripts", "prepare.sh"), "[ \"$1\" = --mode=fast ] && echo ready > ready.txt\ntrue\n");
-  const built = Bun.spawn([process.execPath, "run", "build:cli", "--outfile", program], { cwd: REPO, stdout: "ignore", stderr: "pipe" });
+  const built = Bun.spawn([process.execPath, ...asBuilt().split(" ").slice(1).map((w) => (w === ENTRY ? join(REPO, w) : w)), "--outfile", program], { cwd: dirname(program), stdout: "ignore", stderr: "pipe" });
   expect(await built.exited, await new Response(built.stderr).text()).toBe(0);
   const tasks = materialize([...examplesOf(lessonRevision), ...examplesOf(skillRevision)], join(root, "tasks"), [program]);
   model = startMock(tasks.map((t): Task => ({ ...t, script: scripts[t.id]! })), "oracle");
@@ -57,7 +59,7 @@ describe("the installed program compares on its own, on tasks that exercise the 
 
 describe("the installed program reads no project's settings into itself", () => {
   test("every build of it goes through the one build script, which turns off loading .env and bunfig.toml: no script, workflow or document that names it compiles anything another way", () => {
-    const script = (JSON.parse(readFileSync(join(REPO, "package.json"), "utf8")) as { scripts: Record<string, string> }).scripts["build:cli"]!;
+    const script = asBuilt();
     expect(script).toContain("--no-compile-autoload-dotenv");
     expect(script).toContain("--no-compile-autoload-bunfig");
     const listed = Bun.spawnSync(["git", "ls-files", "-z"], { cwd: REPO, env: { PATH: process.env.PATH ?? "" } }).stdout.toString().split("\0").filter((f) => f && f !== "package.json" && !f.includes("node_modules") && !f.includes("/test/") && !/\.(png|jpe?g|ico|icns|woff2?|gz|tar|zip|lockb)$/.test(f) && existsSync(join(REPO, f)));
@@ -72,7 +74,7 @@ describe("the installed program reads no project's settings into itself", () => 
   });
   test("started in a cloned project whose .env names a model and whose bunfig.toml preloads a script, it uses neither; the same program built without the script's switches uses both, so the test can fail", async () => {
     const plain = join(root, process.platform === "win32" ? "navvied-plain.exe" : "navvied-plain");
-    const built = Bun.spawn([process.execPath, "build", "--compile", join(REPO, "packages/cli/src/main.ts"), "--outfile", plain], { cwd: REPO, stdout: "ignore", stderr: "pipe" });
+    const built = Bun.spawn([process.execPath, "build", "--compile", join(REPO, "packages/cli/src/main.ts"), "--outfile", plain], { cwd: dirname(plain), stdout: "ignore", stderr: "pipe" });
     expect(await built.exited, await new Response(built.stderr).text()).toBe(0);
     const tryIn = async (binary: string, name: string): Promise<{ preloaded: boolean; asked: number }> => {
       const project = join(root, `cloned-${name}`), home = join(root, `home-${name}`), marker = join(root, `preloaded-${name}`);

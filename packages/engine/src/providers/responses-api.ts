@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { Message, ModelReply, ModelRequest, Part, Provider, StreamHandlers, ToolCall } from "../types.ts";
 import type { Credentials } from "../signin.ts";
+import { strictArguments } from "../lenient-json.ts";
 import { EmptyAnswer, ProviderError } from "./provider-error.ts";
 import { sseData } from "./sse.ts";
 import { cacheCounts } from "./cache-usage.ts";
@@ -33,7 +34,7 @@ export function toInput(messages: Message[]): Item[] {
     else if (m.role === "assistant") {
       const said = content(m.content, "output_text");
       if (said.length) out.push({ type: "message", role: "assistant", content: said });
-      for (const c of m.toolCalls ?? []) out.push({ type: "function_call", call_id: c.id, name: c.name, arguments: c.arguments || "{}" });
+      for (const c of m.toolCalls ?? []) out.push({ type: "function_call", call_id: c.id, name: c.name, arguments: strictArguments(c.arguments) });
     } else {
       const said = content(m.content, "input_text");
       if (said.length) out.push({ type: "message", role: "user", content: said });
@@ -98,7 +99,7 @@ export class ResponsesApiProvider implements Provider {
           break;
         case "response.function_call_arguments.delta": {
           const call = calls.get(String(event.item_id));
-          if (call) call.arguments += event.delta ?? "";
+          if (call && event.delta) { call.arguments += event.delta; on.toolWriting?.(event.delta); }
           break;
         }
         case "response.output_item.done": {

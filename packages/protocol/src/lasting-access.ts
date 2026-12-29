@@ -42,6 +42,8 @@ export const CREATES_LASTING_ACCESS: Readonly<Record<Command["cmd"], boolean | (
   "provider.remove": false,
   "prompt": false,
   "cancel": false,
+  "unsend": false,
+  "queue.order": false,
   "approve": (command) => command.cmd === "approve" && command.pattern !== undefined,
   "answer": false,
   "window": false,

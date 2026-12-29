@@ -19,6 +19,7 @@ function reference(ctx: ToolContext, p: unknown): string | undefined | { error: 
 export const makeImage: Tool = {
   name: "MakeImage",
   readOnly: false,
+  goesOn: true,
   needs: "image",
   offeredWhen: ({ small }) => !small,
   description: "Draw a picture from a description and save it as a file. size: small, large, wide or tall.",
@@ -41,6 +42,7 @@ export const makeImage: Tool = {
 export const makeVideo: Tool = {
   name: "MakeVideo",
   readOnly: false,
+  goesOn: true,
   needs: "video",
   offeredWhen: ({ small }) => !small,
   description: "Make a short video from a description and save it as a file. seconds: 1 to 30.",

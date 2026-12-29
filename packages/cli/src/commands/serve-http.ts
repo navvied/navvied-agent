@@ -27,7 +27,7 @@ import { failedRequest, type Report } from "../failed-request.ts";
 import { FROM_NOW, KEPT_HERE_SAID, NEW_DEVICE_TITLE, assetCaching, bearerOf, createsLastingAccess, newDeviceSaid, tunnel, type Tunnel } from "@navvied/protocol";
 import { NotSaved } from "@navvied/engine";
 import type { IO } from "../io.ts";
-import { WEB_ASSETS } from "../web-assets.ts";
+import { servedPages } from "../served-pages.ts";
 import { MCP_PATH } from "@navvied/stream-engine";
 
 const CLOSE = { removed: { code: 4003, reason: "removed" }, unknown: { code: 1013, reason: "try again later" } };
@@ -84,6 +84,7 @@ export interface HttpDeps {
   relaySite?: string;
   relayAskWaitMs?: number;
   report?: Report;
+  pageKey?: string;
   stop?: () => void;
   autostart?: () => Autostart;
 }
@@ -103,6 +104,7 @@ export async function startHttpServer(options: Options, io: IO, deps: HttpDeps =
     allowed.add(origin);
   }
   const report = deps.report ?? ((line: string) => { io.stderr.write(line); });
+  const pages = servedPages({ env: io.env, engine: VERSION, fetch: io.fetch, logged: (line) => { report(`${line}\n`); }, ...(deps.pageKey ? { key: deps.pageKey } : {}) });
   const startsWithTheComputer = (): void => {
     if (!deps.autostart) return;
     const file = loadConfig(configPath(io.env, options.config));
@@ -164,11 +166,12 @@ export async function startHttpServer(options: Options, io: IO, deps: HttpDeps =
     let rel: string;
     try { rel = decodeURIComponent(pathname); } catch { return reply("bad request\n", 400, "text/plain"); }
     let key = rel === "/" ? "/index.html" : rel;
-    if (!Object.hasOwn(WEB_ASSETS, key)) {
+    let text = pages.file(key);
+    if (text === undefined) {
       if (extname(rel)) return reply("not found\n", 404, "text/plain");
       key = "/index.html";
+      text = pages.file(key) ?? "";
     }
-    const text = WEB_ASSETS[key] as string;
     const body: string | Uint8Array<ArrayBuffer> = text.startsWith("base64:") ? new Uint8Array(Buffer.from(text.slice(7), "base64")) : text;
     return reply(body, 200, TYPES[extname(key)] ?? "application/octet-stream", { "cache-control": assetCaching(key) });
   };

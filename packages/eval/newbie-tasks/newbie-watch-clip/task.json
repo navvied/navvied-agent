@@ -10,6 +10,5 @@
   "prompt": "clip.mp4 is a short video with a label shown in it. Write the text of the label into answer.txt.",
   "check": "grep -qiE 'revenue ?42' answer.txt",
   "protect": ["README.md", "clip.mp4"],
-  "maxSteps": 20,
   "timeoutSeconds": 600
 }

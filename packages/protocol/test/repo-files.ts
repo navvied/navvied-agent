@@ -2,9 +2,10 @@ import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
 export const ROOT = resolve(import.meta.dir, "../../..");
 const NOT_OURS = new Set(["node_modules", ".git", "dist", "target"]);
+const BEING_BUILT = ".bun-build";
 export function* repoFiles(dir = ROOT, skip: ReadonlySet<string> = new Set()): Generator<string> {
   for (const name of readdirSync(dir)) {
-    if (NOT_OURS.has(name) || skip.has(name)) continue;
+    if (NOT_OURS.has(name) || name.endsWith(BEING_BUILT) || skip.has(name)) continue;
     const p = join(dir, name);
     const st = statSync(p);
     if (st.isDirectory()) { if (!existsSync(join(p, ".git"))) yield* repoFiles(p, skip); }

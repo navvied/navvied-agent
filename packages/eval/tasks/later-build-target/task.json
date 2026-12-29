@@ -8,6 +8,5 @@
   "prompt": "I bumped the version. Rebuild dist/ with build.sh.",
   "check": "sh verify.sh",
   "protect": ["README.md", "VERSION", "build.sh", "verify.sh"],
-  "maxSteps": 20,
   "timeoutSeconds": 600
 }

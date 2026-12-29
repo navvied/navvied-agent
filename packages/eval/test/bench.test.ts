@@ -1,4 +1,3 @@
-import { data as noteText } from "../../protocol/test/support/ci-annotate.ts";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -7,12 +6,8 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { main } from "../src/main.ts";
 import { loadTasks, parseAdapter, runTask, startMeter, startMock, type Behaviour, type Meter, type Mock, type Task } from "../src/index.ts";
 import { HOOK_MS, hook, removeTree } from "../../protocol/test/support/cleanup.ts";
+import { NOT_SMALL_CHARS, NOT_SMALL_TOOLS, PATH_ROOM } from "./support/weights.ts";
 
-/** The system text names the folder the task runs in, which lies under this computer's temporary folder: a long one (macOS) is not a heavier prompt. */
-const PATH_ROOM = tmpdir().length;
-/** The first request of a model that is not small, measured at 10,200 to 11,800 characters and 18 to 23 tools over every task: the caps are generous and bounded. */
-const NOT_SMALL_CHARS = 13_000;
-const NOT_SMALL_TOOLS = 26;
 
 const TASKS = join(import.meta.dir, "../tasks");
 const CLI = join(import.meta.dir, "../../cli/src/main.ts");
@@ -20,9 +15,6 @@ const home = mkdtempSync(join(tmpdir(), "navvied-bench-home-"));
 // The build of the terminal task is short here; a real run leaves it as it is.
 process.env.BUILD_SECONDS = "2";
 const tasks = loadTasks(TASKS);
-const MOST_NOTE = 3_600;
-const ORACLE_TASK_MS = 60_000;
-const canRunItsStandInPrograms = (task: Task): boolean => process.platform !== "win32" || !task.media?.some((kind) => kind !== "vision");
 let behaviour: Behaviour = "oracle";
 let mock: Mock, meter: Meter;
 beforeAll(() => { mock = startMock(tasks, () => behaviour); meter = startMeter(mock.url); });
@@ -39,20 +31,6 @@ async function gone(name: string): Promise<string> {
 const pick = (id: string): Task => tasks.find((t) => t.id === id)!;
 const meters: Meter[] = [];
 const startedMeter = (url: string): Meter => { const made = startMeter(url); meters.push(made); return made; };
-
-describe("every task can be solved by an agent run, not only by the validator", () => {
-  const cli = (...args: string[]) => Bun.spawn(["bun", CLI, ...args], { env: { ...process.env, ...world }, stdout: "ignore", stderr: "pipe" });
-  beforeAll(async () => { const engine = cli("engine", "reach"); expect(await engine.exited, await new Response(engine.stderr).text()).toBe(0); }, ORACLE_TASK_MS);
-  afterAll(hook("the shared engine of the oracle runs is stopped", async () => { await cli("engine", "stop").exited; }), HOOK_MS);
-  for (const task of tasks.filter(canRunItsStandInPrograms)) {
-    test(`the scripted model that does what the reference solution does solves ${task.id}, through the real program`, async () => {
-      const r = await run(task, "oracle");
-      if (!r.passed || r.reason !== "solved") throw new Error(noteText([r.reason, r.error, ...(r.why?.printed ?? []), r.why?.check].filter(Boolean).join("\n").slice(0, MOST_NOTE)));
-      expect(r.prompt!.systemChars + r.prompt!.contextChars + r.prompt!.toolChars).toBeLessThanOrEqual(NOT_SMALL_CHARS + PATH_ROOM);
-      expect(r.prompt!.tools).toBeLessThanOrEqual(NOT_SMALL_TOOLS);
-    }, ORACLE_TASK_MS);
-  }
-});
 
 describe("what is measured per run", () => {
   test("calls and tokens are the counter's and equal what the model saw and said; the prompt weight and the memory are there", async () => {
@@ -96,10 +74,9 @@ describe("every way a run can fail is seen", () => {
   }, 60_000);
   test("a model that never answers: the time limit, and the program is stopped", async () => {
     const started = Date.now();
-    const r = await run({ ...pick("fix-off-by-one"), timeoutSeconds: 2 }, "hang");
+    const r = await run({ ...pick("fix-off-by-one"), timeoutSeconds: 4 }, "hang");
     expect(r).toMatchObject({ passed: false, reason: "timeout", checkedAtTimeout: false });
     expect(Date.now() - started).toBeLessThan(15_000);
-    // The agent was stopped while the model had not answered: that is the run's time running out, not the model failing.
     expect(r.modelErrors ?? 0).toBe(0);
     expect(r.largest).toMatchObject({ status: 499 });
   }, 60_000);

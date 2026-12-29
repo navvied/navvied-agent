@@ -7,9 +7,8 @@ import { fit } from "../media/fit.ts";
 import { hashFile, hashOf } from "./file-state.ts";
 import { PICTURE_FOLLOWS, mediaOf, showPages, withScratch } from "./page-images.ts";
 import { renderNotebook } from "./notebook.ts";
-import { bomOf } from "./text-file.ts";
-import { lineCount } from "./write.ts";
-import { place, clip, num, str } from "./util.ts";
+import { decoderFor, oldNameOf, shownText, storedAs } from "./text-file.ts";
+import { place, clip, missing, num, str } from "./util.ts";
 
 const MAX_FILE_BYTES = 5_000_000;
 const MAX_DOCUMENT_BYTES = 40_000_000;
@@ -35,14 +34,19 @@ export function pageList(spec: string, total: number): number[] | string {
 /** Lines `offset` to `offset + limit - 1` of a file too large to hold, read in pieces; `more` says whether lines follow. Nothing when the file is binary. */
 function window(path: string, size: number, offset: number, limit: number): { lines: string[]; more: boolean } | undefined {
   const fd = openSync(path, "r");
-  const buf = Buffer.alloc(CHUNK), decoder = new TextDecoder("utf-8");
+  const buf = Buffer.alloc(CHUNK);
+  let decoder: TextDecoder | undefined;
   const lines: string[] = [];
   let carry = "", n = 0, pos = 0;
   const take = (line: string): void => { n++; if (n >= offset && lines.length < limit) lines.push(line.replace(/\r$/, "")); };
   try {
     for (;;) {
       const got = readSync(fd, buf, 0, CHUNK, null);
-      if (pos === 0 && buf.subarray(0, got).includes(0)) return undefined;
+      if (!decoder) {
+        const head = buf.subarray(0, got), as = storedAs(head.subarray(0, (head.lastIndexOf(0x0a) + 1 || got) & ~1));
+        if (!as) return undefined;
+        decoder = decoderFor(as.encoding);
+      }
       pos += got;
       const parts = (carry + decoder.decode(buf.subarray(0, got), { stream: got > 0 })).split("\n");
       carry = parts.pop()!;
@@ -80,6 +84,7 @@ async function picture(path: string, bytes: Buffer, ctx: ToolContext): Promise<s
 
 export const read: Tool = {
   name: "Read",
+  path: { in: "file_path" },
   readOnly: true,
   description: "Read a file with line numbers; also pictures, notebooks, PDF.",
   parameters: {
@@ -95,7 +100,7 @@ export const read: Tool = {
   title: (a) => `Read ${str(a.file_path)}`,
   async run(a, ctx) {
     const path = place(ctx, a.file_path);
-    if (!existsSync(path)) return `Error: ${path} does not exist. Use Glob to find the right path.`;
+    if (!existsSync(path)) return missing(ctx, path, "Use Glob to find the right path.");
     const st = statSync(path);
     if (st.isDirectory()) return `Error: ${path} is a directory. Use Glob to list files.`;
     if (!st.isFile()) return `Error: ${path} is not a regular file.`;
@@ -104,22 +109,19 @@ export const read: Tool = {
     const offset = Math.max(1, Math.floor(num(a.offset, 1)));
     const limit = Math.min(Math.max(1, Math.floor(num(a.limit, 2000))), 5000);
     const pages = str(a.pages);
-    const key = `${offset}:${limit}:${pages}`;
-    const before = ctx.files?.get(path);
-    if (before && before.key === key && before.mtimeMs === st.mtimeMs && before.size === st.size) return `${path} is unchanged since you read it (lines ${before.from}-${before.to}): what it showed is still above.`;
     if (document && st.size > MAX_DOCUMENT_BYTES) return `Error: ${path} is ${st.size} bytes — too large to read as a document.`;
-    const seen = (bytes: Uint8Array, shown: number): void => ctx.files?.saw(path, { hash: hashOf(bytes), mtimeMs: st.mtimeMs, size: st.size, from: offset, to: offset + shown - 1, key });
+    const seen = (bytes: Uint8Array): void => ctx.files?.saw(path, hashOf(bytes));
 
     if (st.size > MAX_FILE_BYTES && !document && !IMAGES.has(ext)) {
       const w = window(path, st.size, offset, limit);
       if (!w) return `Error: ${path} looks binary.`;
-      ctx.files?.saw(path, { hash: await hashFile(path), mtimeMs: st.mtimeMs, size: st.size, from: offset, to: offset + w.lines.length - 1, key });
+      ctx.files?.saw(path, await hashFile(path));
       if (!w.lines.length) return `The file has fewer than ${offset} lines.`;
       return clip(w.lines.map((l, i) => gutter(offset + i, l)).join("\n") + (w.more ? `\n… [more lines follow — raise offset to ${offset + w.lines.length} to continue]` : ""));
     }
     const bytes = readFileSync(path);
-    if (!document && ext !== ".ipynb" && (IMAGES.has(ext) || (bytes.includes(0) && !bomOf(bytes)))) { const shown = await picture(path, bytes, ctx); if (shown) { seen(bytes, 0); return shown; } }
-    let content: string, drawn = "";
+    if (!document && ext !== ".ipynb" && (IMAGES.has(ext) || !storedAs(bytes))) { const shown = await picture(path, bytes, ctx); if (shown) { seen(bytes); return shown; } }
+    let content: string, drawn = "", kept = "";
     if (ext === ".pdf") {
       let all: string[];
       try { all = pdfPagesAt(bytes, path); } catch (e) { return `Error: ${path}: ${e instanceof Error ? e.message : "could not be read"}.`; }
@@ -136,12 +138,14 @@ export const read: Tool = {
       content = doc.text;
     } else if (ext === ".ipynb") content = renderNotebook(bytes.toString("utf8"));
     else {
-      if (bytes.includes(0) && !bomOf(bytes)) return `Error: ${path} looks binary.`;
-      const bom = bomOf(bytes);
-      content = (bom === "utf16le" ? new TextDecoder("utf-16le").decode(bytes.subarray(2)) : bom === "utf16be" ? new TextDecoder("utf-16be").decode(bytes.subarray(2)) : bytes.toString("utf8").replace(/^﻿/, "")).replace(/\r\n/g, "\n");
+      const text = shownText(bytes);
+      if (text === undefined) return `Error: ${path} looks binary.`;
+      content = text;
+      const old = oldNameOf(storedAs(bytes)!.encoding);
+      if (old) kept = `\n[stored as ${old}: a change keeps it]`;
     }
     const out = numbered(content, offset, limit);
-    seen(bytes, Math.min(limit, lineCount(content) - offset + 1));
-    return drawn ? `${out}\n${drawn}` : out;
+    seen(bytes);
+    return `${out}${kept}${drawn ? `\n${drawn}` : ""}`;
   },
 };

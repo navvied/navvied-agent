@@ -55,7 +55,7 @@ describe("a message that waits its turn is told to every window", () => {
     r.devices.remove("phone");
     r.send({ cmd: "cancel" });
     await r.engine.idle();
-    expect(r.of("dropped")).toEqual([{ ev: "dropped", qids: ["b"] }]);
+    expect(r.of("dropped")).toEqual([{ ev: "dropped", qids: ["b"], unread: true }]);
     expect(r.of("done").map((e) => e.stop)).toEqual(["cancelled"]);
     r.cleanup();
   });
@@ -81,7 +81,7 @@ describe("a message that waits its turn is told to every window", () => {
     r.send(prompt("and another", { qid: "c" }));
     r.send({ cmd: "cancel" });
     await r.engine.idle();
-    expect(r.of("dropped")).toEqual([{ ev: "dropped", qids: ["b", "c"] }]);
+    expect(r.of("dropped")).toEqual([{ ev: "dropped", qids: ["b", "c"], unread: true }]);
     // They were never taken.
     expect(r.of("taken").map((e) => e.qid)).not.toContain("c");
     r.cleanup();

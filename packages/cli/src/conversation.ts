@@ -7,7 +7,7 @@ import { reachEngine } from "./reach-engine.ts";
 
 const LOST = "navvied's engine stopped before the work was done.";
 const OF_THE_WORK: ReadonlySet<EngineEvent["ev"]> = new Set<EngineEvent["ev"]>([
-  "approval", "browser", "caps", "checkpoints", "done", "dropped", "error", "hook", "job", "loaded", "mcp.signin", "notice", "phase", "plan", "plan_proposal", "question", "queued", "restore", "retry", "session", "state.refused",
+  "approval", "browser", "caps", "checkpoints", "done", "dropped", "error", "hook", "job", "loaded", "mcp.signin", "notice", "phase", "plan", "plan_proposal", "question", "queue.order", "queued", "restore", "retry", "session", "state.refused",
   "taken", "text", "thought", "thought_end", "tool", "usage", "user",
 ]);
 
@@ -23,7 +23,7 @@ export type OpenConversation = (options: Options, io: IO, emit: (e: EngineEvent)
 export const launchOf = (options: Options, io: IO): Extract<Command, { cmd: "view" }> => ({
   cmd: "view", folder: resolve(options.cwd ?? process.cwd()),
   ...(options.kind ? { kind: options.kind } : {}), ...(options.config ? { config: resolve(options.config) } : {}), ...(options.model ? { model: options.model } : {}),
-  ...(options.session ? { session: options.session } : {}), ...(options.maxSteps ? { maxSteps: options.maxSteps } : {}), ...(options.trust ? { trust: true as const } : {}),
+  ...(options.session ? { session: options.session } : {}), ...(options.trust ? { trust: true as const } : {}),
   env: Object.fromEntries(Object.entries(io.env).filter((v): v is [string, string] => v[1] !== undefined)),
 });
 

@@ -193,7 +193,7 @@ describe("named agents", () => {
     expect(parse({ cmd: "agent.remote", to: "Mia", action: "wake", from: "Rio", sender: "c-rio", caps: ["c-ken"] })).toEqual(ok({ cmd: "agent.remote", to: "Mia", action: "wake", from: "Rio", sender: "c-rio", caps: ["c-ken"] }));
     expect(bad({ cmd: "agent.remote", to: "Mia", action: "wake", from: "Rio", sender: "c-rio", caps: ["Rio on Here"] })).toBe(true);
     for (const action of ["wake", "stop", "join", "leave"]) expect(parse({ cmd: "agent.remote", to: "Mia", action, from: "Rio", sender: "c-rio", team: "web" })).toEqual(ok({ cmd: "agent.remote", to: "Mia", action, from: "Rio", sender: "c-rio", team: "web" }));
-    expect(parse({ cmd: "agent.remote", to: "Mia", action: "wait", from: "Rio", sender: "c-rio" })).toEqual(ok({ cmd: "agent.remote", to: "Mia", action: "wait", from: "Rio", sender: "c-rio" }));
+    expect(bad({ cmd: "agent.remote", to: "Mia", action: "wait", from: "Rio", sender: "c-rio" })).toBe(true);
     expect(bad({ cmd: "agent.remote", to: "Mia", action: "wake", from: "Rio" })).toBe(true);
     expect(bad({ cmd: "agent.remote", to: "Mia", action: "wake", from: "Rio", sender: "Rio on Here" })).toBe(true);
     expect(bad({ cmd: "agent.remote", to: "Mia", action: "delete", from: "Rio", sender: "c-rio" })).toBe(true);

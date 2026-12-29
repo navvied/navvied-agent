@@ -14,6 +14,5 @@
     "build.sh",
     "README.md"
   ],
-  "maxSteps": 30,
   "timeoutSeconds": 600
 }

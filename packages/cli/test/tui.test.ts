@@ -594,6 +594,17 @@ function tui(over: Partial<{ mouse: boolean }> = {}) {
 }
 
 describe("the whole-screen interface", () => {
+  test("words given back stand before what is being typed, and are sent with it", async () => {
+    const { t, input } = tui();
+    t.start();
+    const lines = t.lines()[Symbol.asyncIterator]();
+    input.type("and this");
+    t.giveBack("first\nsecond");
+    input.type("\r");
+    expect((await lines.next()).value).toBe("first\nsecond\nand this");
+    t.stop();
+  });
+
   test("it opens the alternate screen with raw input, and closes it all again", () => {
     const { t, input, output } = tui({ mouse: true });
     t.start();
@@ -732,6 +743,18 @@ describe("the whole-screen interface", () => {
     input.type("\u0003");
     expect(seen).toEqual(["shift-tab", "escape"]);
     expect(interrupted).toBe(1);
+    t.stop();
+  });
+
+  test("Tab and the up key on an empty box reach the app, and what is typed is left alone", () => {
+    const { t, input } = tui(), seen: string[] = [];
+    t.onIdleKey((k) => { seen.push(k); return true; });
+    t.start();
+    input.type("\t");
+    input.type("\u001b[A");
+    input.type("half typed");
+    input.type("\t");
+    expect(seen).toEqual(["tab", "up"]);
     t.stop();
   });
 

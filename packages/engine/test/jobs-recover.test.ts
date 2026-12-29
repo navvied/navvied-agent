@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { EngineEvent } from "@navvied/protocol";
@@ -50,6 +50,22 @@ describe.skipIf(!posix)("a command that still runs after the program restarted i
     await until(() => after.list().find((j) => j.id === "job1")?.status === "stopped" && !alive(pid));
     await until(() => after.list().find((j) => j.id === "job2")?.status === "done");
     expect(records(w.state)).toEqual([]);
+    before.close();
+    after.close();
+  });
+
+  test("one that has run quietly for longer than old files are kept is still taken back; the files of one that ended are not kept", async () => {
+    const w = world(), before = w.again();
+    before.start(node("setInterval(() => {}, 1000)"), dir, "dev server");
+    const long = Date.now() / 1000 - 10 * 24 * 3600;
+    writeFileSync(join(w.state, "s2-job1.log"), "old\n");
+    for (const file of readdirSync(w.state)) utimesSync(join(w.state, file), long, long);
+    const after = w.again();
+    after.recover();
+    expect(after.list()).toMatchObject([{ id: "job1", title: "dev server", status: "running" }]);
+    expect(existsSync(join(w.state, "s2-job1.log"))).toBe(false);
+    after.stop("job1");
+    await until(() => after.list()[0]?.status === "stopped");
     before.close();
     after.close();
   });

@@ -14,7 +14,7 @@ export interface TuiOptions {
   mouse: boolean;
 }
 
-export type IdleKey = "shift-tab" | "escape" | "ctrl-o";
+export type IdleKey = "shift-tab" | "escape" | "ctrl-o" | "up" | "tab";
 
 type Modal =
   | { kind: "menu"; menu: Menu; done: (value: number | "back" | undefined) => void; timer?: ReturnType<typeof setInterval> }
@@ -40,7 +40,7 @@ export class Tui {
   readonly #editor = new LineEditor();
   readonly #parser = new KeyParser();
   readonly #queue: string[] = [];
-  readonly #idleKeys = new Set<(key: IdleKey) => void>();
+  readonly #idleKeys = new Set<(key: IdleKey) => boolean | void>();
   readonly #interrupts = new Set<() => void>();
   #waiting: (() => void) | undefined;
   #ended = false;
@@ -120,7 +120,12 @@ export class Tui {
 
   refresh(): void { this.#schedule(); }
 
-  onIdleKey(handler: (key: IdleKey) => void): () => void { this.#idleKeys.add(handler); return () => { this.#idleKeys.delete(handler); }; }
+  giveBack(text: string): void {
+    this.#editor.setText([text, this.#editor.text].filter(Boolean).join("\n"));
+    this.#schedule();
+  }
+
+  onIdleKey(handler: (key: IdleKey) => boolean | void): () => void { this.#idleKeys.add(handler); return () => { this.#idleKeys.delete(handler); }; }
 
   onInterrupt(handler: () => void): () => void { this.#interrupts.add(handler); return () => { this.#interrupts.delete(handler); }; }
 
@@ -280,6 +285,8 @@ export class Tui {
     if (key.kind === "ctrl" && key.letter === "o") { for (const handler of [...this.#idleKeys]) handler("ctrl-o"); this.#schedule(); return; }
     if (this.#suggestionKey(key)) { this.#schedule(); return; }
 
+    if (key.kind === "key" && (key.name === "up" || key.name === "tab") && !key.shift && !this.#editor.text && this.#taken(key.name)) { this.#schedule(); return; }
+
     const before = this.#editor.text;
     const result = this.#editor.apply(key);
     if (result.interrupt) for (const handler of [...this.#interrupts]) handler();
@@ -289,6 +296,8 @@ export class Tui {
     if (this.#editor.text !== before) { this.#dismissed = undefined; this.#back = 0; }
     this.#schedule();
   }
+
+  #taken(key: "up" | "tab"): boolean { return [...this.#idleKeys].some((handler) => handler(key) === true); }
 
   #idle(key: Extract<Key, { kind: "key" }>): void {
     if (key.name === "escape") {

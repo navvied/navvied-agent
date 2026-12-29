@@ -41,6 +41,7 @@ describe("the conversation as the responses API wants it", () => {
     ]);
   });
   test("an assistant turn with only tool calls adds no empty message", () => {
+    expect(toResponsesInput([{ role: "assistant", toolCalls: [{ id: "c", name: "Bash", arguments: "{'command': 'ls',}" }] }])).toEqual([{ type: "function_call", call_id: "c", name: "Bash", arguments: '{"command":"ls"}' }]);
     expect(toResponsesInput([{ role: "assistant", toolCalls: [{ id: "c", name: "Bash", arguments: "{}" }] }])).toEqual([{ type: "function_call", call_id: "c", name: "Bash", arguments: "{}" }]);
   });
 });

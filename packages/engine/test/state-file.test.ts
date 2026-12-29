@@ -1,11 +1,11 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { chmodSync, linkSync, lstatSync, mkdtempSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, linkSync, lstatSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { HOOK_MS, hook, removeTree } from "../../protocol/test/support/cleanup.ts";
 import { shippedEval } from "../../protocol/test/support/shipped.ts";
 import { TELLING_WRITER, expectSavingContract, writersTold } from "../../protocol/test/support/saving-contract.ts";
-import { onStateWritten, writeAllAtomically, writeAtomically } from "../src/state-file.ts";
+import { appendLine, flushed, onStateWritten, writeAllAtomically, writeAtomically } from "../src/state-file.ts";
 import { NotSaved } from "../src/file-lock.ts";
 import { STATE_WORDS } from "../src/state-words.ts";
 
@@ -21,6 +21,15 @@ describe("a state file is replaced, never rewritten in place", () => {
     linkSync(file, earlier);
     writeAtomically(file, "two");
     expect([readFileSync(earlier, "utf8"), readFileSync(file, "utf8")]).toEqual(["one", "two"]);
+    ownerOnly(file);
+  });
+
+  test("lines added one after another are all there at once, and once they are flushed no file is held", async () => {
+    const file = join(dir, "log.jsonl"), lines = Array.from({ length: 50 }, (_, i) => `${i}\n`);
+    for (const line of lines) appendLine(file, line);
+    expect(readFileSync(file, "utf8")).toBe(lines.join(""));
+    await flushed();
+    if (process.platform === "linux") expect(readdirSync("/proc/self/fd").filter((fd) => { try { return readlinkSync(`/proc/self/fd/${fd}`) === file; } catch { return false; } })).toEqual([]);
     ownerOnly(file);
   });
 
@@ -87,6 +96,7 @@ const writesIn = (source: string): string[] => [...source.matchAll(WRITE)].map((
 
 const WRITES_SOMETHING_OTHER_THAN_STATE: Record<string, string[]> = {
   "cli/src/archive.ts": ["writeSync fd"],
+  "cli/src/checkers.ts": ["renameSync into"],
   "cli/src/commands/a2a.ts": ["appendFileSync path"],
   "cli/src/engine-log.ts": ["appendFileSync engineLogPath(env)", "writeSync ERROR_OUTPUT"],
   "cli/src/commands/update.ts": ["writeFileSync staged", "renameSync staged", "renameSync aside", "renameSync exe"],
@@ -98,9 +108,10 @@ const WRITES_SOMETHING_OTHER_THAN_STATE: Record<string, string[]> = {
   "cli/src/media-install.ts": ["renameSync staging"],
   "engine/src/attachments.ts": ["writeFileSync path"],
   "stream-engine/src/mcp-config-file.ts": ["writeFileSync path"],
-  "engine/src/jobs.ts": ["openSync job.file"],
+  "engine/src/jobs.ts": ["writeFileSync job.file", "openSync job.file", "truncateSync job.file"],
   "engine/src/media/local.ts": ["writeFileSync input"],
   "engine/src/named-agents.ts": ["renameSync from"],
+  "engine/src/person-shell.ts": ["writeFileSync theirs", "writeFileSync file"],
   "engine/src/plugin-pack.ts": ["writeFileSync path", "renameSync target", "renameSync s.staged", "renameSync backup"],
   "engine/src/replace-file.ts": ["renameSync from", "renameSync from"],
   "engine/src/sandbox/index.ts": ["writeFileSync file", "writeFileSync path"],

@@ -48,6 +48,7 @@ function toTool(l: Listed): Tool {
   return {
     name,
     readOnly: info.annotations?.readOnlyHint === true,
+    goesOn: true,
     fromOutside: true,
     description: `${(info.description ?? "").slice(0, WORDS)} (from the connected program "${client.name}")`.trim(),
     parameters: { type: "object", ...schema, properties: (schema.properties as Record<string, unknown> | undefined) ?? {} },

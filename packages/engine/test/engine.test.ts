@@ -209,15 +209,6 @@ describe("tools through the loop", () => {
     r.cleanup();
   });
 
-  test("a step limit given by the caller still stops the turn with a clear message", async () => {
-    let n = 0;
-    const r = rig(() => ({ calls: [{ name: "TodoWrite", args: { todos: [{ content: `step ${n++}`, status: "pending" }] } }] }), { maxSteps: 5 });
-    const t = await r.turn(prompt("loop"));
-    expect(t.some((e) => e.ev === "error" && /Stopped after 5 steps/.test(e.msg))).toBe(true);
-    expect(r.provider.requests.length).toBe(5);
-    r.cleanup();
-  });
-
   test("a long task that keeps making progress is never cut at a fixed number of steps", async () => {
     let n = 0;
     const r = rig(() => (n < 150 ? { calls: [{ name: "TodoWrite", args: { todos: [{ content: `step ${n++}`, status: "completed" }] } }] } : { text: "all done" }));
@@ -228,11 +219,11 @@ describe("tools through the loop", () => {
     r.cleanup();
   });
 
-  test("a model that repeats the same step with the same result is told so, then stopped", async () => {
+  test("a model that repeats the same step with the same result is told so, told the step is closed, then stopped", async () => {
     const r = rig(() => ({ calls: [{ name: "TodoWrite", args: { todos: [] } }] }));
     const t = await r.turn(prompt("loop"));
-    expect(t.some((e) => e.ev === "error" && /same step 5 times with the same result/.test(e.msg))).toBe(true);
-    expect(r.provider.requests.length).toBe(5);
+    expect(t.some((e) => e.ev === "error" && /kept repeating itself/.test(e.msg))).toBe(true);
+    expect(r.provider.requests.length).toBe(8);
     expect(JSON.stringify(r.provider.requests.at(-1)!.messages)).toContain("same step 3 times with the same result");
     r.cleanup();
   });
@@ -241,8 +232,8 @@ describe("tools through the loop", () => {
     let n = 0;
     const r = rig(() => ({ calls: [{ name: "TodoWrite", args: { todos: n++ % 2 ? [] : [{ content: "a", status: "pending" }] } }] }));
     const t = await r.turn(prompt("loop"));
-    expect(t.some((e) => e.ev === "error" && /same step 5 times/.test(e.msg))).toBe(true);
-    expect(r.provider.requests.length).toBe(9);
+    expect(t.some((e) => e.ev === "error" && /kept repeating itself/.test(e.msg))).toBe(true);
+    expect(r.provider.requests.length).toBe(12);
     r.cleanup();
   });
 });
@@ -356,15 +347,14 @@ describe("steering and queueing", () => {
     r.cleanup();
   });
 
-  test("a message sent while the reply streams runs as the next turn, with one done at the end", async () => {
+  test("a message sent while the reply streams cuts it, keeps what was said and is answered, with one done at the end", async () => {
     let n = 0;
     const r = rig(() => (n++ === 0 ? { text: "first reply", delayMs: 250 } : { text: "second reply" }));
     r.send(prompt("one"));
     await wait(80);
     r.send(prompt("two", { qid: "q2" }));
     await r.engine.idle();
-    expect(r.text()).toContain("first reply");
-    expect(r.text()).toContain("second reply");
+    expect(r.text()).toBe("firstsecond reply");
     expect(r.of("taken").some((e) => e.qid === "q2")).toBe(true);
     expect(r.of("done").length).toBe(1);
     r.cleanup();

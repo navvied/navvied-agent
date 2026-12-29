@@ -16,7 +16,6 @@ export interface Named extends Example { id: string }
 
 export const CHECK_COMMAND = "compare-check";
 const EXAMPLE_MOST_CHARS = 20_000;
-const EXAMPLE_STEPS = 20;
 const EXAMPLE_SECONDS = 300;
 const PROOF = /^- evidence: passed: (.+)$/m;
 export const MOST_PROJECT_FILES = 2_000;
@@ -131,7 +130,7 @@ export function materialize(examples: readonly Named[], root: string, self: read
     put(join(dir, "solution"), e.check ? { "apply.sh": `${e.check}\n` } : { [e.expect!.file]: `${e.expect!.equals ?? e.expect!.contains}\n` });
     const pinned = e.check ? { pinCheck: namedFiles(e.check, files) } : {};
     const linked = e.dependencies ? { setup: `ln -s ${shellWord(e.dependencies)} ${DEPENDENCIES}`, checkConfined: true } : {};
-    writeAtomically(join(dir, "task.json"), JSON.stringify({ id: e.id, title: e.id, kind: "agent", level: 1, lang: "none", prompt: e.prompt, check, protect, within: true, ...pinned, ...linked, maxSteps: EXAMPLE_STEPS, timeoutSeconds: EXAMPLE_SECONDS }), { mode: "kept", durable: false });
+    writeAtomically(join(dir, "task.json"), JSON.stringify({ id: e.id, title: e.id, kind: "agent", level: 1, lang: "none", prompt: e.prompt, check, protect, within: true, ...pinned, ...linked, timeoutSeconds: EXAMPLE_SECONDS }), { mode: "kept", durable: false });
   }
   return loadTasks(root, examples.map((e) => e.id));
 }

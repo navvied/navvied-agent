@@ -72,3 +72,5 @@ export function parseLenient(text: string): Record<string, unknown> | undefined 
   }
   return undefined;
 }
+
+export const strictArguments = (text: string): string => (tryParse(text) ? text : JSON.stringify(parseLenient(text) ?? {}));

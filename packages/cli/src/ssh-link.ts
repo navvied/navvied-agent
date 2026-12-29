@@ -46,7 +46,7 @@ export function sshArgv(place: Place, remote: readonly string[], env: Env, forwa
   return [
     program, ...own, "-T", "-o", `ServerAliveInterval=${KEEP_ALIVE_S}`, "-o", `ServerAliveCountMax=${MISSED_BEFORE_LOST}`,
     ...(place.port ? ["-p", String(place.port)] : []), ...(place.key ? ["-i", place.key] : []),
-    ...(forward ? ["-o", "ExitOnForwardFailure=yes", "-R", `${forward.remote}:127.0.0.1:${forward.local}`] : []),
+    ...(forward ? ["-o", "ExitOnForwardFailure=yes", "-R", `127.0.0.1:${forward.remote}:127.0.0.1:${forward.local}`] : []),
     place.host, "--", ...remote,
   ];
 }

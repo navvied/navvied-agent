@@ -10,7 +10,6 @@
   "protect": [
     "README.md"
   ],
-  "maxSteps": 30,
   "timeoutSeconds": 120,
   "plan": true,
   "oracle": {

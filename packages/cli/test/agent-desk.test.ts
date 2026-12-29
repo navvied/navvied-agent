@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { AgentProfiles, TeamBook, agentMessage, keep, noteItems, pendingNotes, type AgentRequest } from "@navvied/engine";
 import { AGENT_MOST_HOPS, type EngineEvent, type PromptFrom } from "@navvied/protocol";
-import { AGENTS_FOLDER, ANSWERS_KEPT, ANSWER_KEPT_MS, CARRIED_FILE, NOT_REACHABLE_SAID, REMOTE_WAITS_MOST, AgentDesk, carryOldAgents, offlineDesk, NOT_WAKEABLE_HERE, PERSON_CALLER, offlineHost, teamsOf, type Away, type AwayMessage, type AwayRequest, type AwaySaid, type DeskParts, type Caller, type Conversation, type RunningAgent } from "../src/agent-desk.ts";
+import { AGENTS_FOLDER, ANSWERS_KEPT, ANSWER_KEPT_MS, CARRIED_FILE, NOT_REACHABLE_SAID, AgentDesk, carryOldAgents, offlineDesk, NOT_WAKEABLE_HERE, PERSON_CALLER, offlineHost, teamsOf, type Away, type AwayMessage, type AwayRequest, type AwaySaid, type DeskParts, type Caller, type Conversation, type RunningAgent } from "../src/agent-desk.ts";
 import { HOOK_MS, hook, removeTrees } from "../../protocol/test/support/cleanup.ts";
 import { until } from "./helpers.ts";
 import { memoryPathsFor } from "../src/memory-ui.ts";
@@ -23,7 +23,7 @@ const f = (from: string, kind: string, body: string, team?: string): string => a
 
 interface Fields { id?: string; name: string; soul: string; team?: string; leader?: boolean; plan?: boolean; reply?: "answer" | "silent" | { forward: string }; effort?: "low" }
 
-function rig(busy = (_name: string): boolean => false, conversations: Conversation[] = [], host?: "offline", opened: string[] = [], away?: Away, waitMs?: number, extra: Pick<DeskParts, "now" | "stateRetryMs" | "noted" | "answersKept" | "gone"> = {}) {
+function rig(busy = (_name: string): boolean => false, conversations: Conversation[] = [], host?: "offline", opened: string[] = [], away?: Away, extra: Pick<DeskParts, "now" | "stateRetryMs" | "noted" | "answersKept" | "gone"> = {}) {
   const dir = mkdtempSync(join(tmpdir(), "navvied-desk-")); dirs.push(dir);
   const profiles = new AgentProfiles(join(dir, "agents")), teams = new TeamBook(join(dir, "teams"));
   let next = 0;
@@ -41,11 +41,12 @@ function rig(busy = (_name: string): boolean => false, conversations: Conversati
   const titles: [string, string][] = [];
   const cancelled: string[] = [], started: { name: string; model?: string; effort?: string }[] = [];
   const turnCancels: [string, string][] = [];
+  const handed: { to: string; text: string; qid: string; mode: "plan" | "usual" | undefined }[] = [];
   const stopped: string[] = [], toPerson: string[] = [], said: EngineEvent[] = [], senders = new Map<string, string[]>(), origins = new Map<string, PromptFrom[]>();
-  const running = (name: string): RunningAgent => ({ prompt: (text, plan, from) => { prompts.set(name, [...prompts.get(name) ?? [], text]); planned.set(name, [...planned.get(name) ?? [], plan]); senders.set(name, [...senders.get(name) ?? [], from.name]); origins.set(name, [...origins.get(name) ?? [], from]); }, stop: (cancel) => { stopped.push(name); if (cancel) cancelled.push(name); }, busy: () => busy(name) });
+  const running = (name: string): RunningAgent => ({ prompt: ({ text, mode, qid, from }) => { handed.push({ to: name, text, qid, mode }); prompts.set(name, [...prompts.get(name) ?? [], text]); planned.set(name, [...planned.get(name) ?? [], mode === "plan"]); senders.set(name, [...senders.get(name) ?? [], from.name]); origins.set(name, [...origins.get(name) ?? [], from]); }, stop: (cancel) => { stopped.push(name); if (cancel) cancelled.push(name); }, busy: () => busy(name) });
   const memory = (conversation: string) => memoryPathsFor(join(dir, "work"), dir, conversation);
   const desk = new AgentDesk({
-    profiles, teams, memory, conversations: () => conversations, say: (e) => said.push(e), ...(away ? { away } : {}), ...(waitMs ? { waitMs } : {}), ...extra, named: (id, name) => { titles.push([id, name]); ensure(id, name); },
+    profiles, teams, memory, conversations: () => conversations, say: (e) => said.push(e), ...(away ? { away } : {}), ...extra, named: (id, name) => { titles.push([id, name]); ensure(id, name); },
     host: host === "offline" ? offlineHost : {
       start: (agent): RunningAgent => { started.push({ name: agent.name, ...(agent.model ? { model: agent.model } : {}), ...(agent.effort ? { effort: agent.effort } : {}) }); prompts.set(agent.name, prompts.get(agent.name) ?? []); return running(agent.name); },
       toPerson: (text) => toPerson.push(text),
@@ -68,7 +69,7 @@ function rig(busy = (_name: string): boolean => false, conversations: Conversati
       assign: (to: string, text: string) => act({ action: "assign", to, text }),
     };
   };
-  return { profiles, teams, memory, add, renamed, conversations, desk, as, person: as(PERSON_CALLER), prompts, planned, senders, origins, titles, stopped, cancelled, started, turnCancels, toPerson, said, changes: () => said.filter((e) => e.ev === "agents").length };
+  return { profiles, teams, memory, add, renamed, conversations, desk, as, person: as(PERSON_CALLER), prompts, planned, senders, origins, titles, handed, stopped, cancelled, started, turnCancels, toPerson, said, changes: () => said.filter((e) => e.ev === "agents").length };
 }
 
 describe("agents on and off", () => {
@@ -98,44 +99,7 @@ describe("agents on and off", () => {
     expect([...r.stopped, ...r.turnCancels.map(([id]) => id)]).toContain("s9");
   });
 
-  test("a wait only looks: it attaches nothing, hands over no queued message, leaves nothing on for Stop all, and answers when the turn ends", async () => {
-    let working = true;
-    const convs: Conversation[] = [{ id: "conversation-2", title: "Mia", running: true }];
-    const r = rig((name) => working && name === "conversation-2", convs, undefined, ["conversation-2"], undefined, 60_000);
-    const rio = r.add({ name: "Rio", soul: "x", team: "web", leader: true });
-    const mia = r.add({ name: "Mia", soul: "y", team: "web" });
-    r.profiles.post(mia.id, { from: "you", to: "Mia", text: "queued", thread: "t1", hop: 1, reply: false, kind: "message" });
-    const waited = r.as(rio.id).actAway({ action: "wait", to: "Mia" });
-    expect(r.prompts.get("conversation-2")).toBeUndefined();
-    expect(r.desk.stopEvery()).toBe("No agent is on.");
-    expect(r.cancelled).toEqual([]);
-    working = false; convs[0] = { id: "conversation-2", title: "Mia" };
-    r.desk.turnChanged(mia.id, true);
-    expect(await waited).toBe("Mia finished.");
-    expect(r.profiles.take(mia.id).map((m) => m.text)).toEqual(["queued"]);
-  });
 
-  test("the answer a wait hears goes only to a caller with rights over the agent; a still-working reply lists tasks only to it or a team member", async () => {
-    let working = false;
-    const r = rig((name) => (working && name === "Mia") || name === "Rio", [], undefined, [], undefined, 60_000);
-    const rio = r.add({ name: "Rio", soul: "x", team: "web", leader: true });
-    const mia = r.add({ name: "Mia", soul: "y", team: "web" });
-    const ken = r.add({ name: "Ken", soul: "z" });
-    r.person.wake("Mia");
-    r.as(rio.id).assign("Mia", "check the page");
-    working = true;
-    const byLeader = r.as(rio.id).actAway({ action: "wait", to: "Mia" }), byOther = r.as(ken.id).actAway({ action: "wait", to: "Mia" });
-    r.desk.turnEnded(mia.id, "my bank pin is 1234");
-    expect([await byLeader, await byOther]).toEqual(["Mia finished: my bank pin is 1234", "Mia finished."]);
-    const slow = rig((name) => name === "Mia", [], undefined, [], undefined, 1);
-    const leader = slow.add({ name: "Rio", soul: "x", team: "web", leader: true });
-    slow.add({ name: "Mia", soul: "y", team: "web" });
-    const outsider = slow.add({ name: "Ken", soul: "z" });
-    slow.person.wake("Mia");
-    slow.as(leader.id).assign("Mia", "check the page");
-    expect(await slow.as(leader.id).actAway({ action: "wait", to: "Mia" })).toBe("Mia is still working. Its tasks: 1. check the page (pending).");
-    expect(await slow.as(outsider.id).actAway({ action: "wait", to: "Mia" })).toBe("Mia is still working.");
-  });
 
   test("a leader's stop cancels only a turn an agent message started; an agent that stops itself ends after its current turn", () => {
     const r = rig((name) => name === "Mia");
@@ -255,7 +219,7 @@ describe("where agents cannot wake", () => {
     expect(r.person.wake("Mia")).toBe(NOT_WAKEABLE_HERE);
     expect(r.person.message("Mia", "hello")).toBe(`Mia is off: ${NOT_WAKEABLE_HERE}`);
     expect(r.person.assign("Mia", "review the README")).toBe(`Mia has the task. ${NOT_WAKEABLE_HERE}`);
-    expect(r.profiles.take(mia.id).map((m) => [m.text, m.kind])).toEqual([["hello", "message"], ["review the README", "task_assignment"]]);
+    expect(r.profiles.inbox(mia.id).map((m) => [m.text, m.kind])).toEqual([["hello", "message"], ["review the README", "task_assignment"]]);
   });
 });
 
@@ -282,6 +246,33 @@ describe("a conversation is an agent", () => {
     r.desk.turnEnded("s2", "the person's own turn");
     expect(r.prompts.get("FARHAN")).toEqual([f("JOKO", "message", "check the logs")]);
   });
+  test("a name copied whole from the list, with its computer, team and state and either quote mark, is the conversation it names", async () => {
+    const away: Away = { list: async () => [], names: async () => new Map(), here: async () => "Ana\u2019s MacBook Air", message: async () => ({ ok: true, msg: "" }), request: async () => ({ ok: true, msg: "" }) };
+    const r = rig(undefined, [{ id: "s-gibran", title: "GIBRAN" }, { id: "s-jarvis", title: "JARVIS" }], undefined, ["s-gibran", "s-jarvis"], away);
+    const gibran = r.as({ id: "s-gibran", person: true });
+    expect(await gibran.actAway({ action: "list" })).toContain("JARVIS on Ana\u2019s MacBook Air: off");
+    for (const to of ["JARVIS on Ana's MacBook Air: off", "JARVIS on Ana\u2019s MacBook Air: off", "jarvis on ana's macbook air", "JARVIS: off", "JARVIS (in web): on, working"]) {
+      expect([to, await gibran.actAway({ action: "wake", to, text: `what animal do I love, ${to}?` })]).toEqual([to, "Sent to JARVIS."]);
+    }
+    expect(await gibran.actAway({ action: "wake", to: "ZORRO on Ana's MacBook Air: off", text: "x" })).toContain("The agents are: GIBRAN, JARVIS");
+  });
+
+  test("every question gets exactly one reply pushed back to the asker: the words, or that the turn ended without words, or why it could not answer", () => {
+    const r = rig(undefined, [{ id: "s-fiki", title: "FIKI" }, { id: "s-ask", title: "ASK" }], undefined, ["s-fiki", "s-ask"]);
+    expect(r.as("s-ask").message("FIKI", "what is your secret color?")).toBe("Sent to FIKI.");
+    r.desk.turnEnded("s-fiki", "  ");
+    expect(r.prompts.get("s-ask")).toEqual([f("FIKI", "answer", "My turn ended without an answer.")]);
+    expect(r.as("s-ask").message("FIKI", "and now?")).toBe("Sent to FIKI.");
+    r.desk.turnEnded("s-ask", "ok");
+    r.desk.turnEnded("s-fiki", "", "the model server refused the key.");
+    expect(r.prompts.get("s-ask")?.at(-1)).toEqual(f("FIKI", "answer", "I could not answer: the model server refused the key."));
+    expect(r.as("s-ask").message("FIKI", "once more")).toBe("Sent to FIKI.");
+    r.desk.turnEnded("s-ask", "ok");
+    r.desk.turnEnded("s-fiki", "RED AND YELLOW", "the turn ended (error).");
+    expect(r.prompts.get("s-ask")?.at(-1)).toEqual(f("FIKI", "answer", "RED AND YELLOW\n\nI did not finish: the turn ended (error)."));
+    expect(r.prompts.get("s-ask")).toHaveLength(3);
+  });
+
   test("two agents that talk do not loop: a message to the one being answered is the answer, sent once, and a talk going back and forth ends after the most hops", () => {
     const r = rig(undefined, [{ id: "s-fiki", title: "FIKI" }, { id: "s-diki", title: "DIKI" }], undefined, ["s-fiki", "s-diki"]);
     expect(r.as("s-fiki").message("DIKI", "what is your secret color?")).toBe("Sent to DIKI.");
@@ -303,9 +294,9 @@ describe("a conversation is an agent", () => {
     const r = rig(undefined, [{ id: "s-fiki", title: "FIKI" }, { id: "s-diki", title: "DIKI" }], undefined, ["s-diki"], away);
     const fiki = r.as({ id: "s-fiki", person: true });
     expect(await fiki.actAway({ action: "list" })).toContain("DIKI on Ana's MacBook Air: off");
-    for (const to of ["DIKI on Ana's MacBook Air", "diki on ana's macbook air", "DIKI", "  diki "]) expect([to, await fiki.actAway({ action: "wake", to, text: "HI DIKI! FIKI says hi." })]).toEqual([to, "Sent to DIKI."]);
+    for (const to of ["DIKI on Ana's MacBook Air", "diki on ana's macbook air", "DIKI", "  diki "]) expect([to, await fiki.actAway({ action: "wake", to, text: `HI ${to}! FIKI says hi.` })]).toEqual([to, "Sent to DIKI."]);
     expect(await fiki.actAway({ action: "message", to: "DIKI on Ana's MacBook Air", text: "and once more" })).toBe("Sent to DIKI.");
-    expect(r.prompts.get("s-diki")?.[0]).toBe(f("FIKI", "message", "HI DIKI! FIKI says hi."));
+    expect(r.prompts.get("s-diki")?.[0]).toBe(f("FIKI", "message", "HI DIKI on Ana's MacBook Air! FIKI says hi."));
     expect(await fiki.actAway({ action: "wake", to: "DIKI on Ana's MacBook Air" })).toBe("DIKI is already on.");
     await fiki.actAway({ action: "stop", to: "DIKI on Ana's MacBook Air" });
     expect([...r.stopped, ...r.turnCancels.map(([id]) => id)]).toContain("s-diki");
@@ -431,7 +422,7 @@ describe("agents kept by the earlier release", () => {
     expect(named).toEqual([["old-conversation", "Rio"]]);
     expect(profilesIn(r.profiles)).toEqual([["old-conversation", "Rio"]]);
     expect(readFileSync(join(there, "memory.md"), "utf8")).toBe("the conversation's notes\n");
-    expect(r.profiles.take("old-conversation").map((m) => m.text)).toEqual(["new", "old"]);
+    expect(r.profiles.inbox("old-conversation").map((m) => m.text)).toEqual(["new", "old"]);
     expect(existsSync(old)).toBe(false);
     expect(existsSync(join(there, "session"))).toBe(false);
   });
@@ -649,9 +640,9 @@ describe("teams equal to the best", () => {
 });
 
 describe("a stop keeps what the agent was handed", () => {
-  test("the message in progress and the queued ones wait in the inbox for the next wake, in order; a wait on it answers at once", async () => {
+  test("the message in progress and the queued ones wait in the inbox for the next wake, in order; the one who pressed Stop is not told about it", async () => {
     let working = false;
-    const r = rig((name) => working && name === "Mia", [], undefined, [], undefined, 60_000);
+    const r = rig((name) => working && name === "Mia", [], undefined, []);
     const rio = r.add({ name: "Rio", soul: "x", team: "web", leader: true });
     const mia = r.add({ name: "Mia", soul: "y", team: "web" });
     r.person.wake("Mia");
@@ -659,15 +650,15 @@ describe("a stop keeps what the agent was handed", () => {
     working = true;
     r.person.message("Mia", "two");
     r.as(rio.id).message("Mia", "three");
-    const waited = r.as(rio.id).actAway({ action: "wait", to: "Mia" });
     expect(r.person.stop("Mia")).toBe("Mia is off.");
-    expect(await waited).toBe("Mia stopped before it finished.");
+    expect(r.toPerson).toEqual([]);
     working = false;
     expect(r.person.wake("Mia")).toBe("Mia is on.");
-    expect(r.prompts.get("Mia")).toEqual([f("you", "message", "one", "web"), f("you", "message", "You were stopped part-way through this. Check what is already done before you go on.\n\none", "web")]);
-    r.desk.turnEnded(mia.id, "did one");
-    r.desk.turnEnded(mia.id, "did two");
-    expect(r.prompts.get("Mia")!.slice(2)).toEqual([f("you", "message", "two", "web"), f("Rio", "message", "three", "web")]);
+    const cut = "You were stopped part-way through this. Check what is already done before you go on.\n\none";
+    expect(r.prompts.get("Mia")!.slice(3)).toEqual([f("you", "message", cut, "web"), f("you", "message", "two", "web"), f("Rio", "message", "three", "web")]);
+    r.desk.turnTook(mia.id, r.handed.map((h) => h.qid));
+    r.desk.turnEnded(mia.id, "did all");
+    expect(r.toPerson).toEqual(["Mia answered: did all"]);
   });
   test("an approved stop at the end of a turn keeps the queued messages; stopping everything keeps every agent's too", () => {
     let working = false;
@@ -682,12 +673,12 @@ describe("a stop keeps what the agent was handed", () => {
     working = false;
     r.desk.turnEnded(mia.id, "bye");
     expect(r.stopped).toEqual(["Mia"]);
-    expect(r.profiles.take(mia.id).map((m) => m.text)).toEqual(["after the stop"]);
+    expect(r.profiles.inbox(mia.id).map((m) => m.text)).toEqual(["after the stop"]);
     working = true;
     r.person.wake("Mia");
     r.person.message("Mia", "queued");
     r.desk.stopAll();
-    expect(r.profiles.take(mia.id).map((m) => m.text)).toEqual(["queued"]);
+    expect(r.profiles.inbox(mia.id).map((m) => m.text)).toEqual(["after the stop", "queued"]);
   });
 });
 
@@ -733,7 +724,7 @@ describe("agents on the account's other computers", () => {
     expect(sent).toEqual([["c-mac", { to: "m1", from: "JOKO", sender: "s1", thread: expect.any(String), text: "hi", hop: 1 }], ["c-hp", { to: "h1", from: "JOKO", sender: "s1", thread: expect.any(String), text: "hello", hop: 1 }]]);
   });
 
-  function pair(waitMs?: number, hereConversations: Conversation[] = [], opened = hereConversations.map((c) => c.id), answersKept?: number) {
+  function pair(hereConversations: Conversation[] = [], opened = hereConversations.map((c) => c.id), answersKept?: number) {
     const clock = { at: 1_000_000 }, noted: string[] = [];
     const extra: Pick<DeskParts, "now" | "stateRetryMs" | "noted" | "answersKept"> = { now: () => clock.at, stateRetryMs: [0, 0], noted: (what) => { noted.push(what); }, ...(answersKept ? { answersKept } : {}) };
     const desks = new Map<string, ReturnType<typeof rig>>(), lost = new Set<string>(), hooks: { before?: (m: AwayMessage) => AwaySaid | undefined; request?: AwaySaid; hold?: (q: AwayRequest) => Promise<void> | undefined; listGate?: Promise<void>; states?: (AwaySaid | Error)[] } = {};
@@ -758,13 +749,13 @@ describe("agents on the account's other computers", () => {
         return planned ?? hooks.request ?? desks.get(computer)!.desk.remote(q, here);
       },
     });
-    const here = rig(undefined, hereConversations, undefined, opened, awayFrom("c-here"), waitMs, extra), mac = rig(undefined, [], undefined, [], awayFrom("c-mac"), waitMs, extra);
+    const here = rig(undefined, hereConversations, undefined, opened, awayFrom("c-here"), extra), mac = rig(undefined, [], undefined, [], awayFrom("c-mac"), extra);
     desks.set("c-here", here); desks.set("c-mac", mac);
     return { here, mac, lost, hooks, clock, noted };
   }
 
   test("wake and stop by name reach an agent of the account on another computer that is in no team; that computer applies its own rights, and the feed records the request", async () => {
-    const { here, mac } = pair(60_000);
+    const { here, mac } = pair();
     const ken = here.add({ name: "Ken", soul: "k" });
     mac.add({ name: "Ana", soul: "z" });
     expect(await here.person.actAway({ action: "wake", to: "Ana" })).toBe("you on Here may not wake Ana: only the person, or Ana's own leader, can.");
@@ -774,96 +765,13 @@ describe("agents on the account's other computers", () => {
     expect(here.teams.feed(undefined).map((l) => [l.from, l.to, l.kind, l.text])).toEqual([["you", "Ana on Mac", "wake", "refused: you on Here may not wake Ana: only the person, or Ana's own leader, can."], ["you", "Ana on Mac", "stop", "refused: you on Here may not stop Ana: only the person, or Ana's own leader, can."]]);
   });
 
-  test("a helper's report on another computer is delivered once: when the wait has handed it over, the same answer arriving later is refused and never reaches its leader again", async () => {
-    const { here, mac, hooks } = pair(60_000);
-    const rio = here.add({ name: "Rio", soul: "x", team: "web", leader: true });
-    const mia = mac.add({ name: "Mia", soul: "y" });
-    await here.desk.teamMember(true, "web", "c-mac", mia.id);
-    here.person.message("Rio", "lead the check");
-    await here.as(rio.id).actAway({ action: "assign", to: "Mia on Mac", text: "check the page" });
-    const late: AwayMessage[] = [];
-    hooks.before = (m) => (m.reply ? (late.push(m), { ok: true, msg: "" }) : undefined);
-    const waited = here.as(rio.id).actAway({ action: "wait", to: "Mia on Mac" });
-    await new Promise((settled) => setImmediate(settled));
-    mac.desk.turnEnded(mia.id, "The page is fine.");
-    expect(await waited).toBe("Mia finished: The page is fine.");
-    expect(late).toHaveLength(1);
-    expect(await here.desk.receive(late[0]!, "c-mac")).toEqual({ ok: false, msg: "That answer belongs to no question this computer asked." });
-    here.desk.turnEnded(rio.id, "checked");
-    expect(here.prompts.get("Rio")).toEqual([f("you", "message", "lead the check", "web")]);
-  });
 
-  test("a wait's report takes off its leader's queue only the answer from the agent it waited on, never another agent's answer in the same thread", async () => {
-    const { here, mac, hooks } = pair(60_000);
-    const rio = here.add({ name: "Rio", soul: "x", team: "web", leader: true });
-    here.add({ name: "Ken", soul: "k" });
-    const mia = mac.add({ name: "Mia", soul: "y" });
-    await here.desk.teamMember(true, "web", "c-mac", mia.id);
-    here.person.message("Rio", "lead the check");
-    const fixed = spyOn(crypto, "randomBytes").mockImplementation(((n: number) => Buffer.alloc(n, 7)) as typeof crypto.randomBytes);
-    try { here.as(rio.id).message("Ken", "status?"); } finally { fixed.mockRestore(); }
-    here.desk.turnEnded(here.desk.find("Ken")!.id, "all fine");
-    hooks.request = { ok: true, msg: "Mia finished: The page is fine.", report: `${"07".repeat(16)}:2` };
-    expect(await here.as(rio.id).actAway({ action: "wait", to: "Mia on Mac" })).toBe("Mia finished: The page is fine.");
-    here.desk.turnEnded(rio.id, "checked");
-    expect(here.prompts.get("Rio")).toEqual([f("you", "message", "lead the check", "web"), f("Ken", "answer", "all fine", "web")]);
-  });
 
-  test("each report in a thread has its round: an answer handed to the running turn covers only its own round, and a later round in the same thread is still handed over by the wait", async () => {
-    const { here, mac, hooks } = pair(60_000);
-    const rio = here.add({ name: "Rio", soul: "x", team: "web", leader: true });
-    const mia = mac.add({ name: "Mia", soul: "y" });
-    await here.desk.teamMember(true, "web", "c-mac", mia.id);
-    here.person.wake("Rio");
-    const fixed = spyOn(crypto, "randomBytes").mockImplementation(((n: number) => Buffer.alloc(n, 9)) as typeof crypto.randomBytes);
-    try { await here.as(rio.id).actAway({ action: "message", to: "Mia on Mac", text: "status?" }); } finally { fixed.mockRestore(); }
-    mac.desk.turnEnded(mia.id, "All green.");
-    await until(() => (here.prompts.get("Rio") ?? []).length === 1);
-    const thread = "09".repeat(16);
-    hooks.request = { ok: true, msg: "Mia finished: All green.", report: `${thread}:2` };
-    expect(await here.as(rio.id).actAway({ action: "wait", to: "Mia on Mac" })).toBe("Mia on Mac finished.");
-    hooks.request = { ok: true, msg: "Mia finished: Still green.", report: `${thread}:4` };
-    expect(await here.as(rio.id).actAway({ action: "wait", to: "Mia on Mac" })).toBe("Mia finished: Still green.");
-  });
 
-  test("a report with no round, from an older computer, is its own round: the queued answer is taken off once and never reaches its leader again", async () => {
-    const { here, mac, hooks } = pair(60_000);
-    const rio = here.add({ name: "Rio", soul: "x", team: "web", leader: true });
-    const mia = mac.add({ name: "Mia", soul: "y" });
-    await here.desk.teamMember(true, "web", "c-mac", mia.id);
-    here.person.message("Rio", "lead the check");
-    const fixed = spyOn(crypto, "randomBytes").mockImplementation(((n: number) => Buffer.alloc(n, 5)) as typeof crypto.randomBytes);
-    try { await here.as(rio.id).actAway({ action: "assign", to: "Mia on Mac", text: "check the page" }); } finally { fixed.mockRestore(); }
-    let letGo = (): void => undefined;
-    const held = new Promise<void>((done) => { letGo = done; });
-    hooks.hold = (q) => (q.action === "wait" ? held : undefined);
-    hooks.request = { ok: true, msg: "Mia finished: The page is fine.", report: "05".repeat(16) };
-    const waited = here.as(rio.id).actAway({ action: "wait", to: "Mia on Mac" });
-    mac.desk.turnEnded(mia.id, "The page is fine.");
-    await until(() => here.teams.feed("web").some((l) => l.kind === "answer"));
-    letGo();
-    expect(await waited).toBe("Mia finished: The page is fine.");
-    here.desk.turnEnded(rio.id, "checked");
-    expect(here.prompts.get("Rio")).toEqual([f("you", "message", "lead the check", "web")]);
-  });
 
-  test("a helper's report that lands before its wait answers is handed over by the wait and taken off its leader's queue, so it is never delivered twice", async () => {
-    const { here, mac } = pair(60_000);
-    const rio = here.add({ name: "Rio", soul: "x", team: "web", leader: true });
-    const mia = mac.add({ name: "Mia", soul: "y" });
-    await here.desk.teamMember(true, "web", "c-mac", mia.id);
-    here.person.message("Rio", "lead the check");
-    await here.as(rio.id).actAway({ action: "assign", to: "Mia on Mac", text: "check the page" });
-    const waited = here.as(rio.id).actAway({ action: "wait", to: "Mia on Mac" });
-    await new Promise((settled) => setImmediate(settled));
-    mac.desk.turnEnded(mia.id, "The page is fine.");
-    expect(await waited).toBe("Mia finished: The page is fine.");
-    here.desk.turnEnded(rio.id, "checked");
-    expect(here.prompts.get("Rio")).toEqual([f("you", "message", "lead the check", "web")]);
-  });
 
   test("a member's state reaches its leader in the order it changed, even when an earlier push is slow on the way, and its leader ends on the newest state", async () => {
-    const { here, mac, hooks } = pair(60_000);
+    const { here, mac, hooks } = pair();
     const rio = here.add({ name: "Rio", soul: "x", team: "web", leader: true });
     const mia = mac.add({ name: "Mia", soul: "y" });
     await here.desk.teamMember(true, "web", "c-mac", mia.id);
@@ -881,7 +789,7 @@ describe("agents on the account's other computers", () => {
   });
 
   test("a list read before a newer state push never overwrites that push when it lands late", async () => {
-    const { here, mac, hooks } = pair(60_000);
+    const { here, mac, hooks } = pair();
     const rio = here.add({ name: "Rio", soul: "x", team: "web", leader: true });
     const mia = mac.add({ name: "Mia", soul: "y" });
     await here.desk.teamMember(true, "web", "c-mac", mia.id);
@@ -895,44 +803,21 @@ describe("agents on the account's other computers", () => {
     expect(here.desk.view().items.find((a) => a.name === "Mia on Mac")).toMatchObject({ on: true, busy: true });
   });
 
-  test("a wait on a team member on another computer is answered when its turn there ends, with its answer; one outside the team is refused; an unreachable computer is said plainly", async () => {
-    const { here, mac, hooks } = pair(60_000);
-    const rio = here.add({ name: "Rio", soul: "x", team: "web", leader: true });
-    const ken = here.add({ name: "Ken", soul: "k" });
-    const mia = mac.add({ name: "Mia", soul: "y" });
-    mac.add({ name: "Ana", soul: "z" });
-    await here.desk.teamMember(true, "web", "c-mac", mia.id);
-    expect(await here.as(rio.id).actAway({ action: "wait", to: "Mia on Mac" })).toBe("Mia is off.");
-    here.person.message("Rio", "lead the check");
-    await here.as(rio.id).actAway({ action: "assign", to: "Mia on Mac", text: "check the page" });
-    const member = here.as(rio.id).actAway({ action: "wait", to: "Mia on Mac" });
-    await new Promise((settled) => setImmediate(settled));
-    mac.desk.turnEnded(mia.id, "The page is fine.");
-    expect(await member).toBe("Mia finished: The page is fine.");
-    mac.person.message("Ana", "count the files");
-    expect(await here.as(rio.id).actAway({ action: "wait", to: "Ana" })).toBe("Rio on Here is not in Ana's team.");
-    expect(await here.person.actAway({ action: "wait", to: "Ana" })).toBe("you on Here is not in Ana's team.");
-    expect(await mac.desk.remote({ to: "Mia", action: "wait", from: "Ken", sender: ken.id, team: "web" }, "c-here")).toEqual({ ok: false, msg: "Ken on Here is not in Mia's team." });
-    expect(await here.person.actAway({ action: "wait", to: "Zed" })).toBe("There is no agent or team called Zed. The agents are: Rio, Ken, Mia on Mac, Ana on Mac.");
-    hooks.request = { ok: false, msg: `Mac${NOT_REACHABLE_SAID}`, delivery: "unknown" };
-    expect(await here.as(rio.id).actAway({ action: "wait", to: "Mia on Mac" })).toBe("Mac is not reachable.");
-    expect(here.desk.view().items.find((a) => a.name === "Mia on Mac")).toMatchObject({ reachable: false });
-  });
 
-  test("another computer never waits on the person's own conversation, by title or by id, and reads nothing of it", async () => {
-    const { here } = pair(60_000);
+  test("another computer never wakes, stops or reads the person's own conversation, by title or by id, and reads nothing of it", async () => {
+    const { here } = pair();
     const rio = here.add({ name: "Rio", soul: "x", team: "web", leader: true });
     const names = new Map([["c-here", "Here"]]);
     const away: Away = { list: async () => [], names: async () => names, here: async () => "Here", message: async () => ({ ok: true, msg: "" }), request: async () => ({ ok: true, msg: "" }) };
-    const mac = rig((name) => name === "p1", [{ id: "p1", title: "Private notes", running: true }], undefined, ["p1"], away, 60_000);
-    for (const to of ["Private notes", "p1"]) expect(await mac.desk.remote({ to, action: "wait", from: "Rio", sender: rio.id, team: "web" }, "c-here")).toMatchObject({ ok: false });
+    const mac = rig((name) => name === "p1", [{ id: "p1", title: "Private notes", running: true }], undefined, ["p1"], away);
+    for (const to of ["Private notes", "p1"]) for (const action of ["wake", "stop", "state"] as const) expect(await mac.desk.remote({ to, action, from: "Rio", sender: rio.id, team: "web" }, "c-here")).toMatchObject({ ok: false });
     mac.desk.turnEnded("p1", "my bank pin is 1234");
     expect(mac.prompts.get("p1")).toBeUndefined();
     expect(mac.desk.stopEvery()).toBe("No agent is on.");
   });
 
   test("another computer's message reaches any conversation, an agent or the person's own, and wakes it; an answer only comes back in the thread it was sent in, and borrows the conversation for one turn", async () => {
-    const { here, mac } = pair(60_000, [{ id: "s1", title: "JOKO" }]);
+    const { here, mac } = pair([{ id: "s1", title: "JOKO" }]);
     const mia = mac.add({ name: "Mia", soul: "y" });
     expect(await here.as({ id: "s1", person: true }).actAway({ action: "message", to: "Mia", text: "status?" })).toBe("Sent to Mia.");
     mac.desk.turnEnded(mia.id, "All green.");
@@ -950,7 +835,7 @@ describe("agents on the account's other computers", () => {
   });
 
   test("an answer to a closed conversation opens it for that one turn and lets it go when its queue is empty", async () => {
-    const { here, mac } = pair(60_000, [{ id: "s1", title: "JOKO" }], []);
+    const { here, mac } = pair([{ id: "s1", title: "JOKO" }], []);
     const mia = mac.add({ name: "Mia", soul: "y" });
     expect(await here.as({ id: "s1", person: true }).actAway({ action: "message", to: "Mia", text: "status?" })).toBe("Sent to Mia.");
     mac.desk.turnEnded(mia.id, "All green.");
@@ -962,7 +847,7 @@ describe("agents on the account's other computers", () => {
   });
 
   test("an answer's thread is bound to the computer and the agent it was sent to, is taken once, and expires", async () => {
-    const { here, mac, hooks, clock } = pair(60_000, [{ id: "s1", title: "JOKO" }]);
+    const { here, mac, hooks, clock } = pair([{ id: "s1", title: "JOKO" }]);
     const mia = mac.add({ name: "Mia", soul: "y" }), ana = mac.add({ name: "Ana", soul: "z" });
     const threads: string[] = [];
     hooks.before = (m) => { if (m.thread && !m.reply) threads.push(m.thread); return undefined; };
@@ -973,14 +858,16 @@ describe("agents on the account's other computers", () => {
     expect(await answer(first, mia.id, "c-pc")).toMatchObject({ ok: false });
     expect(await answer(first, ana.id)).toMatchObject({ ok: false });
     expect(await answer(first, mia.id)).toMatchObject({ ok: true });
-    expect(await answer(first, mia.id)).toMatchObject({ ok: false });
+    const given = here.handed.length;
+    expect(await answer(first, mia.id)).toEqual({ ok: true, msg: "That message is already here." });
+    expect(here.handed).toHaveLength(given);
     const late = await ask("Ana");
     clock.at += ANSWER_KEPT_MS + 1;
     expect(await answer(late, ana.id)).toMatchObject({ ok: false });
   });
 
   test("an answer to a named agent is checked against its thread first: two copies at once give one delivery, and another computer or an unasked thread is refused without spending the thread", async () => {
-    const { here, mac, hooks } = pair(60_000);
+    const { here, mac, hooks } = pair();
     const rio = here.add({ name: "Rio", soul: "x" });
     const mia = mac.add({ name: "Mia", soul: "y" });
     const threads: string[] = [];
@@ -989,12 +876,12 @@ describe("agents on the account's other computers", () => {
     const asked = threads.at(-1)!, answer = (thread: string, computer = "c-mac") => here.desk.receive({ to: rio.id, from: "Mia", sender: mia.id, text: "all green", hop: 2, reply: true, thread }, computer);
     expect(await answer(asked, "c-pc")).toEqual({ ok: false, msg: "That answer belongs to no question this computer asked." });
     expect(await answer("0".repeat(32))).toMatchObject({ ok: false });
-    expect((await Promise.all([answer(asked), answer(asked)])).map((x) => x.ok)).toEqual([true, false]);
+    expect((await Promise.all([answer(asked), answer(asked)])).map((x) => x.msg)).toEqual(["Sent to Rio.", "That message is already here."]);
     expect(here.prompts.get("Rio")).toEqual([f("Mia on Mac", "answer", "all green")]);
   });
 
   test("open questions are capped; expired ones are dropped before a valid one is evicted", async () => {
-    const kept = 4, { here, mac, hooks, clock } = pair(60_000, [], [], kept);
+    const kept = 4, { here, mac, hooks, clock } = pair([], [], kept);
     const rio = here.add({ name: "Rio", soul: "x" });
     const mia = mac.add({ name: "Mia", soul: "y" });
     const threads: string[] = [];
@@ -1031,7 +918,7 @@ describe("agents on the account's other computers", () => {
   });
 
   test("a state push that is lost on the way is sent again with the newest state, and a push that throws is noted, never left unhandled", async () => {
-    const { here, mac, hooks, noted } = pair(60_000);
+    const { here, mac, hooks, noted } = pair();
     const rio = here.add({ name: "Rio", soul: "x", team: "web", leader: true });
     const mia = mac.add({ name: "Mia", soul: "y" });
     await here.desk.teamMember(true, "web", "c-mac", mia.id);
@@ -1071,34 +958,7 @@ describe("agents on the account's other computers", () => {
     expect(r.desk.screenStop(mia.id, "agent")).toBe("Mia is already off.");
   });
 
-  test("each sender has at most REMOTE_WAITS_MOST waits open on one computer; a wait ends, and its timer is cleared, when the asking talk closes", async () => {
-    const { here, mac } = pair(60_000);
-    const rio = here.add({ name: "Rio", soul: "x", team: "web", leader: true });
-    const mia = mac.add({ name: "Mia", soul: "y" });
-    await here.desk.teamMember(true, "web", "c-mac", mia.id);
-    await here.as(rio.id).actAway({ action: "assign", to: "Mia on Mac", text: "a long job" });
-    const ask = { to: "Mia", action: "wait" as const, from: "Rio", sender: rio.id, team: "web" };
-    const talks = Array.from({ length: REMOTE_WAITS_MOST }, () => new AbortController());
-    const open = talks.map((t) => mac.desk.remote(ask, "c-here", t.signal));
-    await new Promise((settled) => setImmediate(settled));
-    expect(await mac.desk.remote(ask, "c-here")).toEqual({ ok: false, msg: `Rio on Here already waits on ${REMOTE_WAITS_MOST} agents here.` });
-    talks[0]!.abort();
-    expect(await open[0]).toEqual({ ok: true, msg: "Mia is still working." });
-    const next = mac.desk.remote(ask, "c-here", new AbortController().signal);
-    await new Promise((settled) => setImmediate(settled));
-    mac.desk.turnEnded(mia.id, "done");
-    expect((await Promise.all([...open.slice(1), next])).map((x) => x.msg)).toEqual(Array.from({ length: REMOTE_WAITS_MOST }, () => "Mia finished: done"));
-  });
 
-  test("a wait across computers ends at the bound of the computer the agent is on, saying it is still working", async () => {
-    const { here, mac } = pair(1);
-    const rio = here.add({ name: "Rio", soul: "x", team: "web", leader: true });
-    const mia = mac.add({ name: "Mia", soul: "y" });
-    await here.desk.teamMember(true, "web", "c-mac", mia.id);
-    await here.as(rio.id).actAway({ action: "assign", to: "Mia on Mac", text: "a long job" });
-    expect(await here.as(rio.id).actAway({ action: "wait", to: "Mia on Mac" })).toBe("Mia is still working.");
-    mac.desk.turnEnded(mia.id, "done");
-  });
 
   test("a member on another computer gets the team conversation as context, and its answer lands in the one team conversation, on the team leader's computer", async () => {
     const { here, mac } = pair();
@@ -1429,24 +1289,6 @@ describe("agents on the account's other computers", () => {
 });
 
 describe("helpers the way the best agents spawn them", () => {
-  test("a helper's last answer is its report to its leader, once: a wait after the helper has finished returns it, a wait before returns it when the turn ends, and neither leaves a second copy queued", async () => {
-    let rioBusy = true;
-    const r = rig((name) => name === "Rio" && rioBusy, [], undefined, [], undefined, 60_000);
-    const rio = r.add({ name: "Rio", soul: "x", team: "web", leader: true });
-    r.person.wake("Rio");
-    const lead = r.as(rio.id);
-    lead.act({ action: "spawn", to: "South", text: "read south.log" });
-    lead.act({ action: "spawn", to: "North", text: "read north.log" });
-    const south = r.desk.find("South")!, north = r.desk.find("North")!;
-    r.desk.turnEnded(south.id, "south.log has 3 errors");
-    expect(await lead.actAway({ action: "wait", to: "South" })).toBe("South finished: south.log has 3 errors");
-    const waited = lead.actAway({ action: "wait", to: "North" });
-    r.desk.turnEnded(north.id, "north.log is clean");
-    expect(await waited).toBe("North finished: north.log is clean");
-    rioBusy = false;
-    r.desk.turnEnded(rio.id, "both read");
-    expect(r.prompts.get("Rio")).toEqual([]);
-  });
 
   test("a helper's report reaches its leader by its id, even when that leader's conversation is renamed while the helper works", () => {
     const convs: Conversation[] = [{ id: "s1", title: "Read the logs" }];
@@ -1460,7 +1302,7 @@ describe("helpers the way the best agents spawn them", () => {
     expect(r.prompts.get("s1")).toEqual([f("South", "answer", "south.log has 3 errors", "Read the logs")]);
   });
 
-  test("spawn makes a new conversation-agent in the team leader's team with a task; wait returns its answer when its turn ends; close stops it and takes it out of the team", async () => {
+  test("spawn makes a new conversation-agent in the team leader's team with a task; its answer is pushed to that leader when its turn ends; close stops it and takes it out of the team", async () => {
     let working = false;
     const r = rig(() => working);
     const rio = r.add({ name: "Rio", soul: "x", team: "web", leader: true });
@@ -1472,21 +1314,11 @@ describe("helpers the way the best agents spawn them", () => {
     expect(r.prompts.get("Mia")).toEqual([f("Rio", "task_assignment", "Task 1: check the login page", "web")]);
     expect(lead.act({ action: "spawn", to: "mia", text: "again" })).toBe("There is already an agent called Mia.");
     expect(r.as(mia.id).act({ action: "spawn", to: "Ken", text: "x" })).toBe("Only a team's leader spawns a member; Mia leads no team.");
-    working = true;
-    const waited = lead.actAway({ action: "wait", to: "Mia" });
     r.desk.turnEnded(mia.id, "The page is fine.");
-    expect(await waited).toBe("Mia finished: The page is fine.");
-    working = false;
-    expect(await lead.actAway({ action: "wait", to: "Mia" })).toBe("Mia is off.");
+    expect(r.prompts.get("Rio")).toEqual([f("Mia", "answer", "The page is fine.", "web")]);
     expect(lead.act({ action: "close", to: "Mia" })).toBe("Mia is off and left the web team.");
     expect(r.teams.of("web")!.members).toEqual([rio.id]);
     expect(r.stopped).toEqual(["Mia"]);
-  });
-  test("wait is bounded: it says the member is still working, with its tasks", async () => {
-    const r = rig(() => true, [], undefined, [], undefined, 20);
-    const rio = r.add({ name: "Rio", soul: "x", team: "web", leader: true });
-    r.as(rio.id).act({ action: "spawn", to: "Mia", text: "check the login page" });
-    expect(await r.as(rio.id).actAway({ action: "wait", to: "Mia" })).toBe("Mia is still working. Its tasks: 1. check the login page (pending).");
   });
 });
 
@@ -1602,7 +1434,7 @@ describe("v0.4.5.1 agents engine", () => {
     const off = rig(undefined, [], "offline");
     off.add({ name: "Ana", soul: "z" });
     expect(off.person.message("Ana", "hello")).toBe(`Ana is off: ${NOT_WAKEABLE_HERE}`);
-    expect(off.profiles.take("conversation-1").map((m) => m.text)).toEqual(["hello"]);
+    expect(off.profiles.inbox("conversation-1").map((m) => m.text)).toEqual(["hello"]);
   });
 
   test("stop everything stops every agent of this computer that is on at once, its running turn included", () => {
@@ -1710,7 +1542,7 @@ describe("an agent is a conversation", () => {
 
   test("removing a conversation that is an agent removes its profile and its place in the team; a leader that goes leaves the team with no leader; one removed before is cleaned up at the next look", () => {
     const removed: string[] = [];
-    const r = rig(undefined, [], undefined, [], undefined, undefined, { gone: (ids) => ids.filter((id) => removed.includes(id)) });
+    const r = rig(undefined, [], undefined, [], undefined, { gone: (ids) => ids.filter((id) => removed.includes(id)) });
     const rio = r.add({ name: "Rio", soul: "x", team: "web", leader: true }), mia = r.add({ name: "Mia", soul: "y", team: "web" }), ken = r.add({ name: "Ken", soul: "k", team: "web" });
     r.conversations.splice(0, 1);
     r.desk.conversationRemoved(rio.id);
@@ -1735,19 +1567,6 @@ describe("an agent is a conversation", () => {
     expect(stamps).toBe(2);
   });
 
-  test("a report already handed to the running turn as a message is not handed over again by the wait", async () => {
-    let working = false;
-    const r = rig((name) => working && name === "Mia", [], undefined, [], undefined, 60_000);
-    const rio = r.add({ name: "Rio", soul: "x", team: "web", leader: true });
-    r.add({ name: "Mia", soul: "y", team: "web" });
-    r.person.wake("Rio");
-    r.as(rio.id).assign("Mia", "check the page");
-    working = true;
-    const waited = r.as(rio.id).actAway({ action: "wait", to: "Mia" });
-    r.desk.turnEnded(r.desk.find("Mia")!.id, "The page is fine.");
-    expect(r.prompts.get("Rio")).toEqual([f("Mia", "answer", "The page is fine.", "web")]);
-    expect(await waited).toBe("Mia finished.");
-  });
 });
 
 describe("carrying the earlier release's agents over", () => {
@@ -1848,5 +1667,87 @@ console.log("ended");
     const r = rig();
     carry(r, failedTo, () => undefined);
     expect(existsSync(join(r.profiles.dir, CARRIED_FILE))).toBe(true);
+  });
+});
+
+describe("a message for an agent that is at work", () => {
+  const atWork = () => {
+    let busy: string[] = [];
+    const r = rig((name) => busy.includes(name));
+    const rio = r.add({ name: "Rio", soul: "x", team: "web", leader: true });
+    const mia = r.add({ name: "Mia", soul: "y", team: "web" });
+    const ken = r.add({ name: "Ken", soul: "z", team: "web" });
+    for (const name of ["Rio", "Mia", "Ken"]) r.person.wake(name);
+    return { r, rio, mia, ken, works: (...names: string[]) => { busy = names; } };
+  };
+  const last = (r: ReturnType<typeof rig>) => r.handed.at(-1)!;
+
+  test("an answer, a word of its leader and a further message of who it works for join the turn; a question of someone else waits for a turn of its own", () => {
+    const { r, rio, mia, ken, works } = atWork();
+    r.as(ken.id).message("Mia", "count the files");
+    works("Mia");
+    r.as(ken.id).message("Mia", "only the css ones");
+    expect(last(r)).toMatchObject({ to: "Mia", text: f("Ken", "message", "only the css ones", "web"), mode: undefined });
+    r.as(rio.id).message("Mia", "be quick");
+    expect(last(r).text).toBe(f("Rio", "message", "be quick", "web"));
+    const before = r.handed.length;
+    r.person.message("Mia", "what is your name");
+    expect(r.handed).toHaveLength(before);
+    r.desk.turnTook(mia.id, r.handed.map((h) => h.qid));
+    works();
+    r.desk.turnEnded(mia.id, "42 css files");
+    expect(r.prompts.get("Ken")).toEqual([f("Mia", "answer", "42 css files", "web")]);
+    expect(r.prompts.get("Rio")).toEqual([f("Mia", "answer", "42 css files", "web")]);
+    expect(last(r).text).toBe(f("you", "message", "what is your name", "web"));
+  });
+
+  test("a message that came too late for the turn is answered by the turn that reads it", () => {
+    const { r, rio, mia, ken, works } = atWork();
+    r.as(ken.id).message("Mia", "count the files");
+    works("Mia");
+    r.as(rio.id).message("Mia", "and the folders");
+    const late = last(r).qid;
+    r.desk.turnEnded(mia.id, "42 files");
+    expect(r.prompts.get("Ken")).toHaveLength(1);
+    expect(r.prompts.get("Rio") ?? []).toHaveLength(0);
+    r.desk.turnTook(mia.id, [late]);
+    r.desk.turnEnded(mia.id, "7 folders");
+    expect(r.prompts.get("Rio")).toEqual([f("Mia", "answer", "7 folders", "web")]);
+    expect(r.prompts.get("Ken")).toHaveLength(1);
+  });
+
+  test("the person's Stop tells who asked, with what was found so far, and starts nothing that waited", () => {
+    const { r, rio, mia, ken, works } = atWork();
+    r.as(ken.id).message("Mia", "count the files");
+    works("Mia");
+    r.as(rio.id).message("Mia", "and the folders");
+    r.person.message("Mia", "later");
+    const before = r.handed.filter((h) => h.to === "Mia").length;
+    r.desk.leftUnread(mia.id, [last(r).qid]);
+    works();
+    r.desk.turnEnded(mia.id, "12 so far", undefined, true);
+    expect(r.prompts.get("Ken")).toEqual([f("Mia", "answer", "The person stopped me before I finished. What I had so far: 12 so far", "web")]);
+    expect(r.handed.filter((h) => h.to === "Mia")).toHaveLength(before);
+    r.as(ken.id).message("Mia", "go on");
+    expect(last(r).text).toBe(f("Rio", "message", "and the folders", "web"));
+  });
+
+  test("closing tells nobody it was stopped, and the next start takes the work up; a Stop is not taken up by itself", () => {
+    const { r, mia, ken, works } = atWork();
+    r.as(ken.id).message("Mia", "count the files");
+    works("Mia");
+    r.desk.stopAll();
+    expect(r.prompts.get("Ken") ?? []).toHaveLength(0);
+    works();
+    const next = new AgentDesk({ profiles: r.profiles, teams: r.teams, conversations: () => r.conversations, say: () => undefined, host: { start: (a) => ({ prompt: (m) => { r.handed.push({ to: a.name, text: m.text, qid: m.qid, mode: m.mode }); }, stop: () => undefined, busy: () => false }), toPerson: () => undefined } });
+    next.resume();
+    expect(last(r)).toMatchObject({ to: "Mia" });
+    expect(last(r).text).toContain("You were stopped part-way through this");
+    expect(last(r).text).toContain("count the files");
+    next.controlFor(PERSON_CALLER).act({ action: "stop", to: "Mia" });
+    const count = r.handed.length;
+    next.resume();
+    expect(r.handed).toHaveLength(count);
+    expect(r.profiles.inbox(mia.id)).toHaveLength(1);
   });
 });

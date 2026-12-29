@@ -52,6 +52,7 @@ export class OriginWork {
   readonly #watch: OriginWatch;
   readonly #atWork: Set<string>;
   readonly #helpers = new Map<string, readonly string[]>();
+  readonly #goingOn = new Set<string>();
 
   constructor(readonly book: OriginBook, removed: () => void, private readonly born: readonly string[] = []) {
     this.#watch = new OriginWatch(book, removed);
@@ -77,7 +78,7 @@ export class OriginWork {
   }
 
   current(): readonly string[] {
-    return [...this.#atWork];
+    return joinedOrigins([...this.#atWork], ...[...this.#goingOn].map((id) => this.#helpers.get(id)));
   }
 
   allowedNow(): boolean {
@@ -85,8 +86,25 @@ export class OriginWork {
   }
 
   helperStarted(id: string): void {
-    this.#helpers.set(id, this.current());
-    this.hold(this.current());
+    this.helperTakenUp(id, this.current());
+  }
+
+  helperTakenUp(id: string, origins: readonly string[]): void {
+    this.#helpers.set(id, origins);
+    this.hold(origins);
+  }
+
+  behindHelper(id: string): readonly string[] | undefined { return this.#helpers.get(id); }
+
+  workGoesOn(id: string): void {
+    this.helperStarted(id);
+    this.#goingOn.add(id);
+  }
+
+  takeRemovedWork(): string[] {
+    const removed = [...this.#goingOn].filter((id) => !this.book.allows(this.#helpers.get(id) ?? []));
+    for (const id of removed) this.#goingOn.delete(id);
+    return removed;
   }
 
   helperJoined(id: string, origins: readonly string[]): void {
@@ -98,6 +116,7 @@ export class OriginWork {
   helperEnded(id: string): readonly string[] {
     const behind = this.#helpers.get(id) ?? [];
     this.#helpers.delete(id);
+    this.#goingOn.delete(id);
     return behind;
   }
 
@@ -131,6 +150,8 @@ export class ChosenMode {
     if (!this.#lent) return this.#own;
     return this.book.allows([...this.#lent.by]) ? this.#lent.chosen : this.#lent.before;
   }
+
+  get lentBy(): readonly string[] { return [...(this.#lent?.by ?? [])]; }
 
   choose(next: PermMode, origins: readonly string[]): void {
     if (!origins.length) {

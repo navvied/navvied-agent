@@ -49,8 +49,8 @@ describe("commands", () => {
 
 describe("options", () => {
   test("values by space or equals, short and long", () => {
-    const r = ok(["run", "t", "--mode", "plan", "--effort=high", "-m", "local", "--cwd", "/work", "--session=abc", "--max-steps", "7", "--config=/c.json"]);
-    expect(r.options).toMatchObject({ mode: "plan", effort: "high", model: "local", cwd: "/work", session: "abc", maxSteps: 7, config: "/c.json" });
+    const r = ok(["run", "t", "--mode", "plan", "--effort=high", "-m", "local", "--cwd", "/work", "--session=abc", "--config=/c.json"]);
+    expect(r.options).toMatchObject({ mode: "plan", effort: "high", model: "local", cwd: "/work", session: "abc", config: "/c.json" });
   });
   test("flags", () => {
     const r = ok(["run", "t", "--json", "-y", "--thinking", "--no-color"]);
@@ -66,9 +66,7 @@ describe("options", () => {
   test.each([
     [["run", "t", "--mode", "yolo"], /--mode must be one of ask, edits, plan, auto, bypass/],
     [["run", "t", "--effort", "extreme"], /--effort must be one of/],
-    [["run", "t", "--max-steps", "0"], /positive whole number/],
-    [["run", "t", "--max-steps", "2.5"], /positive whole number/],
-    [["run", "t", "--max-steps", "abc"], /positive whole number/],
+    [["run", "t", "--max-steps", "5"], /max-steps/],
     [["run", "t", "--model"], /needs a value/],
     [["run", "t", "--model", "--json"], /needs a value/],
     [["run", "t", "--bogus"], /unknown option "--bogus"/],

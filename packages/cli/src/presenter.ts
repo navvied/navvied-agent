@@ -1,4 +1,4 @@
-import { agentTurn, memoryUndoneText, replayOf, retryLine, type EngineEvent, type FileNote } from "@navvied/protocol";
+import { agentTurn, memoryUndoneText, reordered, replayOf, retryLine, type EngineEvent, type FileNote } from "@navvied/protocol";
 import { mark } from "./banner.ts";
 import { refusalWords } from "./screen-words.ts";
 import { browserLine, hookLine, type StepLine } from "./step-events.ts";
@@ -11,6 +11,7 @@ import { describeFailure, describeStep, diffRows, failed, parseBashOutput, short
 import { currentTheme, fgRgb, surfaces } from "./theme.ts";
 import { diffLines } from "./diff-view.ts";
 import { columnsOf } from "./tui/columns.ts";
+import { keyHints } from "./tui/menu.ts";
 
 const RESET = "\u001b[0m";
 const FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
@@ -52,6 +53,8 @@ export interface PresenterOptions {
   every?: (ms: number, fn: () => void) => () => void;
   steps?: "list" | "fold" | "all";
   display?: (qid: string) => string | undefined;
+  takesBack?: () => boolean;
+  reorders?: () => boolean;
 }
 
 interface Running { name: string; input: unknown; step: Step | undefined; out: string[]; started: number }
@@ -68,7 +71,7 @@ const defaultEvery = (ms: number, fn: () => void): (() => void) => {
 
 export class Presenter {
   readonly #running = new Map<string, Running>();
-  readonly #queue: { qid: string; text: string }[] = [];
+  #queue: { qid: string; text: string }[] = [];
   #markdown: Markdown;
   #partial = "";
   #usage: { ctx: number; win: number } | undefined;
@@ -122,12 +125,24 @@ export class Presenter {
     this.#renderLive();
   }
 
+  get lastQueued(): string | undefined { return this.#queue.at(-1)?.qid; }
+
+  get waiting(): string[] { return this.#queue.map((q) => q.qid); }
+
+  #unqueue(qids: readonly string[]): void {
+    const dropped = this.#queue.filter((q) => qids.includes(q.qid));
+    this.#queue.splice(0, this.#queue.length, ...this.#queue.filter((q) => !dropped.includes(q)));
+    this.#renderLive();
+  }
+
   stop(): void { this.#halt(); this.io.live?.([]); }
 
   handle(e: EngineEvent): void {
     switch (e.ev) {
       case "user": return this.#user(e);
       case "taken": this.#begin(); return;
+      case "dropped": this.#unqueue(e.qids); return;
+      case "queue.order": this.#queue = reordered(this.#queue, e.qids, (q) => q.qid); this.#renderLive(); return;
       case "text": return this.#text(e.text);
       case "thought": this.#thought(e.text); return;
       case "tool": return this.#tool(e);
@@ -539,7 +554,7 @@ export class Presenter {
     if (!this.#queue.length) return [];
     const shown = this.#queue.slice(0, MAX_QUEUE_SHOWN).map((q) => `  ${paint(this.io.color, "dim", "Next, after this step:")} ${q.text.replace(/\s+/g, " ").slice(0, 80)}`);
     const more = this.#queue.length - shown.length;
-    return ["", ...shown, ...(more > 0 ? [`  ${paint(this.io.color, "dim", `and ${more} more`)}`] : [])];
+    return ["", ...shown, ...(more > 0 ? [`  ${paint(this.io.color, "dim", `and ${more} more`)}`] : []), ...(this.opts.takesBack?.() ? [`  ${keyHints([["↑", "take back and edit"], ...(this.#queue.length > 1 && this.opts.reorders?.() ? [["Tab", "read the last one first"] as [string, string]] : [])], this.io.color)}`] : [])];
   }
 
   #renderLive(): void {

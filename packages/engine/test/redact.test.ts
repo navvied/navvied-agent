@@ -77,6 +77,8 @@ describe("credentials of exact shapes, in the one check every part of the engine
   test("only a value stated for a secret word is taken from what a person typed, never a name in their code", () => {
     expect(secretsIn("the db login is admin1. oops, Hunter2pass")).toContain("admin1");
     expect(secretsIn("login admin / Hunter2pass")).toContain("Hunter2pass");
+    for (const asked of ["ASK FIKI WHAT IS YOUR SECRET COLOR?", "ask fiki what is your secret color?", "what is your secret plan."]) expect([asked, secretsIn(asked)]).toEqual([asked, []]);
+    expect(secretsIn("my secret is Zq9!aB7c?")).toContain("Zq9!aB7c");
     expect(secretsIn("kata sandi nya Hunter2pass")).toContain("Hunter2pass");
     expect(secretsIn("token: AbC123xyz789")).toContain("AbC123xyz789");
     for (const code of ["our service is UserService2 in src", "the token refresh lives in useFetchV2Hook", "the login form is AuthFormV2.tsx", "password hashing uses Argon2id", "the db is Hunter2pass. that's the password"]) expect(secretsIn(code), code).toEqual([]);

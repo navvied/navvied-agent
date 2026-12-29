@@ -3,13 +3,14 @@ import type { Tool, ToolContext } from "../types.ts";
 import { applyChange, around, type Change } from "./edit-text.ts";
 import { changedSince, check, wrote } from "./file-state.ts";
 import { decode, encode, forModel, writeAtomic } from "./text-file.ts";
-import { place, str } from "./util.ts";
+import { brokeIt } from "./still-parses.ts";
+import { missing, place, str } from "./util.ts";
 
 const plural = (n: number, word: string): string => `${n} ${word}${n === 1 ? "" : "s"}`;
 
 /** Changes to one existing file, all of them or none: each is made on the text the one before left. Shared by Edit and MultiEdit. */
 export function changeFile(ctx: ToolContext, path: string, changes: Change[]): string {
-  if (!existsSync(path)) return `Error: ${path} does not exist. To create a new file, use Write.`;
+  if (!existsSync(path)) return missing(ctx, path, "To create a new file, use Write.");
   const bytes = readFileSync(path);
   const guard = check(ctx.files, path, bytes);
   if (guard !== "ok" && guard !== "stale") return guard;
@@ -18,6 +19,7 @@ export function changeFile(ctx: ToolContext, path: string, changes: Change[]): s
   const { layout } = decoded;
   const model = (s: string): string => (layout.eol === "crlf" ? s.replace(/\r\n/g, "\n") : s);
   let text = forModel(decoded.text, layout);
+  const before = text;
   const done: string[] = [], notes = new Set<string>();
   let replaced = 0, first: { line: number; added: number } | undefined;
   for (const [i, c] of changes.entries()) {
@@ -35,13 +37,16 @@ export function changeFile(ctx: ToolContext, path: string, changes: Change[]): s
   const out = encode(text, layout);
   writeAtomic(path, out);
   wrote(ctx, path, out);
+  const broke = brokeIt(path, before, text);
+  if (!broke) ctx.textChanged?.(path, before, text);
   const extra = [...notes].map((n) => `\nNote: ${n}.`).join("") + (guard === "stale" ? "\nNote: the file had changed since you read it; this edit matched its current text exactly. Read it again before a change that depends on the rest of it." : "");
-  if (changes.length === 1) return `Edited ${path} at line ${first!.line} (${plural(replaced, "replacement")}).${extra}\n${around(text, first!.line, first!.added)}`;
-  return `Edited ${path}: ${plural(changes.length, "change")} (${done.join(", ")}), ${plural(replaced, "replacement")}.${extra}`;
+  if (changes.length === 1) return `Edited ${path} at line ${first!.line} (${plural(replaced, "replacement")}).${extra}\n${around(text, first!.line, first!.added)}${broke}`;
+  return `Edited ${path}: ${plural(changes.length, "change")} (${done.join(", ")}), ${plural(replaced, "replacement")}.${extra}${broke}`;
 }
 
 export const edit: Tool = {
   name: "Edit",
+  path: { in: "file_path" },
   readOnly: false,
   description: "Replace exact text in a file; replace_all for every place.",
   parameters: {

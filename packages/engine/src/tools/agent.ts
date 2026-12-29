@@ -6,7 +6,6 @@ export const AGENT_TOOL_NAME = "Agent";
 
 const BASE = "Give a task to a helper with the same tools (read, edit, run); it reports back with file paths. It cannot see this conversation: describe the task fully. background: true returns at once, the answer comes later.";
 
-/** The tool, with the helpers the person defined (when there are any) named in it. */
 export function agentTool(defs: readonly AgentDef[] = []): Tool {
   const names = defs.map((d) => d.name);
   const properties: Record<string, unknown> = { description: { type: "string" }, prompt: { type: "string" }, background: { type: "boolean" } };
@@ -14,7 +13,7 @@ export function agentTool(defs: readonly AgentDef[] = []): Tool {
   return {
     name: AGENT_TOOL_NAME,
     readOnly: true,
-    /** A model with room is offered it always (the text is short); a small one only when the person names it. */
+    givesWay: true,
     offeredWhen: ({ small }) => !small,
     description: defs.length ? `${BASE} Helpers defined by the user (name one in "agent" when its description fits the task): ${defs.map((d) => `${d.name}: ${d.description}`).join("; ")}.` : BASE,
     parameters: { type: "object", properties, required: ["prompt"] },

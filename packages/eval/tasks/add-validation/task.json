@@ -12,6 +12,5 @@
   "protect": [
     "tests/**"
   ],
-  "maxSteps": 30,
   "timeoutSeconds": 300
 }

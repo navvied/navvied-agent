@@ -51,7 +51,7 @@ console.log(JSON.stringify({ ev: "text", text: "I saw " + key + " " + other }));
 console.error("error output with " + key);
 `;
 
-const taskIn = (dir: string): Task => ({ id: "kept-demo", title: "kept", kind: "terminal", level: 1, lang: "none", requires: [], slow: false, prompt: "write the answer", protect: [], maxSteps: 3, timeoutSeconds: 60, dir, check: 'echo looked >> checked.log; test "$(cat answer.txt)" = "$BENCH_SECRET"' });
+const taskIn = (dir: string): Task => ({ id: "kept-demo", title: "kept", kind: "terminal", level: 1, lang: "none", requires: [], slow: false, prompt: "write the answer", protect: [], timeoutSeconds: 60, dir, check: 'echo looked >> checked.log; test "$(cat answer.txt)" = "$BENCH_SECRET"' });
 
 describe("a run that did not solve its task is kept", () => {
   const task = taskIn(made("task", { "repo/README.md": "# demo\n", "solution/answer.txt": "" }));

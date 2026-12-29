@@ -8,12 +8,14 @@ import { wrote } from "./file-state.ts";
 import { printedFiles } from "./shell-reads.ts";
 import { localBackend } from "../backend.ts";
 import { shellFor } from "../platform.ts";
-import type { Jobs } from "../jobs.ts";
+import type { JobRead, Jobs } from "../jobs.ts";
+import { KEY_NAMES, keyBytes } from "../terminal-keys.ts";
 import type { Tool, ToolContext } from "../types.ts";
 import { delimiter, relative, resolve } from "node:path";
 import { redact } from "../redact.ts";
 import { endedIn, inside, realPath, remembering, type ShellState } from "./shell-state.ts";
 import { exitNote, maskedNote } from "./shell-notes.ts";
+import { personShell } from "../person-shell.ts";
 import { cleanOutput, clip, num, outputBudget, place, run, spill, str } from "./util.ts";
 
 const shell = shellFor();
@@ -49,6 +51,7 @@ async function runOne(a: Record<string, unknown>, ctx: ToolContext): Promise<str
   {
     const command = str(a.command);
     if (!command.trim()) return `Error: empty command, nothing was run. Retry: ${example({ command: "ls -la" })}`;
+    const names = await personShell();
     await ctx.sandbox?.free(ctx.signal);
     if (ctx.signal?.aborted) return INTERRUPTED;
     let where: ReturnType<typeof localBackend.prepare>;
@@ -62,7 +65,8 @@ async function runOne(a: Record<string, unknown>, ctx: ToolContext): Promise<str
     } catch (e) { return `Error: ${e instanceof Error ? e.message : String(e)}`; }
     let launch: Launch = { confined: false };
     const hidden = remembers && (!ctx.backend || ctx.backend.id === "local");
-    const script = (capture: boolean): string => (keep ? remembering(command, keep, capture) : command);
+    const own = hidden ? names?.before(command) ?? command : command;
+    const script = (capture: boolean): string => (keep ? remembering(own, keep, capture) : own);
     let given = command;
     const argv = (capture: boolean): string[] => {
       given = script(capture);
@@ -79,9 +83,9 @@ async function runOne(a: Record<string, unknown>, ctx: ToolContext): Promise<str
     if (a.interactive === true || a.run_in_background === true) ctx.jobs.forgetFinished();
     if (a.interactive === true) {
       if (ctx.backend && ctx.backend.id !== "local") return `Error: a program you type to runs on this computer only, and commands are set to run elsewhere. Retry without interactive: ${example({ command })}`;
-      const job = ctx.jobs.start(argv(false), where.cwd, str(a.description) || command.slice(0, 80), scriptEnv(), true, undefined, hand());
+      const job = ctx.jobs.start(argv(false), where.cwd, str(a.description) || command.slice(0, 80), scriptEnv(), true, undefined, hand(), command);
       ctx.report?.({ background: true });
-      return withLine(`Started ${job.id}, a program you can type to. See what it prints with BashOutput (job_id "${job.id}", wait 2), type to it with BashInput, stop it with KillShell.`);
+      return withLine(`Started ${job.id}, a program you can type to. See its start with BashOutput (job_id "${job.id}", wait 2), type to it with BashInput, stop it with KillShell.`);
     }
     if (a.run_in_background === true) {
       const notify = str(a.notify).trim();
@@ -94,7 +98,7 @@ async function runOne(a: Record<string, unknown>, ctx: ToolContext): Promise<str
     const seconds = Math.min(Math.max(1, num(a.timeout, SILENCE_SECONDS)), 600);
     let handedOn: string | undefined;
     const title = str(a.description) || command.slice(0, 80);
-    const r = await run(argv(keep !== undefined && !explicit), { cwd: where.cwd, signal: ctx.signal, idleMs: seconds * 1000, timeoutMs: 600_000, hand: hand(), onSpawn: (child) => { if (current().confined) child.once("exit", ctx.jobs.track(child.pid)); }, env: (ctx.env ?? ChildEnv.scrubbed()).with(scriptEnv()), ...(ctx.live ? { onChunk: ctx.live } : {}), onTimeout: (child, printed) => { handedOn = ctx.jobs.adopt(child, title, printed).id; return true; }, onLeft: (child, code, printed) => { handedOn = ctx.jobs.adoptLeft(child, code, title, printed).id; return true; } });
+    const r = await run(argv(keep !== undefined && !explicit), { cwd: where.cwd, signal: ctx.signal, idleMs: seconds * 1000, timeoutMs: 600_000, ...(ctx.arrivals ? { overdue: ctx.arrivals.overdue } : {}), hand: hand(), onSpawn: (child) => { if (current().confined) child.once("exit", ctx.jobs.track(child.pid)); }, env: (ctx.env ?? ChildEnv.scrubbed()).with(scriptEnv()), ...(ctx.live ? { onChunk: ctx.live } : {}), onTimeout: (child, printed) => { handedOn = ctx.jobs.adopt(child, title, printed).id; return true; }, onLeft: (child, code, printed) => { handedOn = ctx.jobs.adoptLeft(child, code, title, printed).id; return true; } });
     const budget = outputBudget(ctx.window);
     const cleaned = cleanOutput(r.output);
     const full = redact(cleaned).trimEnd();
@@ -103,10 +107,10 @@ async function runOne(a: Record<string, unknown>, ctx: ToolContext): Promise<str
     }
     ctx.report?.({ code: r.code, truncated: full.length > budget, timedOut: r.timedOut && !r.adopted, ...(r.adopted ? { background: true } : {}) });
     const saved = ctx.root ? undefined : r.file ?? (full.length > budget ? spill(full) : undefined);
-    const body = clip(full, budget, 0.3) + (saved ? `\n[the whole output is saved in ${saved}: read the part you need with Read]` : "");
+    const body = clip(full, budget, 0.3) + (saved ? `\n[${r.fileCut ? "the first 64 MB of the output is" : "the whole output is"} saved in ${saved}: read the part you need with Read]` : "");
     if (r.interrupted) return `${body}\n${INTERRUPTED}`;
     if (r.adopted && handedOn && r.ranOut === "left") return withLine([body, r.code === 0 ? "" : `[exit ${r.code}]`, `[what the command started with & still runs as ${handedOn}: BashOutput job_id "${handedOn}" shows what it prints, KillShell stops it]`].filter(Boolean).join("\n"));
-    if (r.adopted && handedOn) return withLine(`${body}${body ? "\n" : ""}[still running as ${handedOn} after ${r.ranOut === "time" ? "10 minutes" : `${seconds}s without output`}: BashOutput job_id "${handedOn}" shows what it prints next (until:"text" waits for a line), KillShell stops it]`);
+    if (r.adopted && handedOn) return withLine(`${body}${body ? "\n" : ""}[still running as ${handedOn} ${r.ranOut === "message" ? "in the background, because the person sent a message" : `after ${r.ranOut === "time" ? "10 minutes" : `${seconds}s without output`}`}: BashOutput job_id "${handedOn}" shows what it prints next (until:"text" waits for a line), KillShell stops it]`);
     const ran = current();
     const denied = ran.confined && r.code !== 0 ? ran.denial(full, where.cwd) : undefined;
     if (denied) ctx.report?.({ denied });
@@ -146,6 +150,7 @@ function listJobs(jobs: Jobs): string {
 export const bashOutput: Tool = {
   name: "BashOutput",
   readOnly: true,
+  givesWay: true,
   description: "Read what a background command has printed since you last read it, and whether it is still running. Set wait (seconds, at most 120) to wait until it prints something new or ends, instead of asking again and again. Without job_id it lists the jobs.",
   parameters: { type: "object", properties: { job_id: { type: "string" }, wait: { type: "number", description: "seconds to wait for new output or the end" }, until: { type: "string", description: "wait until this text has appeared" } } },
   offeredWhen: ({ jobs }) => jobs > 0,
@@ -155,32 +160,72 @@ export const bashOutput: Tool = {
     if (!id) return listJobs(ctx.jobs);
     const wait = Math.min(Math.max(0, num(a.wait, 0)), 120);
     const until = str(a.until);
-    if (wait > 0 || until) await ctx.jobs.waitFor(id, (wait || 30) * 1000, ctx.signal, until || undefined);
-    const r = ctx.jobs.read(id, wait > 0 || !!until);
-    if (!r) return unknownJob(id, ctx.jobs);
-    const state = r.view.status === "running" ? `still running${r.ports.length ? `, listening on ${r.ports.join(", ")}` : ""}` : `${r.view.status}${r.view.code !== null ? `, exit ${r.view.code}` : ""}`;
-    const body = clip(cleanOutput(r.output).trimEnd());
-    const dropped = r.skipped ? `[${r.skipped} earlier characters were dropped${r.file && !ctx.root ? `; the whole output is in ${r.file}: read the part you need with Read` : ""}]\n` : "";
-    const nudge = r.nudge ? `\n[Nothing new since your last two reads. ${r.wakes ? "You are woken when it ends or prints what you watch for, so do not ask again: do other work or finish your answer." : `It will not wake you. Wait instead of asking again: ${example({ job_id: r.view.id, wait: 60 })}`}]` : "";
-    return `${dropped}${body || "(no new output)"}\n[${r.view.id}: ${state}]${nudge}`;
+    if (wait > 0 || until) await ctx.jobs.waitFor(id, (wait || 30) * 1000, untilMessage(ctx), until || undefined);
+    return printed(id, ctx, wait > 0 || !!until);
   },
 };
+
+const untilMessage = (ctx: ToolContext): AbortSignal => (ctx.arrivals ? AbortSignal.any([ctx.signal, ctx.arrivals.any]) : ctx.signal);
+
+function printed(id: string, ctx: ToolContext, patient: boolean): string {
+  const r = ctx.jobs.read(id, patient);
+  if (!r) return unknownJob(id, ctx.jobs);
+  const state = r.view.status === "running" ? `still running${r.ports.length ? `, listening on ${r.ports.join(", ")}` : ""}${r.use ? `, ${useNote(r.use)}` : ""}` : `${r.view.status}${r.view.code !== null ? `, exit ${r.view.code}` : ""}`;
+  if (r.screen) return `${r.screen.text || "(the screen is empty)"}\n[${r.view.id}: ${state}; this is its screen, the cursor is at line ${r.screen.row}, column ${r.screen.column}]`;
+  const body = clip(cleanOutput(r.output).trimEnd());
+  const kept = r.file && !ctx.root ? `; ${r.fileCut ? "the newest part" : "the whole output"} is in ${r.file}: read the part you need with Read` : "";
+  const dropped = r.skipped ? `[${r.skipped} earlier characters were dropped${kept}]\n` : "";
+  const nudge = r.nudge ? `\n[Nothing new since your last two reads. ${r.wakes ? "You are woken when it ends or prints what you watch for, so do not ask again: do other work or finish your answer." : `It will not wake you. Wait instead of asking again: ${example({ job_id: r.view.id, wait: 60 })}`}]` : "";
+  return `${dropped}${body || "(no new output)"}\n[${r.view.id}: ${state}]${nudge}`;
+}
+
+const BUSY_MS = 50;
+const MEGABYTE = 1024 * 1024;
+
+function useNote(use: NonNullable<JobRead["use"]>): string {
+  const size = `${Math.round(use.memory / MEGABYTE)} MB, CPU ${(use.cpuMs / 1000).toFixed(1)} s`;
+  return use.since === undefined ? size : use.since >= BUSY_MS ? `working (${size})` : `idle since you last looked (${size})`;
+}
+
+const REPLY_MS = 3000;
+const MOST_ASKED = 300;
 
 export const bashInput: Tool = {
   name: "BashInput",
   readOnly: false,
-  description: "Type to a program started with Bash interactive:true. The text is sent as typed, followed by Enter unless enter is false. Then read the reply with BashOutput (wait 2). Set end to finish the input, as Ctrl-D does.",
-  parameters: { type: "object", properties: { job_id: { type: "string" }, text: { type: "string" }, enter: { type: "boolean", description: "press Enter after the text (default true)" }, end: { type: "boolean", description: "end the input (Ctrl-D) after the text" } }, required: ["job_id"] },
+  description: "Type to a program started with Bash interactive:true and get what it prints. text is followed by Enter unless enter is false or keys are given. keys are pressed after the text. end finishes the input, as Ctrl-D does. For a password use ask_person: the person types it, you never see it.",
+  parameters: { type: "object", properties: { job_id: { type: "string" }, text: { type: "string" }, ask_person: { type: "string", description: "what to ask, such as Password for sudo" }, keys: { type: "array", items: { type: "string" }, description: "such as up, down, enter, esc, tab, ctrl+c" }, enter: { type: "boolean" }, end: { type: "boolean" } }, required: ["job_id"] },
   offeredWhen: ({ typable }) => (typable ?? 0) > 0,
-  title: (a) => `Type to ${str(a.job_id)}: ${str(a.text).slice(0, 200)}`,
+  title: (a) => str(a.ask_person) ? `Ask you to type to ${str(a.job_id)}: ${str(a.ask_person).slice(0, 200)}` : `Type to ${str(a.job_id)}: ${[str(a.text), ...namedKeys(a.keys)].filter(Boolean).join(" ").slice(0, 200)}`,
   async run(a, ctx) {
-    const id = str(a.job_id), text = str(a.text);
+    const id = str(a.job_id), text = str(a.text), keys = namedKeys(a.keys);
     if (!ctx.jobs.list().some((j) => j.id === id)) return unknownJob(id, ctx.jobs);
-    if (text && !ctx.jobs.type(id, a.enter === false ? text : `${text}\n`)) return `Error: ${id} cannot be typed to: it ended, was taken back after a restart (its input is gone), or was not started with interactive:true. Start the program again: Bash ${example({ command: "<the program>", interactive: true })}`;
+    const question = str(a.ask_person).trim();
+    if (!question && !text && !keys.length && a.end !== true && a.enter !== true) return `Error: nothing to type was given. Retry: ${example({ job_id: id, text: "yes" })}`;
+    if (!ctx.jobs.type(id, "")) return `Error: ${id} cannot be typed to: it ended, was taken back after a restart (its input is gone), or was not started with interactive:true. Start the program again: Bash ${example({ command: "<the program>", interactive: true })}`;
+    if (question) {
+      const program = ctx.jobs.list().find((j) => j.id === id)!, given = await ctx.askSecret?.(`${question.slice(0, MOST_ASKED)}\n${(program.command ?? program.title).slice(0, MOST_ASKED)}`, ctx.signal);
+      if (!given || "why" in given) return given?.why ?? "Error: the person cannot be asked from here.";
+      if (!ctx.jobs.type(id, `${given.typed}\r`)) return `The person typed it, but ${id} had ended by then. ${printed(id, ctx, true)}`;
+      return reply(id, ctx);
+    }
+    const pressed = a.enter === true || (a.enter !== false && text && !keys.length) ? [...keys, "enter"] : keys;
+    const wrong = pressed.find((key) => keyBytes(key) === undefined);
+    if (wrong !== undefined) return `Error: there is no key ${JSON.stringify(wrong)}, so nothing was typed. Keys: ${KEY_NAMES}.`;
+    if (text) ctx.jobs.typeText(id, text);
+    ctx.jobs.press(id, pressed);
     if (a.end === true && !ctx.jobs.endInput(id)) return `Error: the input of ${id} could not be ended.`;
-    return `Typed to ${id}. Read what it printed with BashOutput (job_id "${id}", wait 2).`;
+    return reply(id, ctx);
   },
 };
+
+async function reply(id: string, ctx: ToolContext): Promise<string> {
+  await ctx.jobs.waitFor(id, REPLY_MS, untilMessage(ctx));
+  await ctx.jobs.settled(id, REPLY_MS, untilMessage(ctx));
+  return printed(id, ctx, true);
+}
+
+const namedKeys = (given: unknown): string[] => (Array.isArray(given) ? given : typeof given === "string" ? given.split(/[\s,]+/) : []).filter((key): key is string => typeof key === "string" && key !== "");
 
 export const killShell: Tool = {
   name: "KillShell",
@@ -191,6 +236,7 @@ export const killShell: Tool = {
   title: (a) => `Stop ${str(a.job_id)}`,
   async run(a, ctx) {
     const id = str(a.job_id), before = ctx.jobs.list().find((j) => j.id === id)?.status, v = ctx.jobs.stop(id, true);
+    if (!v && ctx.stopWork?.(id)) return `${id} is stopping.`;
     return v ? `${v.id} is ${before === "running" ? "stopping" : v.status}.` : unknownJob(id, ctx.jobs);
   },
 };

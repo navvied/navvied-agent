@@ -34,7 +34,7 @@ describe("serve --stdio", () => {
     expect(all.filter((e) => e.ev === "text").map((e) => (e as { text: string }).text).join("")).toBe("all done here");
     const numbers = all.flatMap((e) => ("seq" in e ? [Number(e.seq)] : []));
     expect(numbers).toEqual([...new Set(numbers)].sort((a, b) => a - b));
-    const logged = f.engineLog().trim().split("\n").map((line) => line.split(" ")[1]);
+    const logged = f.engineLog().trim().split("\n").map((line) => line.split(" ")[1]).filter((what) => what !== "newest");
     expect(logged).toEqual(["prompt", "model_call", "first_token", "turn_end"]);
     expect(f.engineLog()).not.toContain("hello");
   });

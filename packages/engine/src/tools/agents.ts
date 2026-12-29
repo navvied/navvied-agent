@@ -2,26 +2,32 @@ import { EFFORTS, TEAM_TASK_STATUSES, type Effort, type TeamTaskStatus } from "@
 import { AGENT_ACTIONS, type AgentAct, type AgentRequest, type Tool } from "../types.ts";
 import { str } from "./util.ts";
 
-const SAID_AS: Readonly<Record<string, AgentAct>> = { send: "message", tell: "message", ask: "message", start: "wake", on: "wake", off: "stop", give: "assign", accept: "approve", reject: "refuse", deny: "refuse", list_tasks: "tasks", new: "add", claim: "take", done: "update", create: "spawn", hire: "spawn", join: "wait", dismiss: "close", fire: "close" };
-const NEEDS_TO: ReadonlySet<AgentAct> = new Set(["message", "wake", "stop", "assign", "approve", "refuse", "spawn", "wait", "close"]);
+const SAID_AS: Readonly<Record<string, AgentAct>> = { send: "message", tell: "message", ask: "message", start: "wake", on: "wake", off: "stop", give: "assign", accept: "approve", reject: "refuse", deny: "refuse", list_tasks: "tasks", new: "add", claim: "take", done: "update", create: "spawn", hire: "spawn", dismiss: "close", fire: "close" };
+const NEEDS_TO: ReadonlySet<AgentAct> = new Set(["message", "wake", "stop", "assign", "approve", "refuse", "spawn", "close"]);
 const NEEDS_TEXT: ReadonlySet<AgentAct> = new Set(["message", "assign", "plan", "add", "spawn"]);
 const NEEDS_TASK: ReadonlySet<AgentAct> = new Set(["take", "update"]);
-const ONLY_LOOKS: ReadonlySet<AgentAct> = new Set(["list", "tasks", "wait"]);
+const ONLY_LOOKS: ReadonlySet<AgentAct> = new Set(["list", "tasks"]);
+const WAIT_WORDS: ReadonlySet<string> = new Set(["wait", "join", "sleep", "poll"]);
 
 const actionOf = (said: string): AgentAct | undefined => (AGENT_ACTIONS as readonly string[]).includes(said) ? (said as AgentAct) : SAID_AS[said];
-const saidAction = (a: Record<string, unknown>): AgentAct | undefined => actionOf(str(a.action).toLowerCase() || "list");
-export const agentsOnlyLook = (a: Record<string, unknown>): boolean => { const action = saidAction(a); return action !== undefined && ONLY_LOOKS.has(action); };
+const saidWord = (a: Record<string, unknown>): string => str(a.action).toLowerCase() || "list";
+const saidAction = (a: Record<string, unknown>): AgentAct | undefined => actionOf(saidWord(a));
+export const agentsOnlyLook = (a: Record<string, unknown>): boolean => { const action = saidAction(a); return WAIT_WORDS.has(saidWord(a)) || (action !== undefined && ONLY_LOOKS.has(action)); };
 const numberOf = (v: unknown): number | undefined => { const n = typeof v === "number" ? v : Number.parseInt(str(v), 10); return Number.isInteger(n) && n > 0 ? n : undefined; };
 const effortOf = (v: unknown): Effort | undefined => { const e = str(v).trim().toLowerCase(); return (EFFORTS as readonly string[]).includes(e) ? (e as Effort) : undefined; };
 const statusOf = (v: unknown): TeamTaskStatus | undefined => { const s = str(v).trim().toLowerCase().replace(/[\s-]+/g, "_"); return (TEAM_TASK_STATUSES as readonly string[]).includes(s) ? (s as TeamTaskStatus) : undefined; };
 const example = (action: AgentAct): string => JSON.stringify({ action, ...(NEEDS_TO.has(action) ? { to: "Mia" } : {}), ...(NEEDS_TASK.has(action) ? { task: 1 } : {}), ...(NEEDS_TEXT.has(action) ? { text: "Review the login page" } : {}) });
 const missing = (action: AgentAct, r: AgentRequest): boolean => (NEEDS_TO.has(action) && !r.to) || (NEEDS_TEXT.has(action) && !r.text) || (NEEDS_TASK.has(action) && !r.task);
 
+const QUESTION_WENT_OUT = /^Sent to |\bhas (?:task \d+|the task)\b/;
+const ASKS: ReadonlySet<AgentAct> = new Set(["message", "wake", "assign", "spawn"]);
+export const ANSWER_COMES_BACK = "The answer comes back to this conversation by itself as a new message: end your turn instead of waiting for it.";
+
 export const agentsTool: Tool = {
   name: "Agents",
   readOnly: false,
   offeredWhen: ({ small, colleagues }) => !small && colleagues === true,
-  description: "Other agents (one per conversation) and your team. Your last words answer the sender. plan: to your leader, who approves/refuses it by id (team notes too). tasks/add/take/update: team task list. spawn/wait/close: a helper; model and effort optional.",
+  description: "Other agents (one per conversation), your team. message: its answer comes back by itself. plan: to your leader, who approves/refuses it by id (team notes too). tasks/add/take/update: team task list. spawn/close: a helper; model, effort optional.",
   parameters: {
     type: "object",
     properties: {
@@ -39,6 +45,7 @@ export const agentsTool: Tool = {
   title: (a) => `${str(a.action) || "list"} ${str(a.to)}`.trim(),
   async run(a, ctx) {
     if (!ctx.colleagues) return "There are no other agents here. The person can add them on the Agents screen.";
+    if (WAIT_WORDS.has(saidWord(a))) return ANSWER_COMES_BACK;
     const action = saidAction(a);
     if (!action) return `Error: action is ${AGENT_ACTIONS.join(", ")}. Example: ${example("message")}`;
     const to = str(a.to).trim(), text = str(a.text).trim(), task = numberOf(a.task), after = Array.isArray(a.after) ? a.after.map(numberOf).filter((n): n is number => n !== undefined) : [];
@@ -47,6 +54,7 @@ export const agentsTool: Tool = {
     if (a.effort !== undefined && !effort) return `Error: effort is ${EFFORTS.slice(0, -1).join(", ")} or ${EFFORTS.at(-1)}.`;
     const request: AgentRequest = { action, ...(to ? { to } : {}), ...(text ? { text } : {}), ...(task ? { task } : {}), ...(status ? { status } : {}), ...(after.length ? { after } : {}), ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(ctx.mode ? { mode: ctx.mode } : {}) };
     if (missing(action, request)) return `Error: ${action} needs more. Example: ${example(action)}`;
-    return ctx.colleagues.act(request);
+    const said = await ctx.colleagues.act(request);
+    return ASKS.has(action) && text && QUESTION_WENT_OUT.test(said) ? `${said} ${ANSWER_COMES_BACK}` : said;
   },
 };

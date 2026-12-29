@@ -14,7 +14,6 @@
   "protect": [
     "README.md"
   ],
-  "maxSteps": 24,
   "timeoutSeconds": 600,
   "setup": "bun \"$BENCH_FIXTURES/start-web.ts\"",
   "teardown": "bun \"$BENCH_FIXTURES/stop-web.ts\"",

@@ -100,6 +100,7 @@ function ofProgram(head: string, w: string[], c: Flat, cwd: string, p: Paths): R
     const starts = args.slice(0, args.findIndex((a) => a.startsWith("-") || a === "!" || a === "(") < 0 ? args.length : args.findIndex((a) => a.startsWith("-") || a === "!" || a === "("));
     const deletes = args.includes("-delete") || args.some((a, i) => /^-(exec|execdir|ok|okdir)$/.test(a) && /^(rm|rmdir|shred|unlink)$/.test(programName(args[i + 1] ?? "")));
     const filtered = args.some((a) => /^-(i?name|i?path|i?regex|type|mtime|mmin|atime|ctime|newer|size|empty|user|group|perm|i?wholename)$/.test(a));
+    if (args.includes("-delete") && args.includes("-prune")) return risk("delete-pruned", "This also deletes inside the folders it says to skip: find ignores -prune when it is given -delete.", "deleting inside folders that were to be skipped");
     if (deletes && (!filtered || !starts.every((t) => contained(t, false) || t === "."))) return risk("delete-wide", "This deletes folders outside the project, or a very wide set of files.", "deleting wide sets of files");
     return undefined;
   }

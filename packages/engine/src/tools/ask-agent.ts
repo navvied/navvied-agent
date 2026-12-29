@@ -5,12 +5,11 @@ import { clip, outputBudget, str } from "./util.ts";
 
 export const ASK_AGENT_TOOL_NAME = "AskAgent";
 
-/** The tool, made only when the person has set up at least one peer. What the peer answers is somebody else's text, so it comes back framed and marks the turn as one that read outside text. */
 export function askAgentTool(names: readonly string[]): Tool {
   return {
     name: ASK_AGENT_TOOL_NAME,
-    // Not read-only: the message leaves this computer. It is asked about in `ask` mode, and not offered in plan mode.
     readOnly: false,
+    goesOn: true,
     offeredWhen: ({ small }) => !small,
     description: "Ask another agent the user has set up and read its answer. It does not see this conversation: say all it needs. context: an id from an earlier answer, to go on with it.",
     parameters: { type: "object", properties: { agent: { type: "string", enum: [...names] }, message: { type: "string" }, context: { type: "string" } }, required: ["agent", "message"] },

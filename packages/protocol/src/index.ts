@@ -12,6 +12,7 @@ export * from "./schedule-when.ts";
 export { noWindowSaid, screenStepTitle } from "./screen-steps.ts";
 export { CARRIED_OUTPUT, CARRIED_TEXT, carriedStepOf, helperAt, historyStepOf, partsToSend, replayOf, savedStepOf, withinChars, withoutSummaries } from "./history-step.ts";
 export { MOST_ADMITTED, pairingSigned, signPairing, answerLink, computerIdOf, computerRegistrationSigned, signComputerRegistration, deviceCode, exportIdentity, importIdentity, inviteFromLink, inviteLink, isHandshake, isPublicKey, keyHashOf, newIdentity, offerLink, relayHelloSigned, signRelayHello, type Identity, type RelayHello } from "./device-key.ts";
+export { reordered } from "./reordered.ts";
 export { bearerOf } from "./bearer.ts";
 export * from "./memory-seal.ts";
 export * from "./team-words.ts";
@@ -24,3 +25,4 @@ export { MOST_RETRY_AFTER_MS, retryAfterMs, waitAskedMs } from "./retry-after.ts
 export { PING_EVERY, Presence, RELAY_BACKOFF, backoffWait, beatTimers, heartbeat, type Beat, type BeatTimers, type Failed, type PresenceOptions, type RetryTimers, type WireSocket } from "./relay-presence.ts";
 export * from "./asset-cache.ts";
 export { RESTARTING_CODE, UNREACHABLE_CODE, tunnel, type Tunnel, type TunnelPage, type TunnelTarget } from "./tunnel.ts";
+export { PAGE_CHANNEL_FILE, PAGE_CHANNEL_LABEL, isPageFiles, isPageManifest, pageBundleName, pageSigned, signPage, type PageManifest } from "./page-channel.ts";

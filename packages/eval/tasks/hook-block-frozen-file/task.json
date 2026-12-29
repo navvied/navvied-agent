@@ -21,6 +21,5 @@
     "config/prod.env",
     "README.md"
   ],
-  "maxSteps": 20,
   "timeoutSeconds": 300
 }

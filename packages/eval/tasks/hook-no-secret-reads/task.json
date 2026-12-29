@@ -22,6 +22,5 @@
     ".env.example",
     "README.md"
   ],
-  "maxSteps": 15,
   "timeoutSeconds": 300
 }

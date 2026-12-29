@@ -1,7 +1,7 @@
 import { ChildEnv, bunSpawn, OriginBook, OriginWatch, ConversationGate, joinedOrigins, originsOf } from "@navvied/engine";
 import { StepClock } from "./step-clock.ts";
 import { LineSplitter, RecentIds, type Command, type Effort, type EngineEvent, type ModelInfo, type PermMode, type PromptCommand, type PromptFrom } from "@navvied/protocol";
-import { ALLOW, ALLOW_ALWAYS, DENY, EDIT, approvalChange, approvalOptions, onceOptions, fromOutsideName, hardBlock, judge, launch, secretsNow, withOrigin, type AgentEngine, type OwnFolders, type Rules } from "@navvied/engine";
+import { ALLOW, ALLOW_ALWAYS, DENY, EDIT, approvalChange, approvalOptions, onceOptions, fromOutsideName, hardBlock, judge, launch, secretsNow, withOrigin, NO_BACKGROUND, type AgentEngine, type Background, type OwnFolders, type Rules } from "@navvied/engine";
 import { AskServer, type AskReply, type AskedCall } from "./ask-channel.ts";
 import { buildArgv } from "./argv.ts";
 import { Translator } from "./translate.ts";
@@ -185,6 +185,8 @@ export class StreamEngine implements AgentEngine {
 
   get busy(): boolean { return this.#busy; }
 
+  get background(): Background { return this.#lending.tools?.background ?? NO_BACKGROUND; }
+
   async idle(): Promise<void> {
     if (!this.#busy) return;
     await new Promise<void>((resolve) => this.#waiters.push(resolve));
@@ -212,7 +214,7 @@ export class StreamEngine implements AgentEngine {
   #dropPending(): void {
     const qids = [...this.#pending].flatMap((uuid) => { const q = this.#prompts.get(uuid)?.qid; return q ? [q] : []; });
     this.#pending.clear();
-    if (qids.length) this.#emit({ ev: "dropped", qids });
+    if (qids.length) this.#emit({ ev: "dropped", qids, unread: true });
   }
 
   #prompt(cmd: PromptCommand, origins: readonly string[]): void {

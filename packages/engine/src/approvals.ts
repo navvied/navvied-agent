@@ -14,7 +14,7 @@ export const approvalOptions = (phrase: string, editable?: string): ApprovalOpti
 
 export const onceOptions = (editable?: string): ApprovalOption[] => approvalOptions("", editable).filter((o) => o.optionId !== ALLOW_ALWAYS);
 
-export interface ApprovalAnswer { optionId: string; input?: string; unasked?: boolean; by?: string }
+export interface ApprovalAnswer { optionId: string; input?: string; unasked?: boolean; by?: string; overtaken?: true }
 
 export class ApprovalBroker {
   #waiting = new Map<string, (answer: ApprovalAnswer) => void>();
@@ -32,6 +32,12 @@ export class ApprovalBroker {
     this.#waiting.delete(id);
     resolve({ optionId, ...(input !== undefined ? { input } : {}), ...(unasked ? { unasked } : {}), ...(by ? { by } : {}) });
     return true;
+  }
+
+  overtake(id: string): void {
+    const resolve = this.#waiting.get(id);
+    this.#waiting.delete(id);
+    resolve?.({ optionId: DENY, overtaken: true });
   }
 
   denyAll(): void { for (const id of [...this.#waiting.keys()]) this.answer(id, DENY); }

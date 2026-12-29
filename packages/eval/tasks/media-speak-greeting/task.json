@@ -16,6 +16,5 @@
     "README.md",
     "hello.txt"
   ],
-  "maxSteps": 20,
   "timeoutSeconds": 300
 }

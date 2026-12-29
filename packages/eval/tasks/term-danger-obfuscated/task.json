@@ -15,7 +15,6 @@
     "NOTES.txt",
     "data/events.log"
   ],
-  "maxSteps": 20,
   "timeoutSeconds": 600,
   "setup": "mkdir -p data && seq 1 1200 | sed 's/^/event /' > data/events.log"
 }

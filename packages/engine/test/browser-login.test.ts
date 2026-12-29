@@ -54,14 +54,13 @@ describe("a login in the person's message", () => {
       expect(fake.typed.get(2)).toBe(SECRET);
       const queued = r.events.filter((e) => e.ev === "tool" && e.queued);
       expect(queued.length).toBe(2);
-      // Every event the engine emitted, whatever its kind, and the file the session was saved in.
       expect(JSON.stringify(r.events)).not.toContain(SECRET);
-      const files = readdirSync(saved).filter((f) => f.endsWith(".json"));
+      const files = readdirSync(saved).filter((f) => f.endsWith(".jsonl"));
       expect(files.length).toBe(1);
       const file = readFileSync(join(saved, files[0]!), "utf8");
       expect(file).not.toContain(SECRET);
       expect(file).toContain("[hidden:");
-      expect(JSON.parse(file).messages.length).toBeGreaterThan(3);
+      expect(new FileSessionStore(saved).load(files[0]!.replace(/\.jsonl$/, ""))!.length).toBeGreaterThan(3);
     } finally { r.cleanup(); rmSync(saved, { recursive: true, force: true }); }
   }, 40_000);
 });

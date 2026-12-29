@@ -235,6 +235,11 @@ describe("navvied's own secret files", () => {
   });
 
   const running = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch { return false; } };
+  const pidIn = async (mark: string): Promise<number> => {
+    const read = (): number => (existsSync(`${mark}.pid`) ? Number(readFileSync(`${mark}.pid`, "utf8")) : 0);
+    await until(() => read() > 0);
+    return read();
+  };
   const stand = (c: ReturnType<typeof computer>) => {
     const dir = scratch(), engine = join(dir, "engine.ts"), keeper = join(dir, "keeper.ts");
     const src = (file: string): string => JSON.stringify(join(import.meta.dir, "..", "src", file));
@@ -276,8 +281,7 @@ describe("navvied's own secret files", () => {
 
   test("when the keeper dies the engine ends too, so a supervisor starts both again; where the system does not end it with the keeper, it says why in its log", async () => {
     const c = computer(), { start } = stand(c), { proc, mark } = start("wait");
-    await until(() => existsSync(`${mark}.pid`));
-    const engine = Number(readFileSync(`${mark}.pid`, "utf8"));
+    const engine = await pidIn(mark);
     proc.kill("SIGKILL");
     await until(() => !running(engine));
     if (CHILDREN_END_WITH_PARENT) return;
@@ -293,12 +297,12 @@ describe("navvied's own secret files", () => {
 
   test.skipIf(!HAS_SIGNALS)("a stop the engine does not answer is followed, after the named wait, by a kill", async () => {
     const { start } = stand(computer()), { proc, mark } = start("stubborn", 300);
-    await until(() => existsSync(`${mark}.pid`));
+    const engine = await pidIn(mark);
     proc.kill("SIGTERM");
     const said = await new Response(proc.stderr).text();
     expect(await proc.exited).toBe(1);
     expect(said).toContain("did not stop within 0.3 s of SIGTERM, so it was killed");
-    expect(() => process.kill(Number(readFileSync(`${mark}.pid`, "utf8")), 0)).toThrow();
+    expect(() => process.kill(engine, 0)).toThrow();
   });
 
   test("whatever the engine writes to its error output, its own or a child's, reaches the log only after hiding", async () => {

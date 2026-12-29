@@ -144,7 +144,7 @@ describe("sampling", () => {
   });
 
   test("a request that is too large is refused before anyone is asked", async () => {
-    const big = await run("sample", { text: "x".repeat(70_000) }, server());
+    const big = await run("sample", { text: Array.from({ length: 14_000 }, (_, i) => i).join(" ") }, server());
     expect(big.result.error).toMatchObject({ code: -32602 });
     expect(big.asked.approvals).toHaveLength(0);
     done(big);

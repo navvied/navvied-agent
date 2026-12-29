@@ -2,7 +2,7 @@ import { StepClock } from "./step-clock.ts";
 import type { ChildProcess } from "node:child_process";
 import { ChildEnv, spawn, OriginBook, OriginWatch, ConversationGate, joinedOrigins, originsOf } from "@navvied/engine";
 import { LineSplitter, RecentIds, type Command, type Effort, type EngineEvent, type ModelInfo, type PermMode, type PromptCommand } from "@navvied/protocol";
-import { killTree, launch, usesProcessGroups, type AgentEngine } from "@navvied/engine";
+import { killTree, launch, usesProcessGroups, NO_BACKGROUND, type AgentEngine, type Background } from "@navvied/engine";
 import { CodexTranslator, changedFiles, friendlyFailure } from "./codex-translate.ts";
 import { ProgramSteps, turnNotEnded } from "./program-steps.ts";
 import { DEFAULT_MODEL } from "./stream-engine.ts";
@@ -117,6 +117,8 @@ export class CodexEngine implements AgentEngine {
 
   get busy(): boolean { return this.#busy; }
 
+  get background(): Background { return this.#lending.tools?.background ?? NO_BACKGROUND; }
+
   async idle(): Promise<void> {
     if (!this.#busy) return;
     await new Promise<void>((resolve) => this.#waiters.push(resolve));
@@ -197,14 +199,14 @@ export class CodexEngine implements AgentEngine {
     this.#run(asked);
   }
 
-  #drop(waiting: readonly Asked[]): void {
+  #drop(waiting: readonly Asked[], unread = false): void {
     for (const item of waiting) this.#queue.splice(this.#queue.indexOf(item), 1);
     const qids = waiting.flatMap((q) => (q.cmd.qid ? [q.cmd.qid] : []));
-    if (qids.length) this.#emit({ ev: "dropped", qids });
+    if (qids.length) this.#emit({ ev: "dropped", qids, ...(unread ? { unread: true as const } : {}) });
   }
 
   #cancel(): void {
-    this.#drop([...this.#queue]);
+    this.#drop([...this.#queue], true);
     this.#halt();
   }
 

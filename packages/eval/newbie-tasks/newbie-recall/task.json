@@ -13,6 +13,5 @@
   "protect": ["README.md"],
   "env": { "XDG_STATE_HOME": "{dir}/.state" },
   "touch": [{ "tool": "Recall", "args": { "query": "cutover" } }],
-  "maxSteps": 20,
   "timeoutSeconds": 600
 }

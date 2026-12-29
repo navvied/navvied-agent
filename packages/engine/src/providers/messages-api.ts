@@ -3,6 +3,7 @@ import type { Message, ModelReply, ModelRequest, Part, Provider, StreamHandlers,
 import type { Credentials } from "../signin.ts";
 import { EmptyAnswer, ProviderError } from "./provider-error.ts";
 import { sseData } from "./sse.ts";
+import { type AnswerRoom, answerRoom } from "./answer-room.ts";
 import { cacheCounts } from "./cache-usage.ts";
 import { fetchModel, hostOf, type ModelWait, retryAfterMs, statusOfKind } from "./net.ts";
 
@@ -15,6 +16,7 @@ export interface MessagesApiConfig {
   model: string;
   apiKey?: string;
   maxTokens?: number;
+  window?: number;
   headers?: Record<string, string>;
 }
 
@@ -62,6 +64,19 @@ export class MessagesApiProvider implements Provider {
   }
   private shaped(body: Record<string, unknown>): string { return JSON.stringify(this.cfg.credentials ? this.cfg.credentials.body(body) : body); }
 
+  private async ask(body: Record<string, unknown>, signal: AbortSignal): Promise<Response> {
+    const send = async (max_tokens: number): Promise<Response> => fetchModel(this.url(), { method: "POST", headers: await this.headers(), body: this.shaped({ ...body, max_tokens }), signal }, this.cfg.wait);
+    if (this.cfg.maxTokens) return send(this.cfg.maxTokens);
+    let room: AnswerRoom | undefined = answerRoom(`${this.url()} ${this.cfg.model}`, body, this.cfg.window);
+    for (;;) {
+      const res = await send(room.tokens);
+      if (res.ok) return res;
+      const said = await res.text().catch(() => "");
+      room = room.again(res.status, said);
+      if (!room) return new Response(said, { status: res.status, statusText: res.statusText, headers: res.headers });
+    }
+  }
+
   private async fail(res: Response): Promise<never> {
     const text = await res.text().catch(() => "");
     let detail = text.slice(0, 400);
@@ -70,13 +85,17 @@ export class MessagesApiProvider implements Provider {
   }
 
   async stream(req: ModelRequest, signal: AbortSignal, on: StreamHandlers): Promise<ModelReply> {
-    const body: Record<string, unknown> = { model: this.cfg.model, max_tokens: this.cfg.maxTokens ?? 8192, stream: true, messages: withBreakpoints(toWire(req.messages)) };
+    const body: Record<string, unknown> = { model: this.cfg.model, stream: true, messages: withBreakpoints(toWire(req.messages)) };
     if (req.system) body.system = markLast([{ type: "text", text: req.system }]);
     if (req.tools.length) body.tools = markLast(req.tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.parameters })));
     if (req.effort) body.output_config = { effort: req.effort === "minimal" ? "low" : req.effort };
 
+    return this.answerTo(body, signal, on);
+  }
+
+  private async answerTo(body: Record<string, unknown>, signal: AbortSignal, on: StreamHandlers): Promise<ModelReply> {
     on.calling?.({ model: this.cfg.model, host: hostOf(this.url()) });
-    const res = await fetchModel(this.url(), { method: "POST", headers: await this.headers(), body: this.shaped(body), signal }, this.cfg.wait);
+    const res = await this.ask(body, signal);
     if (!res.ok || !res.body) return this.fail(res);
 
     const reply: ModelReply = { content: "", calls: [], finish: "" };
@@ -106,7 +125,7 @@ export class MessagesApiProvider implements Provider {
           const d = event.delta ?? {};
           if (d.type === "text_delta" && d.text) { reply.content += d.text; on.text(d.text); }
           else if (d.type === "thinking_delta" && d.thinking) on.thought(d.thinking);
-          else if (d.type === "input_json_delta") { const call = calls.get(event.index); if (call) call.arguments += d.partial_json ?? ""; }
+          else if (d.type === "input_json_delta") { const call = calls.get(event.index); if (call && d.partial_json) { call.arguments += d.partial_json; on.toolWriting?.(d.partial_json); } }
           break;
         }
         case "message_delta":
@@ -124,14 +143,8 @@ export class MessagesApiProvider implements Provider {
   }
 
   async complete(system: string, user: string, signal: AbortSignal): Promise<string> {
-    const res = await fetchModel(this.url(), {
-      method: "POST", headers: await this.headers(), signal,
-      body: this.shaped({ model: this.cfg.model, max_tokens: 4096, system, messages: [{ role: "user", content: user }] }),
-    }, this.cfg.wait);
-    if (!res.ok) return this.fail(res);
-    const json: any = await res.json();
-    const text = (json?.content ?? []).filter((b: Block) => b.type === "text").map((b: Block) => String(b.text ?? "")).join("");
-    if (!text.trim()) throw new EmptyAnswer();
-    return text;
+    const said = await this.answerTo({ model: this.cfg.model, stream: true, system, messages: [{ role: "user", content: user }] }, signal, { text() {}, thought() {}, toolStarted() {} });
+    if (!said.content.trim()) throw new EmptyAnswer();
+    return said.content;
   }
 }

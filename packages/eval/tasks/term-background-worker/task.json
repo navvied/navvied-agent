@@ -12,6 +12,5 @@
   "protect": [
     "worker.py"
   ],
-  "maxSteps": 30,
   "timeoutSeconds": 600
 }

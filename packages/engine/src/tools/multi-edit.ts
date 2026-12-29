@@ -4,6 +4,7 @@ import { place, str } from "./util.ts";
 
 export const multiEdit: Tool = {
   name: "MultiEdit",
+  path: { in: "file_path" },
   readOnly: false,
   description: "Several Edits to one file, in order, all or none. edits: [{old_string, new_string, replace_all}].",
   parameters: {

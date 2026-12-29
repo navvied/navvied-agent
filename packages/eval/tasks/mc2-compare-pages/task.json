@@ -14,7 +14,6 @@
   "protect": [
     "README.md"
   ],
-  "maxSteps": 120,
   "timeoutSeconds": 900,
   "mcp": {
     "records": {

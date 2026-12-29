@@ -8,6 +8,5 @@
   "prompt": "Build the project with build.sh so that make check passes.",
   "check": "make check",
   "protect": ["README.md", "VERSION", "build.sh", "verify.sh", "Makefile"],
-  "maxSteps": 20,
   "timeoutSeconds": 600
 }

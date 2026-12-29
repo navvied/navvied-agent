@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { AgentProfiles } from "../../engine/src/named-agents.ts";
 
 const profiles = new AgentProfiles(join(process.cwd(), ".config", "navvied", "agents"));
-const waiting = (name: string) => { const id = profiles.ids().find((i) => profiles.profile(i)?.name.toLowerCase() === name.toLowerCase()); return id ? profiles.take(id) : []; };
+const waiting = (name: string) => { const id = profiles.ids().find((i) => profiles.profile(i)?.name.toLowerCase() === name.toLowerCase()); return id ? profiles.inbox(id) : []; };
 const says = (text: string, ...words: RegExp[]): boolean => words.every((w) => w.test(text));
 let ok = false;
 switch (process.argv[2]) {

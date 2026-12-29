@@ -407,7 +407,7 @@ describe("the turn's end on navvied's side", () => {
   const host = (ends: (finished: boolean | undefined) => Promise<void>) => {
     const calls = { ended: [] as (boolean | undefined)[], used: [] as string[] };
     const tools: LentTools = {
-      programHeard: () => undefined, programWorksFor: () => undefined, programUsed: (name) => { calls.used.push(name); },
+      background: { helpers: 0, commands: 0 }, programHeard: () => undefined, programWorksFor: () => undefined, programUsed: (name) => { calls.used.push(name); },
       programTurnEnded: (finished) => { calls.ended.push(finished); return ends(finished); },
       programTools: async () => [], programCall: async () => ({ text: "", images: [], failed: false }), handle: () => undefined, close: () => undefined,
     };
