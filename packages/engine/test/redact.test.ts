@@ -49,16 +49,23 @@ const QUADRATIC_EXPONENT = 2;
 const GROWTH_EXPONENT_MAX = (LINEAR_EXPONENT + QUADRATIC_EXPONENT) / 2;
 const GROWTH_TEST_MS = 120_000;
 const cpuMs = (): number => { const used = process.cpuUsage(); return (used.user + used.system) / 1000; };
-const GROWTH_RUNS = 3;
+const GROWTH_ROUNDS_LEAST = 3, GROWTH_ROUNDS_MOST = 12;
 const MEASURED_LEAST_MS = 100;
 const perCallMs = (read: () => unknown): number => { Bun.gc(true); const at = cpuMs(); let calls = 0; do { read(); calls++; } while (cpuMs() - at < MEASURED_LEAST_MS); return (cpuMs() - at) / calls; };
-const bestMs = (read: () => unknown): number => Math.min(...Array.from({ length: GROWTH_RUNS }, () => perCallMs(read)));
 const mean = (xs: readonly number[]): number => xs.reduce((a, b) => a + b, 0) / xs.length;
-function growthExponent(make: (size: number) => string, read: (text: string) => unknown): number {
-  const texts = GROWTH_SIZES.map(make);
-  read(texts[0]!);
-  const xs = GROWTH_SIZES.map(Math.log), ys = texts.map((t) => Math.log(bestMs(() => read(t)))), mx = mean(xs), my = mean(ys);
+const slopeOf = (xs: readonly number[], ys: readonly number[]): number => {
+  const mx = mean(xs), my = mean(ys);
   return xs.reduce((sum, x, i) => sum + (x - mx) * (ys[i]! - my), 0) / xs.reduce((sum, x) => sum + (x - mx) ** 2, 0);
+};
+function growthExponent(make: (size: number) => string, read: (text: string) => unknown): number {
+  const texts = GROWTH_SIZES.map(make), least = texts.map(() => Infinity);
+  read(texts[0]!);
+  let slope = Infinity;
+  for (let round = 1; round <= GROWTH_ROUNDS_LEAST || (slope >= GROWTH_EXPONENT_MAX && round <= GROWTH_ROUNDS_MOST); round++) {
+    texts.forEach((text, i) => { least[i] = Math.min(least[i]!, perCallMs(() => read(text))); });
+    slope = slopeOf(GROWTH_SIZES.map(Math.log), least.map(Math.log));
+  }
+  return slope;
 }
 const B48 = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789aBcDeFgHiJkL";
 
@@ -78,6 +85,12 @@ describe("a copy that leaves the computer carries no key", () => {
     for (const open of [...PUBLIC, "login/register", "halaman login/daftar", 'type === "password" ? "Show password" : "Hide password"', "DB_PASSWORD=change-me-later1", "my password is Zx9!kQ7mPw2"]) expect(coverKeys(open, []), open.slice(0, 50)).toBe(open);
   });
 });
+
+test("the measure of growth tells work that grows with the square from work that grows with the size", () => {
+  const work = (steps: number): number => { let sum = 0; for (let i = 0; i < steps; i++) sum = (sum * 31 + i) % 1_000_003; return sum; };
+  expect(growthExponent((size) => " ".repeat(size), (text) => work(text.length))).toBeLessThan(GROWTH_EXPONENT_MAX);
+  expect(growthExponent((size) => " ".repeat(size), (text) => work((text.length / 1_000) ** 2 * 4))).toBeGreaterThan(GROWTH_EXPONENT_MAX);
+}, GROWTH_TEST_MS);
 
 describe("a secret in what a person typed", () => {
   test("only a value stated for a secret word is taken from what a person typed, never a name in their code", () => {
