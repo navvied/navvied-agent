@@ -53,8 +53,8 @@ describe("one watcher per open notes file", () => {
     const mine = fileIn("memory.md"), heard: string[] = [];
     const release = holdNotes([mine]), stop = onNotesTouched((files) => { heard.push(...files); });
     watchNotes(Array.from({ length: MOST_NOTES_WATCHED + 20 }, () => fileIn("memory.md")));
-    writeFileSync(mine, "## Edited by hand\n");
-    await until(() => heard.includes(mine), SYSTEM_FILE_EVENTS_MS);
+    let edits = 0;
+    await until(() => { if (!heard.includes(mine)) writeFileSync(mine, `## Edited by hand ${++edits}\n`); return heard.includes(mine); }, SYSTEM_FILE_EVENTS_MS);
     stop();
     release();
     process.off("warning", hear);

@@ -30,6 +30,7 @@ const PUMP_MS = 100, SLOWEST_PUMP_MS = 1000, WATCH_MS = 1000;
 const SETTLED_MS = 250;
 const READ_BYTES = 1 << 20;
 const PASTE_START = "\x1b[200~", PASTE_END = "\x1b[201~";
+const APPENDS_TO_LOG = process.platform !== "win32";
 const READS_AT_ONCE = 16, READS_AT_THE_END = LOG_MOST / READ_BYTES + 1;
 const FORGET_AFTER_MS = 3 * 24 * 3_600_000;
 const alive = new Set<Jobs>();
@@ -173,7 +174,7 @@ export class Jobs {
     const [cmd, ...args] = argv;
     job.file = this.#path(job.id, "log");
     writeFileSync(job.file, "", { mode: 0o600 });
-    const out = openSync(job.file, "a", 0o600);
+    const out = openSync(job.file, APPENDS_TO_LOG ? "a" : "w", 0o600);
     let child: ChildProcess;
     try { child = spawn(cmd ?? "", args, { cwd, env: this.#env(env), detached: usesProcessGroups(), windowsHide: true, stdio: handStdio(["ignore", out, out], hand) }); } finally { closeSync(out); }
     handChild(child, hand);
@@ -310,7 +311,7 @@ export class Jobs {
         job.offset += n;
         this.#feed(job, job.reader.push(buf.subarray(0, n)));
       }
-      if (job.file && job.offset > LOG_MOST && fstatSync(job.fd).size <= job.offset) { truncateSync(job.file, 0); job.offset = 0; job.fileCut = true; }
+      if (APPENDS_TO_LOG && job.file && job.offset > LOG_MOST && fstatSync(job.fd).size <= job.offset) { truncateSync(job.file, 0); job.offset = 0; job.fileCut = true; }
       if (final) this.#feed(job, job.reader.end());
     } catch { }
   }

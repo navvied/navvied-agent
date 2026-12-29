@@ -3,6 +3,11 @@ import { readFileSync, readlinkSync } from "node:fs";
 
 const attempt = <T>(f: () => T): T | undefined => { try { return f(); } catch { return undefined; } };
 
+const isReadyNamespace = (pid: number, mine: string): boolean => {
+  const space = attempt(() => readlinkSync(`/proc/${pid}/ns/user`));
+  return space !== undefined && space !== mine && Boolean(attempt(() => readFileSync(`/proc/${pid}/gid_map`, "utf8").trim()));
+};
+
 /** How long the holder is waited for to enter its own user namespace, in milliseconds. */
 const WAIT_MS = 1000;
 
@@ -31,8 +36,7 @@ export class UserNamespace {
     const mine = (() => { try { return readlinkSync("/proc/self/ns/user"); } catch { return undefined; } })();
     const wait = new Int32Array(new SharedArrayBuffer(4));
     for (const start = Date.now(); pid !== undefined && mine !== undefined && Date.now() - start < WAIT_MS; Atomics.wait(wait, 0, 0, 5)) {
-      // Bubblewrap itself stays where it was; the program it starts is the one inside the new namespace.
-      const inside = [pid, ...(attempt(() => readFileSync(`/proc/${pid}/task/${pid}/children`, "utf8").trim().split(/\s+/).filter(Boolean).map(Number)) ?? [])].find((p) => attempt(() => readlinkSync(`/proc/${p}/ns/user`)) !== undefined && attempt(() => readlinkSync(`/proc/${p}/ns/user`)) !== mine);
+      const inside = [pid, ...(attempt(() => readFileSync(`/proc/${pid}/task/${pid}/children`, "utf8").trim().split(/\s+/).filter(Boolean).map(Number)) ?? [])].find((p) => isReadyNamespace(p, mine));
       if (inside !== undefined) { this.#holder = child; return (this.#file = `/proc/${inside}/ns/user`); }
     }
     child.kill();

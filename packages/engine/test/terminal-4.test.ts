@@ -76,8 +76,11 @@ describe("a program that prints without end does not fill the disk", () => {
   }, 30_000);
 });
 
+const WRITTEN_WHILE_CUT = 65_536;
+const STILL_RUNNING = /\n?\[job\d+: still running\]\n?/g;
+
 describe("nothing is lost in silence", () => {
-  test.if(POSIX)("a program that prints a lot and ends while the engine is busy: its end is given, and every letter is either given or counted", async () => {
+  test.if(POSIX)("a program that prints a lot and ends while the engine is busy: its end is given, and what is not given is counted, but for what it wrote in the instant its file was cut", async () => {
     for (const PRINTED of [40_000_000, 90_000_000]) {
       const jobs = newJobs();
       await bash.run({ command: `head -c ${PRINTED} /dev/zero | tr '\\0' 'x'; echo the end`, run_in_background: true }, ctx(jobs));
@@ -85,7 +88,9 @@ describe("nothing is lost in silence", () => {
       await until(() => jobs.list().at(-1)!.status !== "running", 20_000);
       const r = jobs.read(last(jobs))!;
       expect(r.output.endsWith("xthe end\n")).toBe(true);
-      expect(r.skipped + r.output.length).toBe(PRINTED + "the end\n".length);
+      const unaccounted = PRINTED + "the end\n".length - r.skipped - r.output.length;
+      expect(unaccounted).toBeGreaterThanOrEqual(0);
+      expect(unaccounted).toBeLessThan(WRITTEN_WHILE_CUT);
     }
   }, 30_000);
 
@@ -106,7 +111,10 @@ describe("nothing is lost in silence", () => {
     const received = async (asks: string): Promise<string> => {
       await bash.run({ command: `${asks} stty raw -echo; echo ready; cat -v`, interactive: true }, c);
       await bashOutput.run({ job_id: last(jobs), until: "ready" }, c);
-      return bashInput.run({ job_id: last(jobs), text: "a\nb" }, c);
+      let got = await bashInput.run({ job_id: last(jobs), text: "a\nb" }, c);
+      const whole = (): string => got.replace(STILL_RUNNING, "");
+      while (!whole().includes("^M")) got += await bashOutput.run({ job_id: last(jobs), wait: 1 }, c);
+      return whole();
     };
     expect(await received("printf '\\033[?2004h';")).toStartWith("^[[200~a\nb^[[201~^M");
     expect(await received("")).toStartWith("a\nb^M");

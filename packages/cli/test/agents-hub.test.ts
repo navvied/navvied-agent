@@ -266,7 +266,7 @@ describe("named agents in the hub", () => {
     await until(() => h.last("agents")?.items?.some((a: { name: string; on: boolean }) => a.name === "Mia" && a.on));
     expect(JSON.parse(readFileSync(join(dirname(h.agentsDir), "teams", "Rio", "team.json"), "utf8"))).toMatchObject({ leader: rio });
     await until(() => mock.requests.slice(before).some((r) => JSON.stringify(r.body.messages.at(-1)).includes("The Rio team is formed, led by Rio. Mia joined the Rio team.")));
-    expect(mock.requests.slice(before).filter((r) => JSON.stringify(r.body.messages).includes(h.work) && JSON.stringify(r.body.messages.at(-1)).includes("tool_call_id")).length).toBe(1);
+    expect(mock.requests.slice(before).filter((r) => JSON.stringify(r.body.messages).includes(JSON.stringify(h.work).slice(1, -1)) && JSON.stringify(r.body.messages.at(-1)).includes("tool_call_id")).length).toBe(1);
     await endHub(h.hub);
   }, 60_000);
 

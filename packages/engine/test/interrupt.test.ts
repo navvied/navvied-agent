@@ -214,11 +214,11 @@ describe("work that can not be cut goes on by itself", () => {
   test.skipIf(!Bun.which("python3"))("a script goes on with its calls, and a second one runs beside it", async () => {
     const r = rig((req, n) => {
       if (said(req).includes("work1 finished")) return { text: "all told" };
-      if (n === 0) return { calls: [{ name: "ExecuteCode", args: { code: "from navvied_tools import *\nimport os, time\nkept = 1\nprint('begun')\nwhile not os.path.exists('go'): time.sleep(0.02)\nwrite('late.txt', 'made late')\nprint(read('late.txt'))" } }] };
+      if (n === 0) return { calls: [{ name: "ExecuteCode", args: { code: "from navvied_tools import *\nimport os, time\nkept = 1\nprint('it has begun')\nwhile not os.path.exists('go'): time.sleep(0.02)\nwrite('late.txt', 'made late')\nprint(read('late.txt'))" } }] };
       return said(req).includes("hello") && n === 1 ? { calls: [{ name: "ExecuteCode", args: { code: "print('beside', 'kept' in globals())" } }] } : { text: "read it" };
     }, { tools: [...defaultTools().filter((t) => t.name !== "ExecuteCode"), executeCode], toolOn: () => true });
     r.send(prompt("count", { mode: "auto" }));
-    await r.when(() => r.of("tool").some((e) => e.live?.includes("begun")));
+    await r.when(() => r.of("tool").some((e) => e.live?.includes("has beg")));
     r.send(prompt("hello"));
     await soon(r, () => r.text().includes("read it"));
     expect(outputs(r).join("|")).toContain("beside False");

@@ -21,11 +21,13 @@ class FakeRunner implements TaskRunner {
   closed = false;
   hold = false;
   release: () => void = () => undefined;
+  #isHeld: () => void = () => undefined;
+  readonly held = new Promise<void>((done) => { this.#isHeld = done; });
   constructor(private answer: (job: RunJob) => RunResult = (j) => ({ state: "completed", text: `answer ${this.jobs.length} to ${j.peer}` })) {}
   async run(job: RunJob): Promise<RunResult> {
     this.jobs.push(job);
     job.progress("working ");
-    if (this.hold) await new Promise<void>((done) => { this.release = done; job.signal.addEventListener("abort", () => done(), { once: true }); });
+    if (this.hold) await new Promise<void>((done) => { this.release = done; job.signal.addEventListener("abort", () => done(), { once: true }); this.#isHeld(); });
     return this.answer(job);
   }
   drop(peer: string, context: string): void { this.dropped.push(`${peer}/${context}`); }
@@ -361,8 +363,10 @@ describe("asking a server of this kind with the client", () => {
     const runner = new FakeRunner();
     runner.hold = true;
     const t = boot({ runner });
-    setTimeout(() => runner.release(), 50);
-    const answer = await askPeer({ name: "laptop", url: `${t.server.url}/`, token: () => t.alice, timeoutMs: 5000 }, "go", undefined, { fetch, signal: new AbortController().signal, sleep: (ms) => new Promise((r) => setTimeout(r, Math.min(ms, 20))) });
+    const asked = askPeer({ name: "laptop", url: `${t.server.url}/`, token: () => t.alice, timeoutMs: 5000 }, "go", undefined, { fetch, signal: new AbortController().signal, sleep: (ms) => new Promise((r) => setTimeout(r, Math.min(ms, 20))) });
+    await runner.held;
+    runner.release();
+    const answer = await asked;
     expect(answer.state).toBe("completed");
   });
 
