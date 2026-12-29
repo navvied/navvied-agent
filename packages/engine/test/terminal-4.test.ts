@@ -77,7 +77,6 @@ describe("a program that prints without end does not fill the disk", () => {
 });
 
 const WRITTEN_WHILE_CUT = 65_536;
-const STILL_RUNNING = /\n?\[job\d+: still running\]\n?/g;
 
 describe("nothing is lost in silence", () => {
   test.if(POSIX)("a program that prints a lot and ends while the engine is busy: its end is given, and what is not given is counted, but for what it wrote in the instant its file was cut", async () => {
@@ -108,16 +107,16 @@ describe("nothing is lost in silence", () => {
 
   test.if(POSIX)("many lines go in as one paste when the program asks for that, and as typing when it does not", async () => {
     const jobs = newJobs(), c = ctx(jobs);
-    const received = async (asks: string): Promise<string> => {
-      await bash.run({ command: `${asks} stty raw -echo; echo ready; cat -v`, interactive: true }, c);
+    const received = async (asks: string, as: string): Promise<string> => {
+      const typed = join(dir, as), whatCame = (): string => (existsSync(typed) ? readFileSync(typed, "utf8") : "");
+      await bash.run({ command: `${asks} stty raw -echo; echo ready; cat > ${as}`, interactive: true }, c);
       await bashOutput.run({ job_id: last(jobs), until: "ready" }, c);
-      let got = await bashInput.run({ job_id: last(jobs), text: "a\nb" }, c);
-      const whole = (): string => got.replace(STILL_RUNNING, "");
-      while (!whole().includes("^M")) got += await bashOutput.run({ job_id: last(jobs), wait: 1 }, c);
-      return whole();
+      await bashInput.run({ job_id: last(jobs), text: "a\nb" }, c);
+      await until(() => whatCame().endsWith("\r"), 10_000);
+      return whatCame();
     };
-    expect(await received("printf '\\033[?2004h';")).toStartWith("^[[200~a\nb^[[201~^M");
-    expect(await received("")).toStartWith("a\nb^M");
+    expect(await received("printf '\\033[?2004h';", "pasted")).toBe("\x1b[200~a\nb\x1b[201~\r");
+    expect(await received("", "typed")).toBe("a\nb\r");
   }, 20_000);
 });
 
