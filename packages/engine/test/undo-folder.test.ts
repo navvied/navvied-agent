@@ -3,6 +3,7 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync,
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Checkpoints, forgetCheckpoints } from "../src/index.ts";
+import { FolderCopies } from "../src/folder-copies.ts";
 import { cleanupAll, prompt, rig, type Step } from "./helpers.ts";
 import { HOOK_MS, hook, removeTrees } from "../../protocol/test/support/cleanup.ts";
 
@@ -76,6 +77,12 @@ describe("undo in a folder without git", () => {
     c.add(cp, join(d, "f1.txt"));
     writeFileSync(join(d, "f1.txt"), "changed"); writeFileSync(join(d, "other.txt"), "the person's");
     expect(changesOf(c, cp.id)).toEqual(["revert f1.txt"]);
+  });
+
+  test("two changes of the same length within one step of the computer's clock are two states", () => {
+    const d = tmp(), copies = new FolderCopies(join(tmp(), "copies"), tmp());
+    const kept = Array.from({ length: 300 }, (_, i) => { put(d, "a.txt", String(1_000 + i)); return copies.whole(d)!; });
+    expect(kept.map((id) => copies.text(id, "a.txt"))).toEqual(kept.map((_, i) => String(1_000 + i)));
   });
 
   test("the copies are readable by the person only, are kept once, go with the points that used them, and go with the conversation", () => {

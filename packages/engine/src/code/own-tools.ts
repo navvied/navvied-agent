@@ -21,14 +21,16 @@ const TOOLS: Readonly<Record<string, readonly Tool[]>> = {
   ".swift": [{ program: "swiftc", args: ["-parse", "-"], line: /:(\d+):\d+: error: (.+)/ }],
 };
 
-const read = (tool: Tool, program: string, text: string): Promise<string | undefined> => new Promise((resolve) => {
+type Verdict = { fault: string } | "good" | "no answer";
+
+const read = (tool: Tool, program: string, text: string): Promise<Verdict> => new Promise((resolve) => {
   const child = spawn(program, tool.args, { cwd: tmpdir(), env: ChildEnv.scrubbed(), stdio: ["pipe", "ignore", "pipe"], windowsHide: true });
   let said = "";
-  const timer = setTimeout(() => { child.kill("SIGKILL"); resolve(undefined); }, ANSWER_MS);
+  const timer = setTimeout(() => { child.kill("SIGKILL"); resolve("no answer"); }, ANSWER_MS);
   child.stderr.on("data", (b: Buffer) => { said = (said + b.toString("utf8")).slice(0, KEPT_CHARS); });
   child.stdin.on("error", () => undefined);
-  child.on("error", () => { clearTimeout(timer); resolve(undefined); });
-  child.on("close", (code) => { clearTimeout(timer); resolve(code ? said : undefined); });
+  child.on("error", () => { clearTimeout(timer); resolve("no answer"); });
+  child.on("close", (code) => { clearTimeout(timer); resolve(code === 0 ? "good" : code === null ? "no answer" : { fault: said }); });
   child.stdin.end(text);
 });
 
@@ -39,10 +41,12 @@ export async function brokenForItsLanguage(file: string, before: string, after: 
   for (const tool of TOOLS[extname(file).toLowerCase()] ?? []) {
     const program = Bun.which(tool.program, { PATH: process.env.PATH ?? "" });
     if (!program) continue;
-    const said = await read(tool, program, after);
-    if (said === undefined) return "";
-    const m = tool.line.exec(said);
-    if (!m || (before.trim() && await read(tool, program, before) !== undefined)) return "";
+    const now = await read(tool, program, after);
+    if (now === "good") return "";
+    const then = now !== "no answer" && before.trim() ? await read(tool, program, before) : "good";
+    if (now === "no answer" || then === "no answer") break;
+    const m = tool.line.exec(now.fault);
+    if (!m || then !== "good") return "";
     const [line, message] = /^\d+$/.test(m[1]!) ? [m[1], m[2]] : [m[2], m[1]];
     return broken(file, before, line!, message!);
   }

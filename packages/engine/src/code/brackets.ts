@@ -11,12 +11,13 @@ const FAMILIES: Readonly<Record<string, Family>> = {
   ".cs": { ...SLASHED, quotes: ['"'] }, ".kt": { ...SLASHED, quotes: ['"""', '"'], nested: true }, ".kts": { ...SLASHED, quotes: ['"""', '"'], nested: true },
   ".scala": { ...SLASHED, quotes: ['"""', '"'], nested: true }, ".swift": { ...SLASHED, quotes: ['"""', '"'], nested: true }, ".dart": { ...SLASHED, quotes: ["'''", '"""', "'", '"'] },
   ".go": { ...SLASHED, quotes: ["`", '"'] }, ".rs": { ...SLASHED, quotes: ['"'], nested: true, overLines: true }, ".zig": { line: "//", quotes: ['"'] }, ".proto": { ...SLASHED, quotes: ['"', "'"] },
+  ".py": { line: "#", quotes: ['"""', "'''", '"', "'"] },
   ".css": { line: "", block: ["/*", "*/"], quotes: ['"', "'"] }, ".tf": { ...SLASHED, quotes: ['"'] }, ".sol": { ...SLASHED, quotes: ['"', "'"] },
 };
 const CLOSES: Readonly<Record<string, string>> = { ")": "(", "]": "[", "}": "{" };
 const OPENS = new Set(Object.values(CLOSES));
 const BEYOND_THE_SCAN: Readonly<Record<string, RegExp>> = {
-  ".cs": /\$"|@"|"""/, ".cc": /R"/, ".cpp": /R"/, ".cxx": /R"/, ".hpp": /R"/, ".hh": /R"/, ".rs": /\br#*"/, ".swift": /\\\(|#"/, ".dart": /\$\{|\br['"]/, ".kt": /\$\{/, ".kts": /\$\{/, ".scala": /\$\{/, ".tf": /\$\{|<</, ".zig": /\\\\/,
+  ".py": /\b[a-zA-Z]?[fFtT][a-zA-Z]?["']/, ".cs": /\$"|@"|"""/, ".cc": /R"/, ".cpp": /R"/, ".cxx": /R"/, ".hpp": /R"/, ".hh": /R"/, ".rs": /\br#*"/, ".swift": /\\\(|#"/, ".dart": /\$\{|\br['"]/, ".kt": /\$\{/, ".kts": /\$\{/, ".scala": /\$\{/, ".tf": /\$\{|<</, ".zig": /\\\\/,
 };
 const CONDITIONAL = /^\s*#\s*(?:if|el)/m;
 const ONE_LETTER = /'(?:\\(?:u\{?[0-9a-fA-F]+\}?|x[0-9a-fA-F]+|[0-7]+|.)|[^'\\\n])'/uy;

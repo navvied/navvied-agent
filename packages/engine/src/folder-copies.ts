@@ -13,6 +13,8 @@ export interface Compared { changes: FileChange[]; large: string[] }
 interface Kept { whole: boolean; files: Record<string, string> }
 interface Found { size: number; key: string }
 
+const CLOCK_STEP_MS = 2_000;
+
 const FILES_MAX = 2_000;
 const FOLDERS_MAX = 2_000;
 const BYTES_MAX = 32_000_000;
@@ -29,7 +31,9 @@ const walked = (rel: string): boolean => !rel.split(sep).some((part) => NOT_WALK
 function found(path: string): Found | undefined {
   try {
     const s = lstatSync(path, { bigint: true });
-    return s.isFile() ? { size: Number(s.size), key: Bun.hash(`${path}\0${s.size}\0${s.mtimeNs}\0${s.ctimeNs}\0${s.ino}`).toString(36) } : undefined;
+    if (!s.isFile()) return undefined;
+    const size = Number(s.size), changed = Math.max(Number(s.mtimeMs), Number(s.ctimeMs)), mayChangeUnseen = Date.now() - changed < CLOCK_STEP_MS && size <= BYTES_MAX;
+    return { size, key: Bun.hash(`${path}\0${s.size}\0${s.mtimeNs}\0${s.ctimeNs}\0${s.ino}\0${mayChangeUnseen ? Bun.hash(readFileSync(path)) : ""}`).toString(36) };
   } catch { return undefined; }
 }
 

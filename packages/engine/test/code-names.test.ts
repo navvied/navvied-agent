@@ -100,3 +100,13 @@ test.skipIf(!Bun.which("python3") || !Bun.which("bash"))("a change that breaks a
   expect(await code.changed(py, "def f(:\n", "def f(:\n\n")).toBe("");
   expect(await code.changed(sh, "echo hi\n", "if true; then\necho hi\n")).toContain("a.sh is broken at line");
 });
+
+test.skipIf(process.platform === "win32")("a language's own tool that gives no answer is not taken for a good file: the check that is built in judges it", async () => {
+  const d = fresh(), before = process.env.PATH;
+  writeFileSync(join(d, "python3"), "#!/bin/sh\nkill -9 $$\n", { mode: 0o755 });
+  process.env.PATH = `${d}:${before}`;
+  try {
+    expect(await sense(d).changed(join(d, "a.py"), "x = 1\n", "x = 1\ndef f(:\n")).toContain("a.py is broken at line 2");
+    expect(await sense(d).changed(join(d, "a.py"), "x = 1\n", "x = 2\n")).toBe("");
+  } finally { process.env.PATH = before; }
+});
