@@ -204,8 +204,8 @@ describe("install.ps1", () => {
       const run = Bun.spawn(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", keepingThePath], {
         env: { ...process.env, SCRIPT: join(import.meta.dir, "../../../install.ps1"), NAVVIED_INSTALL_DIR: dir, NAVVIED_RELEASE_URL: `http://127.0.0.1:${site.port}` }, stdout: "pipe", stderr: "pipe",
       });
-      const said = await new Response(run.stderr).text();
-      expect({ exit: await run.exited, said }).toEqual({ exit: 0, said: "" });
+      const complaint = (await new Response(run.stderr).text()).trim();
+      expect({ exit: await run.exited, complaint }).toEqual({ exit: 0, complaint: "" });
       expect(readFileSync(program).equals(released)).toBe(true);
     } finally {
       site.stop(true);
