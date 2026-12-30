@@ -6,7 +6,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { main } from "../src/main.ts";
 import { loadTasks, parseAdapter, runTask, startMeter, startMock, type Behaviour, type Meter, type Mock, type Task } from "../src/index.ts";
 import { HOOK_MS, hook, removeTree } from "../../protocol/test/support/cleanup.ts";
-import { NOT_SMALL_CHARS, NOT_SMALL_TOOLS, PATH_ROOM } from "./support/weights.ts";
+import { NOT_SMALL_CHARS, NOT_SMALL_TOOLS, NAMES_ROOM } from "./support/weights.ts";
 
 
 const TASKS = join(import.meta.dir, "../tasks");
@@ -58,7 +58,7 @@ describe("how heavy the first request is", () => {
     const fresh = join(home, "fresh");
     const r = await run(pick("fix-off-by-one"), "oracle", { ...world, HOME: fresh, XDG_STATE_HOME: fresh, XDG_CONFIG_HOME: fresh });
     expect(r.prompt!.tools).toBeLessThanOrEqual(NOT_SMALL_TOOLS);
-    expect(r.prompt!.systemChars + r.prompt!.contextChars + r.prompt!.toolChars).toBeLessThanOrEqual(NOT_SMALL_CHARS + PATH_ROOM);
+    expect(r.prompt!.systemChars + r.prompt!.contextChars + r.prompt!.toolChars).toBeLessThanOrEqual(NOT_SMALL_CHARS + NAMES_ROOM);
   }, 60_000);
 });
 
