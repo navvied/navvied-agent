@@ -1,4 +1,4 @@
-import { fetchModel, hostOf, type ModelWait, retryAfterMs } from "./net.ts";
+import { fetchModel, hostOf, type ModelWait, limitOverMs } from "./net.ts";
 import { parseLenient } from "../lenient-json.ts";
 import type { Message, ModelReply, ModelRequest, Provider, StreamHandlers, ToolCall } from "../types.ts";
 import { EmptyAnswer, ProviderError } from "./provider-error.ts";
@@ -45,7 +45,7 @@ export class OllamaProvider implements Provider {
     const text = await res.text().catch(() => "");
     let detail = text.slice(0, 400);
     try { detail = (JSON.parse(text) as { error?: string }).error ?? detail; } catch {}
-    throw new ProviderError(`the model server answered ${res.status}${detail ? `: ${detail}` : ""}`, res.status, retryAfterMs(res));
+    throw new ProviderError(`the model server answered ${res.status}${detail ? `: ${detail}` : ""}`, res.status, limitOverMs(res, text));
   }
 
   async stream(req: ModelRequest, signal: AbortSignal, on: StreamHandlers): Promise<ModelReply> {

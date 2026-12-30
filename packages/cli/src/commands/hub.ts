@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { flushed, STATE_WORDS, bunSpawn, homeFrom, projectRootOf } from "@navvied/engine";
+import { FileWriters, flushed, STATE_WORDS, bunSpawn, homeFrom, projectRootOf } from "@navvied/engine";
 import { A_DEVICE_MAY_KEEP, ACCOUNT_UNREACHED_SAID, EventEncoder, FROM_NOW, KEPT_HERE_SAID, NEW_DEVICE_TITLE, reordered, SHOWN_ONLY_HERE, createsLastingAccess, isModelStep, newDeviceSaid, parseCommand, partsToSend, requestIdOf, withRequestId, type AgentModelInfo, type Command, type ComputerNoticeKind, type EngineEvent, type HistoryItem, type PermMode, type PromptCommand, type ComputerPermissionId, type ComputerState, type ScheduleInfo, type SearchHit, type SessionInfo, type SessionKind, type DeviceChoice, type ExportFormat, type StoppedBy } from "@navvied/protocol";
 import { historyOf, MediaShelf, type ComputerHelper } from "@navvied/engine";
 import { memoryAt, pageCommand } from "../page-commands.ts";
@@ -39,7 +39,8 @@ import { exportConversation } from "../conversation-export.ts";
 import { importSessions, importableSessions, type Keeper } from "../conversation-import.ts";
 import { ONLY_ON_A_COMPUTER, baseOf, entryName, headersOf, listModels, mergeSaved, modelEntryOf, reportOf, type ListedRoute } from "../providers.ts";
 import { refreshHosted } from "../hosted-refresh.ts";
-import { openTurnsDir, deskNotesPath, placesPath, stateDir, copiesDir, copiesPath, rememberBashPattern, accountPath, devicesPath, mcpAuthPath, hostedModelsPath, chatFilesDir, chatSessionsDir, configPath, computerKeyPath, foldersPath, localDir, loadConfig, runsInCloud, saveEndpoint, removeModel, saveModel, saveProvider, pluginStatePath, skillLedgerPath, userSkillsDir, terminalStatePath, sandboxStatePath, toolUsagePath, draftsPath, checkpointsDir, scheduledDir, schedulesPath, sessionsDir, personalFolder, type ResolvedModel } from "../config.ts";
+import { keepSentFile } from "../sent-file.ts";
+import { attachmentsDir, openTurnsDir, deskNotesPath, placesPath, stateDir, copiesDir, copiesPath, rememberBashPattern, accountPath, devicesPath, mcpAuthPath, hostedModelsPath, chatFilesDir, chatSessionsDir, configPath, computerKeyPath, foldersPath, localDir, loadConfig, runsInCloud, saveEndpoint, removeModel, saveModel, saveProvider, pluginStatePath, skillLedgerPath, userSkillsDir, terminalStatePath, sandboxStatePath, toolUsagePath, draftsPath, checkpointsDir, scheduledDir, schedulesPath, sessionsDir, personalFolder, type ResolvedModel } from "../config.ts";
 import { SearchIndex } from "../search-index.ts";
 import { DEFAULT_SERVER, readAccount, type Account } from "../account.ts";
 import { DEFAULT_SITE } from "./web.ts";
@@ -174,7 +175,10 @@ interface Lane extends Kept {
   starting: boolean;
   cancelOnTake?: StoppedBy | undefined;
   turnedOff?: true;
-  asking: boolean;
+  asks: Map<string, { what: "approval" | "question"; title: string }>;
+  limitUntil?: number;
+  goesOn?: string;
+  woken?: true;
   engineModels?: Set<string>;
   engineCaps?: Extract<EngineEvent, { ev: "caps" }>;
   switchTo?: string;
@@ -304,7 +308,7 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
     try { return basename(copy?.folder ?? lane.created?.cwd ?? resolve(lane.options.cwd ?? process.cwd())) || undefined; } catch { return undefined; }
   };
   const startLane = (kind: SessionKind, own: Options): Lane => {
-    const lane: Lane = { ...keptOf(kind), options: own, error: "", running: false, starting: false, asking: false, turn: [], said: [], writing: new Map(), journal: undefined as never, lost: 0, handed: new Map() };
+    const lane: Lane = { ...keptOf(kind), options: own, error: "", running: false, starting: false, asks: new Map(), turn: [], said: [], writing: new Map(), journal: undefined as never, lost: 0, handed: new Map() };
     lane.journal = lane.conversations.journal(() => projectOf(lane));
     lanes.add(lane);
     return lane;
@@ -596,7 +600,7 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
     followHanded(lane, e);
     if (e.ev === "caps" && lane.running) noteOpenTurn(lane); else if (e.ev === "done") { if (helpersOf(lane)) noteOpenTurn(lane); else turnOver(lane); }
     if (lane.running) keep(lane.turn, e, MOST_TURN_EVENTS);
-    if (e.ev === "approval" || e.ev === "question") lane.asking = true; else if (e.ev === "settled" || e.ev === "tool" || e.ev === "done") lane.asking = false;
+    if (e.ev === "approval") lane.asks.set(e.id, { what: "approval", title: e.title }); else if (e.ev === "question") lane.asks.set(e.id, { what: "question", title: e.questions[0]?.question ?? "" }); else if (e.ev === "settled") lane.asks.delete(e.id); else if (e.ev === "done") lane.asks.clear();
     if (isModelStep(e) && e.ev === "tool" && e.status === "running") toolUsage.add(e.name);
     noteFiles(lane, e);
   };
@@ -613,6 +617,16 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
     lane.switchTo = undefined;
     queueMicrotask(() => { if (lane.running) lane.switchTo = model; else switchModel(lane, model)?.catch(logFailure); });
   };
+  const SPEAKS: ReadonlySet<EngineEvent["ev"]> = new Set(["text", "thought", "tool", "taken", "done"]);
+  const tellStanding = (lane: Lane, e: EngineEvent): void => {
+    const id = lane.kind === "agent" ? idOf(lane) : undefined;
+    if (!id) return;
+    if (e.ev === "taken" && e.woke) lane.woken = true;
+    if (e.ev === "user" && !e.from) { if (lane.goesOn === e.qid) desk.goesOn(id); else desk.personWrote(id); delete lane.goesOn; }
+    if (e.ev === "approval" || e.ev === "question" || e.ev === "settled") { const asks = [...lane.asks.values()][0]; desk.waitsForPerson(id, asks?.what, asks?.title, windowsOn(lane).length > 0); }
+    if (e.ev === "retry" && e.of === 1) { lane.limitUntil = Date.now() + e.inSeconds * 1000; desk.limited(id, lane.limitUntil); }
+    else if (lane.limitUntil !== undefined && SPEAKS.has(e.ev)) { delete lane.limitUntil; desk.limited(id, undefined); }
+  };
   const sayIn = (lane: Lane, event: EngineEvent): void => {
     const followed = followedIn(lane), answered = event.ev === "done" && followed ? lastAnswer(lane.turn) : undefined;
     const e: EngineEvent = event.ev === "loaded" && event.items ? { ...event, items: withQids(event.items, lane.journal.items(event.id)) } : event;
@@ -621,6 +635,7 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
     if (followed && e.ev === "taken") desk.turnTook(followed, [e.qid]);
     if (followed && e.ev === "dropped") { if (e.unread) desk.leftUnread(followed, e.qids); else desk.turnTook(followed, e.qids); }
     follow(lane, e);
+    tellStanding(lane, e);
     if (lane.running && (e.ev === "taken" || e.ev === "session")) keepModel(lane, lane.created?.engine.sessionId, modelOn(lane));
     if (e.ev === "done") ended(lane);
     const said: EngineEvent = e.ev === "caps" ? withAbilities(lane, e) : e.ev === "loaded" ? { ev: "loaded", id: e.id, ...lane.journal.page(e.id) } : e;
@@ -633,11 +648,15 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
     if (e.ev === "taken" && lane.created) tellSessions(lane);
     tellBackground();
     if (e.ev === "done") letGo(lane);
+    if (event.ev === "done" && event.stop === "cancelled" && lane.created && lane.kind === "agent" && idOf(lane)) desk.turnStopped(idOf(lane)!);
+    const woken = event.ev === "done" && lane.woken === true ? idOf(lane) : undefined, news = woken ? lastAnswer(lane.turn) : "";
+    if (event.ev === "done") delete lane.woken;
     if (answered !== undefined && followed) desk.turnEnded(followed, answered, event.ev === "done" ? turnFailure(lane.turn, event.stop, answered) : undefined, event.ev === "done" && event.stop === "cancelled");
+    if (woken && lane.kind === "agent") desk.commandEnded(woken, news);
     if ((e.ev === "taken" || e.ev === "done") && idOf(lane)) desk.turnChanged(idOf(lane)!, e.ev === "done");
   };
   const backgroundFor = (c: Client): { id: string; kind?: "chat"; state: "approval" | "working" }[] => [...lanes].filter((l) => (l.running || helpersOf(l) > 0) && idOf(l) && laneOf(c, l.kind) !== l)
-    .map((l) => ({ id: idOf(l)!, ...(l.kind === "chat" ? { kind: "chat" as const } : {}), state: l.asking ? "approval" as const : "working" as const }));
+    .map((l) => ({ id: idOf(l)!, ...(l.kind === "chat" ? { kind: "chat" as const } : {}), state: l.asks.size ? "approval" as const : "working" as const }));
   const NOTHING_IN_THE_BACKGROUND = "[]";
   const toldBackground = new Map<Client, string>();
   const tellBackgroundTo = (c: Client): void => {
@@ -698,9 +717,10 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
   };
   const tellSessions = (lane: Lane, archived = false): void => { desk.conversationsChanged(); orSaid(lane, () => { say(lane, sessionsPage(lane, archived)); }); };
   const programTools = new ToolDesk();
+  const writers = new FileWriters((conversation) => desk.find(conversation)?.name);
   const engineFor = (lane: Lane, earlier?: string): ReturnType<typeof createEngine> => {
     const owner = {};
-    return asked.exit(() => createEngine(lane.options, { ...io, env: envOf(lane) }, (e) => { sayIn(lane, e); }, { ...(lane.launch ? { launchedFrom: lane.launch.env } : {}), wake: true, backgroundChanged: () => { backgroundChanged(lane); }, shelf, originBook, programTools, computer: () => computerPort?.helper?.(owner), conversations: lane.conversations, tasks: runner, ...(localVision ? { localVision } : {}), schedulesChanged: () => { tellSchedules(); }, attended: () => answering.size > 0, ...(earlier ? { earlier } : {}), colleague: colleagueOf(lane) }));
+    return asked.exit(() => createEngine(lane.options, { ...io, env: envOf(lane) }, (e) => { sayIn(lane, e); }, { ...(lane.launch ? { launchedFrom: lane.launch.env } : {}), wake: true, backgroundChanged: () => { backgroundChanged(lane); }, shelf, originBook, writers, programTools, computer: () => computerPort?.helper?.(owner), conversations: lane.conversations, tasks: runner, ...(localVision ? { localVision } : {}), schedulesChanged: () => { tellSchedules(); }, attended: () => answering.size > 0, ...(earlier ? { earlier } : {}), colleague: colleagueOf(lane) }));
   };
 
   const colleagueOf = (lane: Lane): Colleague => {
@@ -727,12 +747,12 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
   const main = (): Lane => laneFor(primary);
   const agentProfiles = new AgentProfiles(join(personalFolder(io.env, options.config), AGENTS_FOLDER));
   const teamBook = new TeamBook(join(personalFolder(io.env, options.config), TEAMS_FOLDER));
-  const promptLane = (lane: Lane, text: string, how: Pick<PromptCommand, "mode" | "effort" | "from" | "qid"> = {}): void => {
+  const promptLane = (lane: Lane, text: string, how: Pick<PromptCommand, "mode" | "effort" | "from" | "qid" | "note" | "continues"> = {}): void => {
     const prompt = { cmd: "prompt" as const, text, qid: randomUUID(), ...how };
     if (!connect(lane)) return;
     if (!isAnsweringNow(lane)) start(lane, { prompt }); else hand(lane, prompt);
   };
-  const cancelTurnOf = (lane: Lane, by: StoppedBy = "person"): void => { if (lane.running) lane.created?.engine.handle({ cmd: "cancel", by }); else if (lane.starting) lane.cancelOnTake = by; };
+  const cancelTurnOf = (lane: Lane, by: StoppedBy = "person"): void => { if (lane.running || helpersOf(lane)) lane.created?.engine.handle({ cmd: "cancel", by }); if (lane.starting) lane.cancelOnTake = by; };
   const titleIn = (lane: Kept & { journal?: Journal }, id: string): string | undefined => {
     const named = lane.meta.read().titles[id], kept = lane.journal?.items(id);
     if (named) return named;
@@ -754,12 +774,16 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
     };
     ready();
     return {
-      prompt: ({ text, qid, from, mode }) => {
+      prompt: ({ text, qid, note, continues, from, mode }) => {
         const lane = ready();
-        if ("journal" in lane) promptLane(lane, text, { qid, ...(mode === "plan" ? { mode } : mode && lane.options.colleague === id && !windowsOn(lane).length ? { mode: lane.options.mode ?? "auto" } : {}), from });
+        if ("journal" in lane) promptLane(lane, note && lane.created?.program ? `${text}\n\n${note}` : text, { qid, ...(note && !lane.created?.program ? { note } : {}), ...(continues ? { continues } : {}), ...(mode === "plan" ? { mode } : mode && lane.options.colleague === id && !windowsOn(lane).length ? { mode: lane.options.mode ?? "auto" } : {}), from });
         else queueMicrotask(() => { desk.leftUnread(id, [qid]); desk.turnEnded(id, "", lane.error); });
       },
       busy: () => lanesWith("agent", id).some(isAnsweringNow),
+      cancel: (by) => { for (const lane of lanesWith("agent", id)) cancelTurnOf(lane, by); },
+      unsend: (qid) => { for (const lane of lanesWith("agent", id)) lane.created?.engine.handle({ cmd: "unsend", qid, by: "sender" }); },
+      helpers: () => lanesWith("agent", id).flatMap((lane) => lane.created?.engine.apart ?? []),
+      commands: () => lanesWith("agent", id).reduce((all, lane) => all + (lane.created?.engine.background.commands ?? 0), 0),
       stop: (cancelTurn, by) => {
         following.delete(id);
         for (const lane of lanesWith("agent", id)) {
@@ -802,6 +826,7 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
     ...(hubOptions.engine ? { book: new DeskBook(deskNotesPath(io.env), (what, error) => noted(what, error)) } : {}),
     memory: (conversation) => memoryPathsFor(resolve(main().options.cwd ?? process.cwd()), personalFolder(io.env, options.config), conversation),
     models: () => agentModels(),
+    keepFile: (agent, name, data) => keepSentFile(join(attachmentsDir(io.env), agent), name, data),
     away: awayAgents({
       computers: () => computers(),
       here: () => savedComputerId(computerKeyPath(io.env)),
@@ -819,7 +844,8 @@ export function createHub(options: Options, io: IO, hubOptions: HubOptions = {})
     lane.crashes = crashes;
     if (!connect(lane)) { lanes.delete(lane); openTurns?.end(turn); return; }
     if (!goesOn) return;
-    start(lane, { prompt: { cmd: "prompt", text: GO_ON, qid: randomUUID(), writer: "model", ...(mode ? { mode } : {}) }, ...(origins[0] ? { origin: origins[0] } : {}) });
+    lane.goesOn = randomUUID();
+    start(lane, { prompt: { cmd: "prompt", text: GO_ON, qid: lane.goesOn, writer: "model", ...(mode ? { mode } : {}) }, ...(origins[0] ? { origin: origins[0] } : {}) });
   };
   const takeUpWaiting = ({ id, kind, folder, config, items }: WaitingMessages): void => {
     const allowed = keptOf(kind).meta.read().removed.includes(id) ? [] : items.filter((w) => originBook.allows(w.grant ? [w.grant] : []));

@@ -30,7 +30,10 @@ try {
 
   New-Item -ItemType Directory -Force -Path $dir | Out-Null
   $target = Join-Path $dir "navvied.exe"
-  if (Test-Path $target) { Move-Item -Force $target "$target.old" -ErrorAction SilentlyContinue }
+  Get-ChildItem -Path $dir -Filter "navvied.exe.old*" | Remove-Item -Force -ErrorAction SilentlyContinue
+  $aside = "$target.old"
+  if (Test-Path $aside) { $aside = "$aside.$([DateTime]::UtcNow.Ticks)" }
+  if (Test-Path $target) { Move-Item $target $aside }
   Copy-Item (Join-Path $tmp $asset) $target -Force
 } finally {
   Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue

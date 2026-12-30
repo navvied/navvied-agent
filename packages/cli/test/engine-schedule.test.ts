@@ -6,7 +6,7 @@ import { createHub, type Hub } from "../src/commands/hub.ts";
 import { scheduledDir, schedulesPath } from "../src/config.ts";
 import { DeviceStore } from "../src/devices.ts";
 import { ScheduleStore, type Job } from "../src/schedules.ts";
-import { fakeIO, remove, startMockModel, tempDir, until } from "./helpers.ts";
+import { fakeIO, remove, startMockModel, tempDir, until, isStray, refuseStray } from "./helpers.ts";
 
 const HOUR = 3_600_000;
 let mock: ReturnType<typeof startMockModel>;
@@ -116,6 +116,7 @@ describe("a task runs as a conversation of its own", () => {
     const p = place();
     const told: string[] = [];
     const model = Bun.serve({ port: 0, async fetch(req) {
+      if (isStray(req)) return refuseStray();
       const body = await req.json() as { stream?: boolean; messages: { role: string; content?: unknown }[] };
       const last = body.messages.at(-1)!;
       if (last.role === "tool") told.push(String(last.content));

@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { NOBODY_ANSWERS } from "../src/questions.ts";
+import { ALREADY_ANSWERED, NOBODY_ANSWERS } from "../src/questions.ts";
 import { HOOK_MS, cleanupAll, prompt, rig, until } from "./helpers.ts";
 import type { ModelRequest } from "../src/types.ts";
 
@@ -41,6 +41,16 @@ describe("AskUserQuestion", () => {
     r.cleanup();
   });
 
+  test("with nobody to answer, an agent that works for another is sent to that one instead of guessing", async () => {
+    const r = rig(asking({ questions: [{ question: "Which colour?", choices: ["red"] }] }), { colleagues: { act: () => "", asker: () => "Rio" } });
+    await r.turn(prompt("go"));
+    const told = toolResults(r.provider.requests.at(-1)!)[0]!;
+    expect(told).toContain('Agents {"action":"message","to":"Rio","text":"Which colour?"}');
+    expect(told).not.toContain("assumed");
+    expect(r.provider.requests).toHaveLength(2);
+    r.cleanup();
+  });
+
   test("a helper cannot ask: the tool is not offered to it", async () => {
     const seen: ModelRequest[] = [];
     const r = rig((req) => {
@@ -73,13 +83,23 @@ describe("AskUserQuestion", () => {
     r.cleanup();
   });
 
-  test("a page cannot make the model ask without end: three questions a turn", async () => {
-    const r = rig((req) => (toolResults(req).length >= 4 ? { text: "end" } : { calls: [{ name: "AskUserQuestion", args: { questions: [{ question: `q${toolResults(req).length}?` }] } }] }), { attended: () => true });
+  test("every new question is shown, however many; one already answered in this turn gives its answer and is not asked again", async () => {
+    const same = { question: "Which colour?", choices: ["red", "blue"] }, asks = [[{ question: "q1?" }], [{ question: "q2?" }], [{ question: "q3?" }], [{ question: "q4?" }], [same], [{ ...same, question: " which  COLOUR? " }], [same, { question: "q5?" }]];
+    const r = rig((req) => { const at = toolResults(req).length; return at < asks.length ? { calls: [{ name: "AskUserQuestion", args: { questions: asks[at] } }] } : { text: "end" }; }, { attended: () => true });
     r.send(prompt("go"));
-    for (let i = 1; i <= 3; i++) { await until(() => r.of("question").length === i); r.send({ cmd: "answer", id: r.of("question")[i - 1]!.id, answers: [["yes"]] }); }
+    for (let i = 1; i <= 6; i++) { await r.when(() => r.of("question").length === i); r.send({ cmd: "answer", id: r.of("question")[i - 1]!.id, answers: [["blue"]] }); }
     await r.engine.idle();
-    expect(r.of("question")).toHaveLength(3);
-    expect(toolResults(r.provider.requests.at(-1)!)[3]).toStartWith("You have asked enough");
+    expect(r.of("question").map((q) => q.questions.map((x) => x.question))).toEqual([["q1?"], ["q2?"], ["q3?"], ["q4?"], ["Which colour?"], ["q5?"]]);
+    const read = toolResults(r.provider.requests.at(-1)!);
+    expect(read[5]).toBe(`${ALREADY_ANSWERED}\nwhich  COLOUR? -> "blue"`);
+    expect(read[6]).toBe('Which colour? -> "blue"\nq5? -> "blue"');
+    r.cleanup();
+  });
+
+  test("a new turn may ask the same again", async () => {
+    const r = rig((req) => (req.messages.at(-1)?.role === "tool" ? { text: "ok" } : { calls: [{ name: "AskUserQuestion", args: { questions: [{ question: "Which colour?" }] } }] }), { attended: () => true });
+    for (const n of [1, 2]) { r.send(prompt("paint")); await r.when(() => r.of("question").length === n); r.send({ cmd: "answer", id: r.of("question").at(-1)!.id, answers: [["red"]] }); await r.engine.idle(); }
+    expect(r.of("question")).toHaveLength(2);
     r.cleanup();
   });
 

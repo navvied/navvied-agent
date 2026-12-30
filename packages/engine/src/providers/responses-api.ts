@@ -5,7 +5,7 @@ import { strictArguments } from "../lenient-json.ts";
 import { EmptyAnswer, ProviderError } from "./provider-error.ts";
 import { sseData } from "./sse.ts";
 import { cacheCounts } from "./cache-usage.ts";
-import { fetchModel, hostOf, type ModelWait, retryAfterMs, statusOfKind } from "./net.ts";
+import { fetchModel, hostOf, type ModelWait, limitOverMs, statusOfKind } from "./net.ts";
 
 
 export interface ResponsesApiConfig {
@@ -58,7 +58,7 @@ export class ResponsesApiProvider implements Provider {
     const text = await res.text().catch(() => "");
     let detail = text.slice(0, 400);
     try { detail = (JSON.parse(text) as { error?: { message?: string } }).error?.message ?? detail; } catch {}
-    throw new ProviderError(`the model endpoint answered ${res.status}${detail ? `: ${detail}` : ""}`, res.status, retryAfterMs(res));
+    throw new ProviderError(`the model endpoint answered ${res.status}${detail ? `: ${detail}` : ""}`, res.status, limitOverMs(res, text));
   }
 
   async stream(req: ModelRequest, signal: AbortSignal, on: StreamHandlers): Promise<ModelReply> {

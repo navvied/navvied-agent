@@ -24,17 +24,23 @@ const never = (_what: string, error: unknown): void => { throw error; };
 
 function desk(dir: string, o: { away?: Away; now?: () => number; retryMs?: readonly number[] } = {}) {
   const profiles = new AgentProfiles(join(dir, "agents")), conversations: Conversation[] = PEOPLE.map((title) => ({ id: idOf(title), title }));
-  const handed: (Handed & { to: string })[] = [], busy = new Set<string>(), toPerson: string[] = [], said: EngineEvent[] = [], watched: string[][] = [];
+  const handed: (Handed & { to: string })[] = [], busy = new Set<string>(), queued = new Map<string, string[]>(), toPerson: string[] = [], said: EngineEvent[] = [], watched: string[][] = [];
   const at = new AgentDesk({
     profiles, teams: new TeamBook(join(dir, "teams")), conversations: () => conversations, say: (e) => { said.push(e); }, noted: never, stateRetryMs: o.retryMs ?? [], watch: (computers) => { watched.push([...computers]); },
     book: new DeskBook(join(dir, "under-way.json"), never), ...(o.away ? { away: o.away } : {}), ...(o.now ? { now: o.now } : {}),
-    host: { start: (a) => ({ prompt: (m) => { handed.push({ ...m, to: a.name }); if (!busy.has(a.name)) { busy.add(a.name); at.turnTook(a.id, [m.qid]); } }, stop: () => { busy.delete(a.name); }, busy: () => busy.has(a.name) }), toPerson: (text) => { toPerson.push(text); } },
+    host: { start: (a) => ({ prompt: (m) => { handed.push({ ...m, to: a.name }); if (busy.has(a.name)) { queued.set(a.name, [...queued.get(a.name) ?? [], m.qid]); return; } busy.add(a.name); at.turnTook(a.id, [m.qid]); }, stop: () => { busy.delete(a.name); }, busy: () => busy.has(a.name) }), toPerson: (text) => { toPerson.push(text); } },
   });
   const act = (name: string, r: Parameters<ReturnType<AgentDesk["controlFor"]>["act"]>[0]) => at.controlFor({ id: idOf(name), person: false }).act(r);
   return {
     at, handed, toPerson, said, watched, profiles, act,
     message: (from: string, to: string, text: string) => act(from, { action: "message", to, text }),
-    end: (name: string, text: string) => { busy.delete(name); at.turnEnded(idOf(name), text); },
+    end: (name: string, text: string) => {
+      const next = queued.get(name) ?? [];
+      queued.delete(name);
+      if (!next.length) busy.delete(name);
+      at.turnEnded(idOf(name), text);
+      if (next.length) at.turnTook(idOf(name), next);
+    },
     texts: (name: string) => handed.filter((h) => h.to === name).map((h) => h.text),
   };
 }
@@ -45,10 +51,10 @@ describe("a crash loses no message between agents", () => {
     const dir = place(), first = desk(dir);
     first.message("Ken", "Mia", "count the files");
     first.message("Rio", "Mia", "check the links");
-    expect(first.texts("Mia")).toHaveLength(1);
+    expect(first.texts("Mia")).toHaveLength(2);
     const next = desk(dir);
     next.at.resume();
-    expect(next.texts("Mia")).toHaveLength(1);
+    expect(next.texts("Mia")).toHaveLength(2);
     expect(next.texts("Mia")[0]).toContain("You were stopped part-way through this");
     expect(next.texts("Mia")[0]).toContain("count the files");
     next.end("Mia", "42 files");
@@ -101,7 +107,7 @@ describe("a crash loses no message between agents", () => {
     expect(d.message("Ken", "Mia", "count the files")).toBe("Sent to Mia.");
     expect(d.message("Ken", "Mia", "count the files")).toBe("Mia already has this message and has not finished it, so it was not sent again.");
     expect(d.message("Rio", "Mia", "count the files")).toBe("Sent to Mia.");
-    expect(d.texts("Mia")).toHaveLength(1);
+    expect(d.texts("Mia")).toHaveLength(2);
     d.end("Mia", "42 files");
     d.end("Mia", "42 files");
     expect(d.message("Ken", "Mia", "count the files")).toBe("Sent to Mia.");
@@ -168,7 +174,7 @@ describe("a computer that can not be reached", () => {
     void next.at.presence("hp", true);
     await until(() => got.length === 2);
     expect(got.map((m) => m.text)).toEqual(["one", "two"]);
-    expect(await next.at.receive({ to: idOf("Ken"), from: "Ana", sender: "ana-1", text: "done", hop: 2, reply: true, thread: got[0]!.thread! }, "hp")).toEqual({ ok: true, msg: "Sent to Ken." });
+    expect(await next.at.receive({ to: idOf("Ken"), from: "Ana", sender: "ana-1", text: "done", reply: true, thread: got[0]!.thread! }, "hp")).toEqual({ ok: true, msg: "Sent to Ken." });
     expect(next.texts("Ken")[0]).toContain("done");
   });
 
@@ -185,7 +191,7 @@ describe("a computer that can not be reached", () => {
 
   test("an answer that could not be handed over goes out when the asker's computer is back", async () => {
     const dir = place(), reach = { up: false }, got: AwayMessage[] = [], d = desk(dir, { away: other(reach, got) });
-    await d.at.receive({ to: idOf("Mia"), from: "Ana", sender: "ana-1", text: "count the files", hop: 1, thread: "a".repeat(32) }, "hp");
+    await d.at.receive({ to: idOf("Mia"), from: "Ana", sender: "ana-1", text: "count the files", thread: "a".repeat(32) }, "hp");
     d.end("Mia", "42 files");
     const next = desk(dir, { away: other(reach, got) });
     reach.up = true;

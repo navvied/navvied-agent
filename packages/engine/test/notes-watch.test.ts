@@ -16,6 +16,8 @@ describe("one watcher per open notes file", () => {
     const told: string[] = [], file = fileIn("memory.md");
     const w = new NotesWatch(4, (f) => told.push(f));
     w.hold([file]);
+    await until(() => { if (!told.length) writeFileSync(file, "# Not heard yet\n"); return told.length > 0; }, SYSTEM_FILE_EVENTS_MS);
+    told.length = 0;
     writeFileSync(join(file, "..", "memory.use.json"), "{}");
     writeFileSync(`${file}.tmp`, "## A\n");
     rmSync(file);
@@ -32,8 +34,7 @@ describe("one watcher per open notes file", () => {
     w.hold([second]);
     expect(w.watched()).toEqual([second]);
     writeFileSync(first, "## Changed\n");
-    writeFileSync(second, "## Changed\n");
-    await until(() => told.includes(second), SYSTEM_FILE_EVENTS_MS);
+    await until(() => { if (!told.includes(second)) writeFileSync(second, "## Changed\n"); return told.includes(second); }, SYSTEM_FILE_EVENTS_MS);
     expect(told.includes(first)).toBe(false);
     w.close();
     expect(w.watched()).toEqual([]);

@@ -4,7 +4,7 @@ import { DeviceStore } from "./devices.ts";
 import { mkdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
-import { deepestHolding, nestedRepositories, pinRepository, type Repository, type AgentControl, type CompareChange, type MemoryPaths, NotSaved, ConversationGate, PROGRAM_IS_THE_MODEL, secretNames, ChatCompletionsProvider, type SkillInfo, SkillBook, loadSkills, type ComputerHelper, type MediaShelf, type ToolContext, loadAgents, Rules, hasRules, homeFrom, nativePaths, type RuleSet, commandHooks, keepMemoryReady, memoryText, noteTexts, connectMcp, OAuthStore, projectDirs, projectRootOf, type ModelSwitch, Checkpoints, Engine, FileSessionStore, MessagesApiProvider, OllamaProvider, ResponsesApiProvider, defaultTools, instructionFiles, loadInstructions, agentDirs, type AgentEngine, type ChatCompletionsConfig, type Credentials, type Provider, FallbackProvider, RetryProvider, type Billing, type FallbackLink, type RetryOptions, type OriginBook, type EngineOptions, type AgentProfile } from "@navvied/engine";
+import { deepestHolding, nestedRepositories, pinRepository, type FileWriters, type Repository, type AgentControl, type CompareChange, type MemoryPaths, NotSaved, ConversationGate, PROGRAM_IS_THE_MODEL, secretNames, ChatCompletionsProvider, type SkillInfo, SkillBook, loadSkills, type ComputerHelper, type MediaShelf, type ToolContext, loadAgents, Rules, hasRules, homeFrom, nativePaths, type RuleSet, commandHooks, keepMemoryReady, memoryText, noteTexts, connectMcp, OAuthStore, projectDirs, projectRootOf, type ModelSwitch, Checkpoints, Engine, FileSessionStore, MessagesApiProvider, OllamaProvider, ResponsesApiProvider, defaultTools, instructionFiles, loadInstructions, agentDirs, type AgentEngine, type ChatCompletionsConfig, type Credentials, type Provider, FallbackProvider, RetryProvider, type Billing, type FallbackLink, type RetryOptions, type OriginBook, type EngineOptions, type AgentProfile } from "@navvied/engine";
 import { randomUUID } from "node:crypto";
 import { CodexEngine, StreamEngine, type Lend, type ToolDesk, type TurnSource } from "@navvied/stream-engine";
 import { HOSTED_SESSION_ENV, type Effort, type EngineEvent, type ModelInfo, type Result } from "@navvied/protocol";
@@ -196,7 +196,7 @@ function switcherFor(file: ConfigFile | null, current: string, env: Record<strin
 }
 
 export interface EngineExtras {
-  launchedFrom?: Record<string, string>; programTools?: ToolDesk; originBook?: OriginBook; wake?: boolean; attended?: () => boolean; conversations?: Conversations; inbound?: true; computer?: ComputerHelper | (() => ComputerHelper | undefined); shelf?: MediaShelf; schedulesChanged?: () => void; backgroundChanged?: () => void; tasks?: TaskDesk; lookOnly?: boolean; bornOf?: readonly string[]; localVision?: LocalVisionOf; earlier?: string; colleague?: Colleague }
+  launchedFrom?: Record<string, string>; programTools?: ToolDesk; originBook?: OriginBook; writers?: FileWriters; wake?: boolean; attended?: () => boolean; conversations?: Conversations; inbound?: true; computer?: ComputerHelper | (() => ComputerHelper | undefined); shelf?: MediaShelf; schedulesChanged?: () => void; backgroundChanged?: () => void; tasks?: TaskDesk; lookOnly?: boolean; bornOf?: readonly string[]; localVision?: LocalVisionOf; earlier?: string; colleague?: Colleague }
 export interface Colleague { control: AgentControl; profile(conversation: string): AgentProfile | undefined }
 
 const INBOUND_OFF = new Set(["Remember", "SkillManage", "Recall"]);
@@ -358,6 +358,7 @@ function builtEngine(options: Options, io: IO, say: (e: EngineEvent) => void, ex
       ...(!switcher && model.value.efforts?.length ? { efforts: model.value.efforts } : {}),
       ...(io.env.NAVVIED_CODE_OFFER === "always" ? { codeOffer: { mode: "always" as const } } : {}),
       ...(extras.wake ? { wake: true } : {}),
+      ...(extras.writers ? { writers: extras.writers } : {}),
       provider: withFallback(serve(model.value.name, model.value), model.value.name, file.value, io.env, path, emit, serve),
       ...(io.engineLog ? { log: engineLog(io.engineLog, undefined, io.env) } : {}),
       store: new FileSessionStore(kind === "chat" ? chatSessionsDir(io.env) : sessionsDir(io.env)),

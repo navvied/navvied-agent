@@ -30,7 +30,7 @@ export const write: Tool = {
       const before = readFileSync(path);
       // An empty file holds nothing to lose.
       const guard = before.length ? check(ctx.files, path, before, `${path} exists and was not read in this conversation, and Write would replace all of it.`) : "ok";
-      if (guard === "stale") return changedSince(path);
+      if (guard === "stale") return changedSince(ctx.files, path, before);
       if (guard !== "ok") return guard;
       // The replaced file's way of storing text is kept when it is plain: its mark, and its line ends when all of them are alike.
       const old = decode(before);

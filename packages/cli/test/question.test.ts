@@ -4,7 +4,7 @@ import { answeredLines, askQuestions } from "../src/question-ui.ts";
 import type { Choice, IO } from "../src/io.ts";
 import { parseArgs } from "../src/args.ts";
 import { main } from "../src/main.ts";
-import { fakeIO, remove, stopEngines, tempDir } from "./helpers.ts";
+import { fakeIO, remove, stopEngines, tempDir, isStray, refuseStray } from "./helpers.ts";
 
 type Asked = Extract<EngineEvent, { ev: "question" }>;
 
@@ -76,6 +76,7 @@ const requests: { role: string; content: unknown }[][] = [];
 let server: ReturnType<typeof Bun.serve>;
 beforeAll(() => {
   server = Bun.serve({ port: 0, async fetch(req) {
+    if (isStray(req)) return refuseStray();
     const body = (await req.json()) as { messages: { role: string; content: unknown }[] };
     requests.push(body.messages);
     const results = body.messages.filter((m) => m.role === "tool");

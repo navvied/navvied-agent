@@ -36,10 +36,6 @@ export class Letters {
 
   computers(): string[] { return [...new Set(this.#list.map((l) => l.computer))]; }
 
-  waits(by: string, computer: string, agent: string, text: string): boolean {
-    return this.#list.some((l) => l.by === by && l.computer === computer && l.agent === agent && l.message.text === text && !l.message.reply);
-  }
-
   send(letter: Letter): Promise<AwaySaid> {
     return new Promise((said) => {
       this.#askers.set(letter, said);
@@ -50,8 +46,12 @@ export class Letters {
   }
 
   answered(thread: string, computer: string, agent: string): void {
+    this.drop(thread, computer, agent);
+  }
+
+  drop(thread: string, computer: string, agent: string): boolean {
     const done = this.#list.filter((l) => l.message.thread === thread && l.computer === computer && l.agent === agent && !l.message.reply);
-    if (done.length) this.#drop(...done);
+    return done.length > 0 && this.#drop(...done);
   }
 
   start(): void { for (const l of [...this.#list]) this.#go(l); }

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { AGENT_ID as ID, AGENT_MOST_HOPS, AGENT_PICTURE_MOST, AGENT_SKILLS_MOST, EFFORTS, PICTURE_KIND, PICTURE_TOO_BIG, SKILL_NAME, classifyFile, type AgentMessageKind, type Effort, type TeamContextLine } from "@navvied/protocol";
+import { AGENT_ID as ID, AGENT_PICTURE_MOST, AGENT_SKILLS_MOST, EFFORTS, PICTURE_KIND, PICTURE_TOO_BIG, SKILL_NAME, classifyFile, type AgentMessageKind, type Effort, type TeamContextLine } from "@navvied/protocol";
 import { isStillRunning, isThisProcess, thisProcess, type ProcessIdentity } from "./process-identity.ts";
 import { lockedChange, stateChanged, writeAtomically } from "./state-file.ts";
 
@@ -30,7 +30,7 @@ export interface AgentProfile {
 export interface NamedAgent extends AgentProfile { team?: string; leader?: boolean }
 
 export interface Team { name: string; leader?: string; members: string[] }
-export interface AgentMessage { from: string; to: string; text: string; thread: string; hop: number; reply: boolean; sender?: string; caps?: string[]; interrupted?: true; resumes?: true; key?: string; tries?: number; held?: ProcessIdentity; team?: string; context?: TeamContextLine[]; kind?: AgentMessageKind; approved?: boolean }
+export interface AgentMessage { from: string; to: string; text: string; thread: string; reply: boolean; sender?: string; path?: string[]; circle?: true; serves?: string[]; covers?: string[]; about?: string[]; wakes?: true; waits?: true; stopped?: true; said?: string[]; caps?: string[]; interrupted?: true; resumes?: true; key?: string; tries?: number; held?: ProcessIdentity; team?: string; context?: TeamContextLine[]; kind?: AgentMessageKind | "note"; approved?: boolean }
 export type Saved = { ok: true; value: AgentProfile } | { ok: false; error: string };
 export interface AgentPicture { mime: string; data: Buffer }
 
@@ -80,9 +80,9 @@ export function agentRights(who: "person" | NamedAgent, action: AgentAction, tar
 }
 
 export function answerFor(asked: AgentMessage, rule: Reply, text: string): AgentMessage | undefined {
-  if (asked.hop >= AGENT_MOST_HOPS || rule === "silent") return undefined;
-  if (rule === "answer") return asked.reply ? undefined : { from: asked.to, to: asked.from, text, thread: asked.thread, hop: asked.hop + 1, reply: true };
-  return { from: asked.to, to: rule.forward, text, thread: asked.thread, hop: asked.hop + 1, reply: false };
+  if (rule === "silent") return undefined;
+  if (rule === "answer") return asked.reply ? undefined : { from: asked.to, to: asked.from, text, thread: asked.thread, reply: true };
+  return { from: asked.to, to: rule.forward, text, thread: asked.thread, reply: false };
 }
 
 export class AgentProfiles {
@@ -187,10 +187,10 @@ export class AgentProfiles {
 
   resumes(id: string): boolean { return this.inbox(id).some((m) => m.resumes || (m.held !== undefined && isFree(m))); }
 
-  hold(id: string): AgentMessage[] {
+  hold(id: string, wanted: (m: AgentMessage) => boolean = () => true): AgentMessage[] {
     const taken: AgentMessage[] = [];
     this.#rewrite(id, (all) => all.map((m) => {
-      if (!isFree(m)) return m;
+      if (!isFree(m) || !wanted(m)) return m;
       const { resumes: _resumes, ...message } = m, mine = { ...message, key: m.key ?? randomUUID(), held: thisProcess() };
       taken.push(mine);
       return mine;

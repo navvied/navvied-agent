@@ -1,6 +1,8 @@
 export { Engine, type EngineOptions, type ModelSwitch } from "./engine.ts";
 export { NO_BACKGROUND, type AgentEngine, type Background, type LentResult, type LentSpec, type LentTools } from "./contract.ts";
 export { MOST_CRASHES, TOO_OLD_MS } from "./apart.ts";
+export { safeName } from "./attachments.ts";
+export { FileWriters } from "./tools/file-state.ts";
 export { GO_ON } from "./stop-words.ts";
 export { ConversationGate, PROGRAM_IS_THE_MODEL } from "./gate.ts";
 export { ChatCompletionsProvider, toWire, type ChatCompletionsConfig } from "./providers/chat-completions.ts";

@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HOOK_MS, hook, removeTrees } from "../../protocol/test/support/cleanup.ts";
@@ -189,4 +189,28 @@ describe("install.ps1", () => {
     expect(script).toContain('-Then');
     expect(script).toContain('if ($Then -eq "web")');
   });
+
+  test.skipIf(process.platform !== "win32")("installs while the program and one set aside earlier both still run", async () => {
+    const system = join(process.env.SystemRoot ?? "C:\\Windows", "System32"), dir = tmp();
+    const program = join(dir, "navvied.exe"), earlier = `${program}.old`;
+    copyFileSync(join(system, "ping.exe"), program);
+    copyFileSync(join(system, "ping.exe"), earlier);
+    const running = [program, earlier].map((exe) => Bun.spawn([exe, "-n", "120", "127.0.0.1"], { stdout: "ignore", stderr: "ignore" }));
+    const released = readFileSync(join(system, "whoami.exe")), asset = "navvied-windows-x64.exe";
+    const sums = `${new Bun.CryptoHasher("sha256").update(released).digest("hex")}  ${asset}\n`;
+    const site = Bun.serve({ port: 0, fetch: (req) => new Response(new URL(req.url).pathname.endsWith("SHA256SUMS") ? sums : released) });
+    const keepingThePath = `$was = [Environment]::GetEnvironmentVariable("Path", "User"); try { & ([scriptblock]::Create((Get-Content -Raw $env:SCRIPT))) } finally { [Environment]::SetEnvironmentVariable("Path", $was, "User") }`;
+    try {
+      const run = Bun.spawn(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", keepingThePath], {
+        env: { ...process.env, SCRIPT: join(import.meta.dir, "../../../install.ps1"), NAVVIED_INSTALL_DIR: dir, NAVVIED_RELEASE_URL: `http://127.0.0.1:${site.port}` }, stdout: "pipe", stderr: "pipe",
+      });
+      const said = await new Response(run.stderr).text();
+      expect({ exit: await run.exited, said }).toEqual({ exit: 0, said: "" });
+      expect(readFileSync(program).equals(released)).toBe(true);
+    } finally {
+      site.stop(true);
+      for (const p of running) p.kill();
+      await Promise.all(running.map((p) => p.exited));
+    }
+  }, 60_000);
 });

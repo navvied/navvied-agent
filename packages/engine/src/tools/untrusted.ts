@@ -18,7 +18,9 @@ function scrubbed(text: string, first: string, second: string): string {
 /** The text with the name of the frame taken out of it. */
 export const scrub = (text: string): string => scrubbed(text, "navvied", "web");
 
-const plainName = (v: string): string => v.replace(/[^\w .-]/g, "_").slice(0, 64);
+const MARKUP = /[<>"&=＜＞＂＆＝\p{C}\p{Zl}\p{Zp}]/gu;
+const NAME_CHARS = 64;
+const plainName = (name: string): string => [...name.replace(MARKUP, "_")].slice(0, NAME_CHARS).join("");
 
 export type Source = "search" | "fetch" | "browser" | "tool" | "agent" | "project";
 

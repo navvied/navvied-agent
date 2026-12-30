@@ -8,12 +8,12 @@ describe("what another computer said, as the desk sees it", () => {
     const refusing = awayAgents({ computers, here: () => "c-here", talk: async (_c, _s, until) => until({ ev: "error", msg: "no-answer" }) ?? { ok: true } });
     expect(await refusing.request("c-mac", { to: "m1", action: "wake", from: "Rio", sender: "c-rio" })).toEqual({ ok: false, msg: "no-answer", delivery: "refused" });
     const silent = awayAgents({ computers, here: () => "c-here", talk: async () => ({ ok: false, msg: "no-answer" }) });
-    expect(await silent.message("c-mac", { to: "m1", from: "Rio", sender: "c-rio", text: "hi", hop: 1 })).toEqual({ ok: false, msg: "Mac is not reachable.", delivery: "unknown" });
+    expect(await silent.message("c-mac", { to: "m1", from: "Rio", sender: "c-rio", text: "hi" })).toEqual({ ok: false, msg: "Mac is not reachable.", delivery: "unknown" });
     const sent: object[] = [];
     const telling = awayAgents({ computers, here: () => "c-here", talk: async (_c, send, until) => { sent.push(...send); return until({ ev: "notice", msg: "Sent to Mia." }) ?? { ok: false }; } });
-    expect(await telling.message("c-mac", { to: "m1", from: "Rio", sender: "c-rio", thread: "ab12cd34", text: "hi", hop: 1, kind: "stop_request" })).toEqual({ ok: true, msg: "Sent to Mia." });
+    expect(await telling.message("c-mac", { to: "m1", from: "Rio", sender: "c-rio", thread: "ab12cd34", text: "hi", kind: "stop_request" })).toEqual({ ok: true, msg: "Sent to Mia." });
     expect(sent).toEqual([{ cmd: "agent.message", to: "m1", text: "hi", from: "Rio", sender: "c-rio", thread: "ab12cd34", hop: 1, messageKind: "stop_request" }]);
-    await telling.message("c-mac", { to: "m1", from: "Rio", sender: "c-rio", text: "check", hop: 1, team: "web", context: [{ from: "you", text: "who is free?" }] });
+    await telling.message("c-mac", { to: "m1", from: "Rio", sender: "c-rio", text: "check", team: "web", context: [{ from: "you", text: "who is free?" }] });
     expect(sent.at(-1)).toEqual({ cmd: "agent.message", to: "m1", text: "check", from: "Rio", sender: "c-rio", hop: 1, team: "web", context: [{ from: "you", text: "who is free?" }] });
   });
 

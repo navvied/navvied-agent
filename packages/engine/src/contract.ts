@@ -9,6 +9,7 @@ export interface AgentEngine {
   readonly sessionId: string;
   readonly busy: boolean;
   readonly background: Background;
+  readonly apart?: readonly string[];
   handle(cmd: Command, grant?: string): void;
   idle(): Promise<void>;
   close(): void;
@@ -22,6 +23,7 @@ export interface LentResult { text: string; images: Extract<Part, { type: "image
 
 export interface LentTools {
   readonly background: Background;
+  readonly apart?: readonly string[];
   programHeard(text: string, origins: readonly string[], sender?: PromptSender): void;
   programWorksFor(origins: readonly string[]): void;
   programUsed(name: string, args: Record<string, unknown>): void;

@@ -5,6 +5,7 @@ import { historyStepOf, type HistoryItem, type HistoryStep } from "@navvied/prot
 import { parseLenient } from "./lenient-json.ts";
 import { OUTCOME_UNKNOWN } from "./stop-words.ts";
 import { apartWorkOf } from "./apart.ts";
+import { knownHelpersOf } from "./known-helpers.ts";
 import type { Message, SessionState, SessionStore, SessionSummary } from "./types.ts";
 
 const SAFE_ID = /^[A-Za-z0-9_-]{1,80}$/;
@@ -120,10 +121,8 @@ export class FileSessionStore implements SessionStore {
 
   helpersOf(id: string): FileSessionStore { return new FileSessionStore(join(this.dir, HELPERS, this.#safe(id))); }
 
-  dropHelpersOf(id: string): void { rmSync(join(this.dir, HELPERS, this.#safe(id)), { recursive: true, force: true }); }
-
   remove(id: string): void {
-    this.dropHelpersOf(id);
+    rmSync(join(this.dir, HELPERS, this.#safe(id)), { recursive: true, force: true });
     for (const ext of [LOG, OLD]) removeState(this.file(id, ext));
     this.#written.delete(id);
   }
@@ -179,8 +178,8 @@ export function historyOf(messages: Message[], most = 200): HistoryItem[] {
 
 const stateOf = (raw: unknown): SessionState | undefined => {
   if (typeof raw !== "object" || raw === null) return undefined;
-  const r = raw as { outsideSeen?: unknown; turnOpen?: unknown; rests?: unknown; apart?: unknown; summary?: { text?: unknown; covers?: unknown } }, text = r.summary?.text, covers = r.summary?.covers, apart = apartWorkOf(r.apart);
-  return { ...(r.outsideSeen === true ? { outsideSeen: true as const } : {}), ...(r.turnOpen === true ? { turnOpen: true as const } : {}), ...(typeof text === "string" && text && typeof covers === "number" && Number.isInteger(covers) && covers > 0 ? { summary: { text, covers } } : {}), ...(r.rests === true ? { rests: true as const } : {}), ...(apart.length ? { apart } : {}) };
+  const r = raw as { outsideSeen?: unknown; turnOpen?: unknown; rests?: unknown; apart?: unknown; helpers?: unknown; summary?: { text?: unknown; covers?: unknown } }, text = r.summary?.text, covers = r.summary?.covers, apart = apartWorkOf(r.apart), helpers = knownHelpersOf(r.helpers);
+  return { ...(r.outsideSeen === true ? { outsideSeen: true as const } : {}), ...(r.turnOpen === true ? { turnOpen: true as const } : {}), ...(typeof text === "string" && text && typeof covers === "number" && Number.isInteger(covers) && covers > 0 ? { summary: { text, covers } } : {}), ...(r.rests === true ? { rests: true as const } : {}), ...(apart.length ? { apart } : {}), ...(helpers.length ? { helpers } : {}) };
 };
 
 export const stateToCopy = (state: SessionState | undefined): SessionState | undefined => state && { ...(state.summary ? { summary: state.summary } : {}), ...(state.outsideSeen ? { outsideSeen: true } : {}) };

@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { Letters, pauseFor, type Letter } from "../src/letters.ts";
 
-const letter = (text: string): Letter => ({ computer: "one", agent: "rio", name: "Rio", at: 0, message: { to: "rio", from: "you", text, hop: 0 } as Letter["message"] });
+const letter = (text: string): Letter => ({ computer: "one", agent: "rio", name: "Rio", at: 0, message: { to: "rio", from: "you", text } as Letter["message"] });
 
 test("a message written the moment the one before it arrived goes out too, without waiting for anything else", async () => {
   const arrived: string[] = [];

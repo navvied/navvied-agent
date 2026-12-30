@@ -79,6 +79,19 @@ describe("navvied update", () => {
     expect(readFileSync(exe, "utf8")).toBe("old build");
   });
 
+  test.each(["EFAULT", "EBUSY", "EPERM", "ANOTHER"])("on Windows, a program set aside earlier that still runs does not stop the update, whatever error its removal gives (%s)", async (code) => {
+    const exe = installed("old build"), inUse = `${exe}.old`;
+    writeFileSync(inUse, "older build, still running");
+    files = { "/rel/navvied-windows-x64.exe": "new build", "/rel/SHA256SUMS": `${sha("new build")}  navvied-windows-x64.exe\n` };
+    const real = fs.rmSync;
+    const refusing = spyOn(fs, "rmSync").mockImplementation(((path: fs.PathLike, options?: fs.RmOptions) => { if (String(path) === inUse) throw Object.assign(new Error(`${code}: cannot remove`), { code }); real(path, options); }) as typeof fs.rmSync);
+    try { expect(await updateProgram({ ...target(exe), os: "windows" })).toBe("updated"); } finally { refusing.mockRestore(); }
+    expect(readFileSync(exe, "utf8")).toBe("new build");
+    expect(readFileSync(inUse, "utf8")).toBe("older build, still running");
+    const aside = readdirSync(join(exe, "..")).filter((name) => name.startsWith("navvied.old."));
+    expect(aside.map((name) => readFileSync(join(exe, "..", name), "utf8"))).toEqual(["old build"]);
+  });
+
   test("on Windows, when putting the running program back fails too, the first failure is the one reported and the second is warned", async () => {
     const exe = installed("old build");
     files = { "/rel/navvied-windows-x64.exe": "new build", "/rel/SHA256SUMS": `${sha("new build")}  navvied-windows-x64.exe\n` };

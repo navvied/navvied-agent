@@ -4,6 +4,8 @@ import { NOT_REACHABLE_SAID, type Away, type AwayAgent, type AwayComputer, type 
 import type { Talk } from "./relay-client.ts";
 
 export const AGENTS_ASK_MS = 8000;
+const ASKED_HOP = 1;
+const ANSWER_HOP = 2;
 const UNKNOWN_ACTION = /^agent\.remote\.action must be /;
 const olderSaid = (computer: string): string => `${computer} has an older navvied that cannot do this. Update navvied on ${computer}.`;
 
@@ -13,7 +15,7 @@ export interface AwayParts {
   talk(computer: string, send: object[], until: Talk["until"], timeoutMs?: number): Promise<{ ok: boolean; msg?: string }>;
 }
 
-const agentOf = (a: AgentInfo): AwayAgent => ({ id: a.id, name: a.name, on: a.on, busy: a.busy, ...(a.team ? { team: a.team } : {}) });
+const agentOf = (a: AgentInfo): AwayAgent => ({ id: a.id, name: a.name, on: a.on, busy: a.busy, ...(a.team ? { team: a.team } : {}), ...(a.doing ? { doing: a.doing } : {}) });
 
 export function awayAgents(p: AwayParts): Away {
   const all = (): Promise<AccountComputer[]> => p.computers().catch((): AccountComputer[] => []);
@@ -43,7 +45,7 @@ export function awayAgents(p: AwayParts): Away {
     list: async () => Promise.all((await all()).filter((c) => c.id !== p.here()).map(listOf)),
     names: async () => new Map((await all()).map((c) => [c.id, c.name])),
     here: async () => (await all()).find((c) => c.id === p.here())?.name,
-    message: (computer, m) => ask(computer, { cmd: "agent.message", to: m.to, text: m.text, from: m.from, sender: m.sender, ...(m.caps ? { caps: m.caps } : {}), ...(m.thread ? { thread: m.thread } : {}), hop: m.hop, ...(m.reply ? { reply: true } : {}), ...(m.kind ? { messageKind: m.kind } : {}), ...(m.approved !== undefined ? { approved: m.approved } : {}), ...(m.team ? { team: m.team } : {}), ...(m.context ? { context: m.context } : {}) }),
+    message: (computer, m) => ask(computer, { cmd: "agent.message", to: m.to, text: m.text, from: m.from, sender: m.sender, ...(m.caps ? { caps: m.caps } : {}), ...(m.thread ? { thread: m.thread } : {}), hop: m.reply ? ANSWER_HOP : ASKED_HOP, ...(m.path ? { path: m.path } : {}), ...(m.circle ? { circle: true } : {}), ...(m.covers ? { covers: m.covers } : {}), ...(m.reply ? { reply: true } : {}), ...(m.kind ? { messageKind: m.kind } : {}), ...(m.approved !== undefined ? { approved: m.approved } : {}), ...(m.team ? { team: m.team } : {}), ...(m.context ? { context: m.context } : {}) }),
     request: (computer, r) => ask(computer, { cmd: "agent.remote", ...r }),
   };
 }

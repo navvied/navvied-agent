@@ -53,6 +53,8 @@ describe("a helper that works in the background when its engine goes away", () =
     await r.when(() => answered(r));
     expect(r.engine.background).toEqual({ helpers: 0, commands: 0 });
     expect(changes).toBeGreaterThanOrEqual(2);
+    expect(again(dir).state("s1")).toMatchObject({ helpers: [{ id: "helper1", what: "count" }] });
+    again(dir).remove("s1");
     expect(existsSync(join(dir, "helpers", "s1"))).toBe(false);
   });
 
@@ -126,15 +128,37 @@ describe("a helper that works in the background when its engine goes away", () =
     expect(r.engine.background.helpers).toBe(0);
   });
 
-  test("after the person's Stop the answer waits in the conversation and starts nothing, also after a restart", async () => {
+  test("the person's Stop ends it too, also when the turn that started it is over; nothing comes back later or after a restart, and the next message says what was stopped", async () => {
     const { dir } = storeIn();
     const first = await leftAtWork(dir);
     first.send({ cmd: "cancel" });
+    await first.engine.idle();
+    expect(first.engine.background.helpers).toBe(0);
     first.engine.close();
     await first.engine.idle();
     const next = rig(working(() => ({ text: ANSWER })), { store: again(dir), sessionId: "s1", wake: true });
-    await until(() => mentions(dir) === 1, 5_000);
-    expect(next.provider.requests.filter(isMain)).toEqual([]);
+    await next.engine.idle();
+    expect(next.provider.requests).toEqual([]);
+    await next.turn(prompt("and now?"));
+    expect(all(next.provider.requests.at(-1)!.messages)).toContain("Stopped with you: helper1.");
+    expect(mentions(dir)).toBe(0);
+  });
+
+  test("a finished helper goes on with what it knows, also after a restart", async () => {
+    const { dir } = storeIn();
+    const first = rig(working(() => ({ text: ANSWER })), { store: again(dir), sessionId: "s1", wake: true });
+    first.send(prompt("delegate it"));
+    await first.when(() => answered(first));
+    first.engine.close();
+    await first.engine.idle();
+    const asks = (req: ModelRequest): Step => (textOf(req.messages.filter((m) => !m.context).at(-1)).includes("ask it") ? { calls: [{ name: "Agent", args: { to: "helper1", prompt: "WHICH-ONES" } }] } : { text: "told" });
+    const next = rig((req) => (isMain(req) ? asks(req) : { text: "THE-CSS-ONES" }), { store: again(dir), sessionId: "s1", wake: true });
+    await next.turn(prompt("ask it"));
+    const [helper] = askedHelper(next);
+    for (const words of [TASK, ANSWER, "WHICH-ONES"]) expect(all(helper!.messages)).toContain(words);
+    const answer = next.provider.requests.at(-1)!.messages.findLast((m) => m.role === "tool");
+    expect(textOf(answer)).toBe("THE-CSS-ONES");
+    expect(next.of("tool").findLast((e) => e.name === "Agent")!.output).toBe("THE-CSS-ONES");
   });
 
   test("a helper stopped by its id is over for good", async () => {

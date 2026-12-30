@@ -118,6 +118,9 @@ export const LONG_ANSWER = Array.from({ length: 2000 }, (_, i) => `word${i}`).jo
 export const CUT_SAID = "The cause is the init ";
 export const CUT_REST = "binary of the wrong version.";
 
+export const isStray = (req: Request): boolean => req.method !== "POST";
+export const refuseStray = (): Response => new Response(null, { status: 404 });
+
 export function startMockModel() {
   const requests: any[] = [];
   const enc = new TextEncoder();
@@ -163,6 +166,7 @@ export function startMockModel() {
     port: 0,
     idleTimeout: 0,
     async fetch(req) {
+      if (isStray(req)) return refuseStray();
       const body: any = await req.json();
       requests.push({ auth: req.headers.get("authorization"), body });
       const messages: any[] = withoutProgramNotes(body.messages);
@@ -196,7 +200,7 @@ export function startMockModel() {
       if (assigned) return call("Agents", { action: "assign", to: assigned[1], text: assigned[2] });
       const spawned = /\bspawn agent (\S+)(?: on (\S+) at (\S+))? to (.+)/.exec(user);
       if (spawned) return call("Agents", { action: "spawn", to: spawned[1], text: spawned[4], ...(spawned[2] ? { model: spawned[2], effort: spawned[3] } : {}) });
-      const toAgent = /\bmessage agent (\S+) (.+)/.exec(user);
+      const toAgent = /\bmessage agent (\S+) (.+)/.exec(user.replace(/^<agent-message[^>]*>/, ""));
       if (toAgent) return call("Agents", { action: "message", to: toAgent[1], text: toAgent[2] });
       if (/\bwhere are you working\b/.test(user)) return call("Bash", { command: "pwd" });
       if (user.includes(CUT_NOTE)) return text(CUT_REST);

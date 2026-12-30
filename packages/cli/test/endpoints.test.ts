@@ -8,7 +8,7 @@ import { secretsOf } from "../src/create.ts";
 import type { Machine } from "../src/machine.ts";
 import { API_STYLES, authHeaders } from "../src/presets.ts";
 import { askModels, detectApi, expandEndpointModel, modelNames, newEndpointId } from "../src/endpoints.ts";
-import { fakeIO, remove, tempDir, until } from "./helpers.ts";
+import { fakeIO, remove, tempDir, until, isStray, refuseStray } from "./helpers.ts";
 
 const dirs: string[] = [];
 const stops: (() => void)[] = [];
@@ -294,6 +294,7 @@ describe("the memory size the two local servers say elsewhere", () => {
         if (url.pathname === "/api/tags") return Response.json({ models: [{ name: "a", size: 4_700_000_000 }, { name: "b", size: 20_000_000_000 }] });
         if (kind === "lmstudio" && url.pathname === "/api/v1/models") return Response.json({ models: [{ key: "a", max_context_length: 131072, loaded_instances: [{ id: "a", config: { context_length: 4096 } }] }, { key: "b", max_context_length: 32768, loaded_instances: [] }] });
         if (kind === "ollama" && url.pathname === "/api/show" && req.method === "POST") {
+          if (isStray(req)) return refuseStray();
           const { model } = (await req.json()) as { model: string };
           return Response.json({ model_info: { "general.architecture": "llama", "llama.block_count": 32, "llama.attention.head_count": 32, "llama.attention.head_count_kv": 8, "llama.embedding_length": 4096, "llama.context_length": model === "a" ? 131072 : 8192 } });
         }

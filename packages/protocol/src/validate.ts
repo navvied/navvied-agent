@@ -33,6 +33,11 @@ const AGENT_FROM_MOST = 80;
 const MAX_PROMPT_TEXT = 20_000;
 const AGENT_REPLY = /^(answer|silent|forward:.{1,40})$/;
 const isAgentId = (v: unknown): v is string => typeof v === "string" && AGENT_ID.test(v);
+const MOST_IDS = 100;
+const TEAM_REMOTE_ACTIONS: ReadonlySet<string> = new Set(["join", "tasks", "take", "update", "state"]);
+const THREAD_REMOTE_ACTIONS: ReadonlySet<string> = new Set(["waits", "withdraw", "watch"]);
+const isFileSent = (name: unknown, data: unknown): boolean => typeof name === "string" && name.trim() !== "" && name.length <= LIMITS.fileName && typeof data === "string" && data.length <= LIMITS.fileData;
+const isIds = (v: unknown): v is string[] | undefined => v === undefined || (Array.isArray(v) && v.length <= MOST_IDS && v.every(isAgentId));
 const isCaps = (v: unknown): v is string[] | undefined => v === undefined || (Array.isArray(v) && v.length <= AGENT_MOST_HOPS && v.every(isAgentId));
 const isColleagueName = (v: unknown): v is string => typeof v === "string" && v.trim().length > 0 && v.length <= AGENT_NAME_MOST;
 const isTeamName = (v: unknown): v is string => typeof v === "string" && TEAM_NAME.test(v);
@@ -541,19 +546,24 @@ function validateOne(raw: unknown): Result<Command> {
       if (raw.approved !== undefined && typeof raw.approved !== "boolean") return fail("agent.message.approved must be true or false");
       if (raw.team !== undefined && !isTeamName(raw.team)) return fail("agent.message.team must be the name of a team");
       if (raw.context !== undefined && (raw.team === undefined || !isContext(raw.context))) return fail(`agent.message.context must be at most ${TEAM_CONTEXT_LINES} lines of the team conversation, each a name and at most ${TEAM_CONTEXT_CHARS} characters`);
-      return ok({ cmd: "agent.message", to: raw.to, text: raw.text, ...(raw.from !== undefined ? { from: raw.from } : {}), ...(raw.sender !== undefined ? { sender: raw.sender } : {}), ...(raw.caps !== undefined ? { caps: raw.caps } : {}), ...(raw.thread !== undefined ? { thread: raw.thread } : {}), ...(raw.reply ? { reply: true } : {}), ...(raw.hop !== undefined ? { hop: raw.hop as number } : {}), ...(raw.messageKind !== undefined ? { messageKind: raw.messageKind } : {}), ...(raw.approved !== undefined ? { approved: raw.approved } : {}), ...(raw.team !== undefined ? { team: raw.team } : {}), ...(raw.context !== undefined ? { context: (raw.context as { from: string; text: string }[]).map((l) => ({ from: l.from, text: l.text })) } : {}) } as Command);
+      if (raw.circle !== undefined && raw.circle !== true) return fail("agent.message.circle must be true when given");
+      if (!isIds(raw.path) || !isIds(raw.covers)) return fail(`agent.message.path and covers must be at most ${MOST_IDS} ids`);
+      return ok({ cmd: "agent.message", to: raw.to, text: raw.text, ...(raw.from !== undefined ? { from: raw.from } : {}), ...(raw.sender !== undefined ? { sender: raw.sender } : {}), ...(raw.caps !== undefined ? { caps: raw.caps } : {}), ...(raw.thread !== undefined ? { thread: raw.thread } : {}), ...(raw.reply ? { reply: true } : {}), ...(raw.hop !== undefined ? { hop: raw.hop as number } : {}), ...(raw.messageKind !== undefined ? { messageKind: raw.messageKind } : {}), ...(raw.approved !== undefined ? { approved: raw.approved } : {}), ...(raw.team !== undefined ? { team: raw.team } : {}), ...(raw.context !== undefined ? { context: (raw.context as { from: string; text: string }[]).map((l) => ({ from: l.from, text: l.text })) } : {}), ...(raw.path !== undefined ? { path: raw.path } : {}), ...(raw.circle === true ? { circle: true } : {}), ...(raw.covers !== undefined ? { covers: raw.covers } : {}) } as Command);
     case "agent.remote": {
       if (!isColleagueName(raw.to) || !isColleagueName(raw.from) || !isAgentId(raw.sender)) return fail("agent.remote needs the agent (to), its leader's name (from) and its leader's id (sender)");
       if (!isCaps(raw.caps)) return fail(`agent.remote.caps must be at most ${AGENT_MOST_HOPS} agent ids`);
       if (!(AGENT_REMOTE_ACTIONS as readonly unknown[]).includes(raw.action)) return fail(`agent.remote.action must be ${AGENT_REMOTE_ACTIONS.join(", ")}`);
-      const teamNeeded = raw.action !== "wake" && raw.action !== "stop" && raw.action !== "leave";
+      const teamNeeded = TEAM_REMOTE_ACTIONS.has(raw.action as string);
       if (teamNeeded ? !isTeamName(raw.team) : raw.team !== undefined && !isTeamName(raw.team)) return fail("agent.remote.team must be the name of a team");
       if (raw.task !== undefined && !isTaskNumber(raw.task)) return fail("agent.remote.task must be a task number");
       if (raw.status !== undefined && !(TEAM_TASK_STATUSES as readonly unknown[]).includes(raw.status)) return fail(`agent.remote.status must be ${TEAM_TASK_STATUSES.join(", ")}`);
       if (raw.text !== undefined && (typeof raw.text !== "string" || raw.text.length > MAX_PROMPT_TEXT)) return fail("agent.remote.text must be text");
       if (raw.action === "state" ? !(AGENT_STATES as readonly unknown[]).includes(raw.state) : raw.state !== undefined) return fail(`agent.remote.state must be ${AGENT_STATES.join(", ")}`);
+      if (THREAD_REMOTE_ACTIONS.has(raw.action as string) ? !isAgentId(raw.thread) : raw.thread !== undefined && !isAgentId(raw.thread)) return fail("agent.remote.thread must be the id of the request it is about");
+      if ((raw.action === "note" || raw.action === "waits") && !isText(raw.text)) return fail("agent.remote.text must be what to say");
+      if (raw.action === "file" ? !isFileSent(raw.name, raw.data) : raw.name !== undefined || raw.data !== undefined) return fail("agent.remote needs a file's name and data (15 MB at most) for file, and only then");
       const pick = <K extends string>(k: K) => (raw[k] !== undefined ? { [k]: raw[k] } : {});
-      return ok({ cmd: "agent.remote", to: raw.to, action: raw.action, from: raw.from, sender: raw.sender, ...pick("caps"), ...pick("team"), ...pick("task"), ...pick("status"), ...pick("text"), ...pick("state") } as Command);
+      return ok({ cmd: "agent.remote", to: raw.to, action: raw.action, from: raw.from, sender: raw.sender, ...pick("caps"), ...pick("team"), ...pick("task"), ...pick("status"), ...pick("text"), ...pick("state"), ...pick("thread"), ...pick("name"), ...pick("data") } as Command);
     }
     case "team.member.add": case "team.member.remove":
       return isTeamName(raw.team) && isAgentId(raw.computer) && isAgentId(raw.agent) ? ok({ cmd: raw.cmd, team: raw.team, computer: raw.computer, agent: raw.agent }) : fail(`${raw.cmd} needs the team, the id of a computer and the id of the agent there`);

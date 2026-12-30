@@ -61,7 +61,7 @@ export const notebookEdit: Tool = {
     if (!existsSync(path)) return missing(ctx, path, "Use Glob to find the right path.");
     const bytes = readFileSync(path);
     const guard = check(ctx.files, path, bytes);
-    if (guard === "stale") return changedSince(path);
+    if (guard === "stale") return changedSince(ctx.files, path, bytes);
     if (guard !== "ok") return guard;
     const decoded = decode(bytes);
     if ("error" in decoded) return `Error: ${path} ${decoded.error}`;

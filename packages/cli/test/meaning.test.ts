@@ -7,7 +7,7 @@ import { MEMORY_FILE } from "@navvied/engine";
 import { mkdtempSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { remove } from "./helpers.ts";
+import { remove, isStray, refuseStray } from "./helpers.ts";
 
 /** Words that mean the same thing share a direction, as a real model's vectors do; every other word is a little noise in a corner of its own. */
 const CONCEPTS: Record<string, number> = {
@@ -37,6 +37,7 @@ function fakeServer(options: { mode?: "ok" | "status" | "garbage" | "short"; dim
     port: 0,
     async fetch(req) {
       const path = new URL(req.url).pathname;
+      if (isStray(req)) return refuseStray();
       const body = (await req.json()) as Seen["body"];
       seen.push({ path, auth: req.headers.get("authorization") ?? undefined, body });
       if (state.mode === "status") return new Response("nope", { status: 500 });

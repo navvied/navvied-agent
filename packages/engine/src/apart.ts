@@ -20,14 +20,20 @@ const numberOf = (id: string): number => Number(/\d+$/.exec(id)?.[0] ?? 0);
 export class WorkApart {
   readonly #works = new Map<string, ApartWork>();
   readonly #left = new Set<string>();
-  #next = 1;
+  readonly #last = { helper: 0, work: 0 };
 
   constructor(private readonly changed: () => void) {}
 
   get size(): number { return this.#works.size; }
 
-  start(kind: "helper" | "work", what: string, task?: HelperTask): ApartWork {
-    const work: ApartWork = { id: `${kind}${this.#next++}`, what, at: Date.now(), crashes: 0, origins: [], ...(task ? { task } : {}) };
+  get ids(): string[] { return [...this.#works.keys()]; }
+
+  #seen(id: string): void { const kind = id.startsWith("helper") ? "helper" : "work"; this.#last[kind] = Math.max(this.#last[kind], numberOf(id)); }
+
+  name(kind: "helper" | "work"): string { return `${kind}${++this.#last[kind]}`; }
+
+  start(kind: "helper" | "work", what: string, task?: HelperTask, id = this.name(kind)): ApartWork {
+    const work: ApartWork = { id, what, at: Date.now(), crashes: 0, origins: [], ...(task ? { task } : {}) };
     this.#works.set(work.id, work);
     this.changed();
     return work;
@@ -39,13 +45,15 @@ export class WorkApart {
 
   over(id: string): void { if (this.#works.delete(id)) this.changed(); }
 
-  restore(works: readonly ApartWork[]): void {
+  restore(works: readonly ApartWork[], named: readonly string[] = []): void {
     this.#works.clear();
     this.#left.clear();
+    this.#last.helper = this.#last.work = 0;
+    for (const id of named) this.#seen(id);
     for (const work of works) {
       this.#works.set(work.id, { ...work });
       this.#left.add(work.id);
-      this.#next = Math.max(this.#next, numberOf(work.id) + 1);
+      this.#seen(work.id);
     }
     this.changed();
   }
@@ -75,16 +83,20 @@ export function whyNotAgain(work: ApartWork, lastSaved: number): string | undefi
 export class KeptFromNow implements SessionStore {
   #last: [string, Message[], SessionState | undefined] | undefined;
   #store: SessionStore | undefined;
+  #from: SessionStore | undefined;
 
   save(id: string, messages: Message[], state?: SessionState): void {
     if (this.#store) this.#store.save(id, messages, state); else this.#last = [id, messages, state];
   }
 
-  load(id: string): Message[] | null { return this.#store?.load(id) ?? null; }
+  load(id: string): Message[] | null { return (this.#store ?? this.#from)?.load(id) ?? (this.#last?.[0] === id ? structuredClone(this.#last[1]) : null); }
+
+  reads(store: SessionStore): void { this.#from = store; }
 
   keepIn(store: SessionStore | undefined): void {
+    if (!store) return;
     this.#store = store;
-    if (store && this.#last) store.save(...this.#last);
+    if (this.#last) store.save(...this.#last);
     this.#last = undefined;
   }
 }

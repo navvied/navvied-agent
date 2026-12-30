@@ -1,4 +1,5 @@
 import type { ApartWork } from "./apart.ts";
+import type { KnownHelper } from "./known-helpers.ts";
 import type { ChildEnv } from "./process-start.ts";
 import type { Repository } from "./repository.ts";
 import type { FileState } from "./tools/file-state.ts";
@@ -161,10 +162,10 @@ export interface ComputerHelper {
 
 export type ComputerConsent = (ask: { app: string; about: "capture" | "input" | "foreground" }) => Promise<"once" | "app" | "no">;
 
-export const AGENT_ACTIONS = ["list", "message", "wake", "stop", "assign", "plan", "approve", "refuse", "tasks", "add", "take", "update", "spawn", "close"] as const;
+export const AGENT_ACTIONS = ["list", "message", "wake", "stop", "assign", "plan", "approve", "refuse", "tasks", "add", "take", "update", "spawn", "close", "answer", "note", "withdraw", "watch"] as const;
 export type AgentAct = (typeof AGENT_ACTIONS)[number];
-export interface AgentRequest { action: AgentAct; to?: string; text?: string; task?: number; status?: TeamTaskStatus; after?: number[]; mode?: PermMode; model?: string; effort?: Effort }
-export interface AgentControl { act(request: AgentRequest, from?: PromptFrom): string | Promise<string> }
+export interface AgentRequest { action: AgentAct; to?: string; text?: string; task?: number; status?: TeamTaskStatus; after?: number[]; mode?: PermMode; model?: string; effort?: Effort; files?: string[]; group?: string }
+export interface AgentControl { act(request: AgentRequest, from?: PromptFrom): string | Promise<string>; asker?(): string | undefined }
 
 export interface Undone { label: string; changes: RestoreEntry[]; errors: string[]; kept: string[]; merged: string[]; large: string[] }
 
@@ -223,7 +224,7 @@ export interface ToolContext {
   undo?: (everything: boolean) => Undone | undefined;
   report?: (meta: { code?: number | null; truncated?: boolean; timedOut?: boolean; background?: boolean; cached?: boolean; denied?: Denial; screen?: ScreenOutcome; picture?: PictureInfo; media?: MediaFile }) => void;
   call?: (name: string, args: Record<string, unknown>) => Promise<{ ok: boolean; text: string }>;
-  helper?: (task: { description: string; prompt: string; agent?: string; background?: boolean }, signal: AbortSignal) => Promise<string>;
+  helper?: (task: { description: string; prompt: string; agent?: string; background?: boolean; to?: string }, signal: AbortSignal) => Promise<string>;
   peers?: PeerBook;
   ask?: (questions: QuestionItem[], signal: AbortSignal) => Promise<string>;
   askSecret?: (question: string, signal: AbortSignal) => Promise<{ typed: string } | { why: string }>;
@@ -254,7 +255,7 @@ export interface Tool extends ToolSpec {
 }
 
 export interface SummaryReady { text: string; covers: number }
-export interface SessionState { outsideSeen?: true; turnOpen?: true; rests?: true; summary?: SummaryReady; apart?: ApartWork[] }
+export interface SessionState { outsideSeen?: true; turnOpen?: true; rests?: true; summary?: SummaryReady; apart?: ApartWork[]; helpers?: KnownHelper[] }
 
 export interface SessionStore {
   save(id: string, messages: Message[], state?: SessionState): void;
@@ -262,7 +263,7 @@ export interface SessionStore {
   state?(id: string): SessionState | undefined;
   savedAt?(id: string): number;
   helpersOf?(id: string): SessionStore;
-  dropHelpersOf?(id: string): void;
+  remove?(id: string): void;
   list?(): SessionSummary[];
 }
 

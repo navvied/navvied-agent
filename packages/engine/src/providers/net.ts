@@ -99,6 +99,28 @@ export function retryAfterMs(res: Response, now: number = Date.now()): number | 
   return Number.isNaN(at) ? undefined : Math.max(0, at - now);
 }
 
+const RESET_HEADER = /ratelimit(?:-unified)?-reset$/i;
+const LATEST_IN_SECONDS = 1e11;
+const LONGEST_SPAN_IN_SECONDS = 1e8;
+const RESETS_IN_BODY = /"(?:resets?_in_seconds|retry_after(?:_seconds)?)"\s*:\s*"?(\d+(?:\.\d+)?)/i;
+const RESETS_AT_BODY = /"resets?_at"\s*:\s*"?([^",}\s]+)/i;
+const DELAY_IN_BODY = /"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"/i;
+
+const moment = (said: string | undefined, now: number): number | undefined => {
+  if (!said) return undefined;
+  const number = Number(said), at = !Number.isFinite(number) ? Date.parse(said) : number > LATEST_IN_SECONDS ? number : number * 1000 + (number < LONGEST_SPAN_IN_SECONDS ? now : 0);
+  return Number.isNaN(at) ? undefined : at;
+};
+
+export function limitOverMs(res: Response, body: string, now: number = Date.now()): number | undefined {
+  const waits = retryAfterMs(res, now);
+  if (waits !== undefined) return waits;
+  const seconds = RESETS_IN_BODY.exec(body)?.[1] ?? DELAY_IN_BODY.exec(body)?.[1];
+  if (seconds) return Math.round(Number(seconds) * 1000);
+  const at = moment(RESETS_AT_BODY.exec(body)?.[1], now) ?? [...res.headers].flatMap(([name, said]) => (RESET_HEADER.test(name) ? moment(said, now) ?? [] : []))[0];
+  return at !== undefined && at > now ? at - now : undefined;
+}
+
 export function statusOfKind(kind: string | undefined): number | undefined {
   if (!kind) return undefined;
   if (/overload/i.test(kind)) return 529;

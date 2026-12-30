@@ -3,7 +3,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ArtifactBook, artifactId, mimeOf } from "../src/artifacts.ts";
 import { createHub } from "../src/commands/hub.ts";
-import { fakeIO, remove, tempDir, until } from "./helpers.ts";
+import { fakeIO, remove, tempDir, until, isStray, refuseStray } from "./helpers.ts";
 
 const dirs: string[] = [];
 afterAll(() => dirs.forEach(remove));
@@ -16,6 +16,7 @@ function writer(file: string, content: string) {
   const chunk = (d: object, f?: string) => `data: ${JSON.stringify({ choices: [{ delta: d, finish_reason: f ?? null }] })}\n\n`;
   const sse = (t: string) => new Response(new ReadableStream({ start(c) { c.enqueue(enc.encode(`${t}data: [DONE]\n\n`)); c.close(); } }), { headers: { "content-type": "text/event-stream" } });
   return Bun.serve({ port: 0, async fetch(req) {
+    if (isStray(req)) return refuseStray();
     const body = (await req.json()) as { messages: { role: string }[]; stream?: boolean };
     if (!body.stream) return Response.json({ choices: [{ message: { content: "S" } }] });
     if (body.messages.some((m) => m.role === "tool")) return sse(chunk({ content: "Saved it." }) + chunk({}, "stop"));

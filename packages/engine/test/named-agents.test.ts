@@ -1,4 +1,3 @@
-import { AGENT_MOST_HOPS } from "@navvied/protocol";
 import { afterAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { lockedChange } from "../src/state-file.ts";
@@ -67,7 +66,7 @@ describe("an agent is a file the person can read", () => {
   test("removing a profile leaves only the others; a conversation's folder with no profile is not one", () => {
     const b = book();
     const rio = saved(b, { name: "Rio", soul: "x" }), mia = saved(b, { name: "Mia", soul: "y" });
-    b.post("conversation-memory-only", { from: "you", to: "x", text: "t", thread: "t", hop: 1, reply: false });
+    b.post("conversation-memory-only", { from: "you", to: "x", text: "t", thread: "t", reply: false });
     expect(b.remove(rio.id)).toBe(true);
     expect(b.ids()).toEqual([mia.id]);
   });
@@ -88,16 +87,12 @@ describe("who may control whom", () => {
 });
 
 describe("answers between agents", () => {
-  const message = (over: Partial<AgentMessage> = {}): AgentMessage => ({ from: "Rio", to: "Mia", text: "check the login page", thread: "t1", hop: 1, reply: false, ...over });
+  const message = (over: Partial<AgentMessage> = {}): AgentMessage => ({ from: "Rio", to: "Mia", text: "check the login page", thread: "t1", reply: false, ...over });
   test("an answer goes back to the sender once; a reply never starts another; silent sends nothing; forward passes it on", () => {
-    expect(answerFor(message(), "answer", "done, two bugs")).toEqual({ from: "Mia", to: "Rio", text: "done, two bugs", thread: "t1", hop: 2, reply: true });
+    expect(answerFor(message(), "answer", "done, two bugs")).toEqual({ from: "Mia", to: "Rio", text: "done, two bugs", thread: "t1", reply: true });
     expect(answerFor(message({ reply: true }), "answer", "thanks")).toBeUndefined();
     expect(answerFor(message(), "silent", "done")).toBeUndefined();
-    expect(answerFor(message(), { forward: "Ken" }, "done")).toEqual({ from: "Mia", to: "Ken", text: "done", thread: "t1", hop: 2, reply: false });
-  });
-  test("a thread stops at the most hops, so two agents never talk in a loop", () => {
-    expect(answerFor(message({ hop: AGENT_MOST_HOPS }), { forward: "Rio" }, "again")).toBeUndefined();
-    expect(answerFor(message({ hop: AGENT_MOST_HOPS - 1 }), { forward: "Rio" }, "again")?.hop).toBe(AGENT_MOST_HOPS);
+    expect(answerFor(message(), { forward: "Ken" }, "done")).toEqual({ from: "Mia", to: "Ken", text: "done", thread: "t1", reply: false });
   });
 });
 
@@ -105,15 +100,15 @@ describe("messages to an agent that is off", () => {
   test("wait in its inbox, in order, and are handed over once when it wakes", () => {
     const b = book();
     const mia = saved(b, { name: "Mia", soul: "y" });
-    b.post(mia.id, { from: "Rio", to: "Mia", text: "one", thread: "t1", hop: 1, reply: false });
-    b.post(mia.id, { from: "Ken", to: "Mia", text: "two", thread: "t2", hop: 1, reply: false });
+    b.post(mia.id, { from: "Rio", to: "Mia", text: "one", thread: "t1", reply: false });
+    b.post(mia.id, { from: "Ken", to: "Mia", text: "two", thread: "t2", reply: false });
     expect(b.hold(mia.id).map((m) => m.text)).toEqual(["one", "two"]);
   });
 
   test("stay in the inbox until they are answered, belong to the program that took them while it runs, and go on when it is gone", () => {
     const b = book();
     const mia = saved(b, { name: "Mia", soul: "y" });
-    b.post(mia.id, { from: "Rio", to: "Mia", text: "one", thread: "t1", hop: 1, reply: false }, { from: "Ken", to: "Mia", text: "two", thread: "t2", hop: 1, reply: false });
+    b.post(mia.id, { from: "Rio", to: "Mia", text: "one", thread: "t1", reply: false }, { from: "Ken", to: "Mia", text: "two", thread: "t2", reply: false });
     expect(b.resumes(mia.id)).toBe(false);
     const [one, two] = b.hold(mia.id), parent = { pid: process.ppid, start: "" }, gone = { pid: process.pid, start: "another start" };
     expect(b.resumes(mia.id)).toBe(true);

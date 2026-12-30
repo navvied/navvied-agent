@@ -1,4 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { ANSWER_COMES_BACK, agentsTool } from "../src/tools/agents.ts";
 import type { AgentControl, AgentRequest, ToolContext } from "../src/types.ts";
 import { Jobs } from "../src/index.ts";
@@ -38,6 +41,32 @@ describe("the Agents tool", () => {
     expect(await said({ action: "assign", to: "Mia", text: "review the login page" })).toBe(`Mia has task 4 and is on. ${ANSWER_COMES_BACK}`);
     expect(await said({ action: "spawn", to: "Ken", text: "check the logs" })).toBe(`Ken joined the web team. Ken has the task and is on. ${ANSWER_COMES_BACK}`);
     expect(await said({ action: "message", to: "ZED", text: "hi" })).toBe("There is no agent called ZED.");
+  });
+  test("one or several are asked, answered, told, taken back from and watched, in the words models use", async () => {
+    calls.length = 0;
+    await run({ action: "message", to: ["Mia", "Ken"], text: "status?" });
+    await run({ action: "reply", to: "Mia", text: "blue" });
+    await run({ action: "FYI", to: "Mia", text: "the key moved" });
+    await run({ action: "take_back", to: "Mia" });
+    await run({ action: "watch", to: "Mia" });
+    expect(calls.map((c) => [c.action, c.to, c.text])).toEqual([["message", "Mia, Ken", "status?"], ["answer", "Mia", "blue"], ["note", "Mia", "the key moved"], ["withdraw", "Mia", undefined], ["watch", "Mia", undefined]]);
+    expect(await run({ action: "answer", to: "Mia" })).toStartWith("Error: answer needs more.");
+  });
+  test("files go along by their full path; a missing one, a folder and one that holds secrets send nothing", async () => {
+    calls.length = 0;
+    const dir = mkdtempSync(join(tmpdir(), "navvied-files-sent-"));
+    writeFileSync(join(dir, "plan.txt"), "x");
+    mkdirSync(join(dir, ".ssh"));
+    writeFileSync(join(dir, ".ssh", "id_ed25519"), "x");
+    symlinkSync(join(dir, ".ssh", "id_ed25519"), join(dir, "innocent.txt"));
+    const send = (files: unknown): Promise<string> => agentsTool.run(agentsTool.fixArgs!({ action: "message", to: "Mia", text: "see", files }), { ...ctx(control), cwd: dir }) as Promise<string>;
+    expect(await send("plan.txt")).toBe("message done");
+    expect(calls[0]!.files).toEqual([join(dir, "plan.txt")]);
+    expect(await send(["plan.txt", "gone.txt"])).toContain("gone.txt is not a file, so nothing was sent");
+    expect(await send(["."])).toContain("is not a file");
+    for (const secret of [".ssh/id_ed25519", "innocent.txt"]) expect(await send([secret])).toContain("holds secrets and is not sent");
+    expect(calls).toHaveLength(1);
+    rmSync(dir, { recursive: true, force: true });
   });
   test("team tasks: add with an owner and what it waits on, take, update the status, list", async () => {
     calls.length = 0;

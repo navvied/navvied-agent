@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { FileSessionStore, GO_ON, gitEnv } from "@navvied/engine";
 import { createHub } from "../src/commands/hub.ts";
 import { openTurnsDir, sessionsDir } from "../src/config.ts";
-import { endHub, fakeIO, remove, tempDir, until } from "./helpers.ts";
+import { endHub, fakeIO, remove, tempDir, until, isStray, refuseStray } from "./helpers.ts";
 
 const TASK = "COUNT-THE-FILES", ANSWER = "HELPER-SAYS-42", READ = "the helper answered 42";
 interface Asked { messages: { role: string; content?: unknown }[]; stream?: boolean }
@@ -26,6 +26,7 @@ beforeAll(() => {
   server = Bun.serve({
     port: 0, idleTimeout: 0,
     async fetch(req) {
+      if (isStray(req)) return refuseStray();
       const body = await req.json() as Asked, all = JSON.stringify(body.messages);
       if (!body.stream) return Response.json({ choices: [{ message: { content: "S" } }] });
       asked.push(all);
@@ -132,6 +133,18 @@ describe("work in the background when the person looks at something else", () =>
     await endHub(h.hub);
   });
 
+  test("a Stop pressed while a turn is still starting ends that turn and the helper that was at work before it", async () => {
+    const h = started(temp(), temp()), own = await helperAtWork(h), over = turnsOver(h);
+    h.send({ cmd: "prompt", text: "hello again", qid: "starting" });
+    h.send({ cmd: "agent.stop", id: own });
+    await until(() => turnsOver(h) > over);
+    expect(h.got.findLast((e) => e.ev === "done")).toMatchObject({ stop: "cancelled" });
+    await until(() => new FileSessionStore(sessionsDir(h.env)).state(own)?.apart === undefined);
+    answerHelper();
+    await endHub(h.hub);
+    expect(h.saved(own)).not.toContain(ANSWER);
+  });
+
   test("a new conversation in the same project works in its own copy while a helper is at work there", async () => {
     const project = temp();
     const git = (...args: string[]): void => { execFileSync("git", args, { cwd: project, env: gitEnv(), stdio: "ignore" }); };
@@ -145,7 +158,7 @@ describe("work in the background when the person looks at something else", () =>
     await endHub(h.hub);
   });
 
-  test("turning an agent off ends its helper; turned on again it goes on, and the answer is read once", async () => {
+  test("turning an agent off ends its helper; turned on again it takes up what the person gave it, and the answer is read once", async () => {
     const h = started(temp(), temp());
     h.send({ cmd: "agent.save", name: "Rio", soul: "You are Rio, a careful reviewer.", team: "web" });
     await until(() => h.got.some((e) => e.ev === "agents" && e.items?.length === 1));
@@ -155,7 +168,7 @@ describe("work in the background when the person looks at something else", () =>
     h.send({ cmd: "agent.message", to: "Rio", text: "please delegate" });
     await until(() => asked.some(isHelper) && h.saved(id).includes("it is started"));
     h.send({ cmd: "agent.stop", id });
-    await until(() => new FileSessionStore(sessionsDir(h.env)).state(id)?.apart?.[0]?.closed === true);
+    await until(() => { const kept = new FileSessionStore(sessionsDir(h.env)).state(id); return kept?.apart === undefined && kept?.helpers?.[0]?.id === "helper1"; });
     h.send({ cmd: "agent.wake", id });
     await until(() => asked.filter(isHelper).length === 2);
     answerHelper();

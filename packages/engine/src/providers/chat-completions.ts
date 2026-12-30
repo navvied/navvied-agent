@@ -3,7 +3,7 @@ import { sseData } from "./sse.ts";
 import { cacheCounts } from "./cache-usage.ts";
 import { strictArguments } from "../lenient-json.ts";
 import { EmptyAnswer, ProviderError } from "./provider-error.ts";
-import { fetchModel, hostOf, type ModelWait, retryAfterMs } from "./net.ts";
+import { fetchModel, hostOf, type ModelWait, limitOverMs, retryAfterMs } from "./net.ts";
 import type { Credentials } from "../signin.ts";
 
 export interface ChatCompletionsConfig {
@@ -61,8 +61,8 @@ export class ChatCompletionsProvider implements Provider {
     on.calling?.({ model: this.cfg.model, host: hostOf(this.url()) });
     const res = await fetchModel(this.url(), { method: "POST", headers: await this.headers(), body: JSON.stringify(body), signal }, this.cfg.wait);
     if (!res.ok || !res.body) {
-      const detail = (await res.text().catch(() => "")).slice(0, 400);
-      throw new ProviderError(`the model endpoint answered ${res.status}${detail ? `: ${detail}` : ""}`, res.status, retryAfterMs(res));
+      const text = await res.text().catch(() => ""), detail = text.slice(0, 400);
+      throw new ProviderError(`the model endpoint answered ${res.status}${detail ? `: ${detail}` : ""}`, res.status, limitOverMs(res, text));
     }
 
     const reply: ModelReply = { content: "", calls: [], finish: "" };

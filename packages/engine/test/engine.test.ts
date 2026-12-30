@@ -12,7 +12,7 @@ afterAll(cleanupAll, HOOK_MS);
 const lastUser = (req: ModelRequest): string => {
   for (let i = req.messages.length - 1; i >= 0; i--) {
     const m = req.messages[i];
-    if (m?.role === "user") return typeof m.content === "string" ? m.content : JSON.stringify(m.content);
+    if (m?.role === "user" && !m.context) return typeof m.content === "string" ? m.content : JSON.stringify(m.content);
   }
   return "";
 };
@@ -622,7 +622,7 @@ describe("what the page needs to draw a group", () => {
 
   test("a message sent while a step waits its turn redirects it: the waiting steps are not run and say so", async () => {
     const r = rig((req) => {
-      if (lastIsTool(req) || lastUser(req).includes("instead")) return { text: "changed course" };
+      if (lastIsTool(req) || JSON.stringify(req.messages).includes("instead")) return { text: "changed course" };
       return { calls: [{ name: "Bash", args: { command: "sleep 0.4" } }, { name: "Bash", args: { command: "echo never" } }] };
     });
     r.send(prompt("start"));

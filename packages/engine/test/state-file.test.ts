@@ -100,6 +100,7 @@ const WRITES_SOMETHING_OTHER_THAN_STATE: Record<string, string[]> = {
   "cli/src/commands/a2a.ts": ["appendFileSync path"],
   "cli/src/engine-log.ts": ["appendFileSync engineLogPath(env)", "writeSync ERROR_OUTPUT"],
   "cli/src/commands/update.ts": ["writeFileSync staged", "renameSync staged", "renameSync aside", "renameSync exe"],
+  "cli/src/sent-file.ts": ["writeFileSync path"],
   "cli/src/copy-renewal.ts": ["rename from: string", "renameSync from", "cpSync join(root, path)", "cpSync join(admin, MODULES)", "rename join(from, path)", "renameSync join(to, path)", "rename root", "rename fresh", "renameSync aside", "renameSync fresh"],
   "cli/src/computer-use/check.ts": ["writeFileSync reportAt", "appendFileSync reportAt", "writeFileSync listing"],
   "cli/src/computer-use/drive.ts": ["writeFileSync reportAt", "appendFileSync reportAt"],

@@ -37,6 +37,14 @@ describe.if(process.platform !== "win32")("a password only the person knows", ()
     expect(JSON.stringify(r.provider.requests.at(-1))).toContain("The person did not type it");
   }, 30_000);
 
+  test("skipped and asked again in the same turn: the person is not asked a second time", async () => {
+    const again = { name: "BashInput", args: { job_id: "job1", ask_person: "Password for the server" } };
+    const r = rig((_, n) => (n === 0 ? { calls: [{ name: "Bash", args: { command: PROGRAM, interactive: true } }] } : n < 3 ? { calls: [again] } : { text: "done" }), { mode: "bypass", attended: () => true } as never);
+    await whenAsked(r, (id) => r.engine.handle({ cmd: "answer", id, answers: [[]] }));
+    expect(r.of("question")).toHaveLength(1);
+    expect(existsSync(join(r.dir, "got"))).toBe(false);
+  }, 30_000);
+
   test("nobody there: the model is told so at once", async () => {
     const r = rig((_, n, dir) => steps(dir, n), { mode: "bypass", attended: () => false } as never);
     await r.turn(prompt("log in", { mode: "bypass" }));

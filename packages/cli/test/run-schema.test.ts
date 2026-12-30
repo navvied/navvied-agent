@@ -3,7 +3,7 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { jsonIn, validateJson } from "@navvied/engine";
 import { main } from "../src/main.ts";
-import { fakeIO, remove, stopEngines, tempDir } from "./helpers.ts";
+import { fakeIO, remove, stopEngines, tempDir, isStray, refuseStray } from "./helpers.ts";
 
 const dirs: string[] = [];
 const replies: string[] = [];
@@ -11,6 +11,7 @@ const seenPrompts: string[] = [];
 let server: ReturnType<typeof Bun.serve>;
 beforeAll(() => {
   server = Bun.serve({ port: 0, async fetch(req) {
+    if (isStray(req)) return refuseStray();
     const body = (await req.json()) as { messages: { role: string; content: unknown }[] };
     seenPrompts.push(String(body.messages.at(-1)?.content));
     const text = replies.shift() ?? "{}";

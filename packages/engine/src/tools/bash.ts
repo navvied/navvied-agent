@@ -4,7 +4,7 @@ import { staleByCommand } from "../memory.ts";
 import { ChildEnv } from "../process-start.ts";
 import type { Hand, Launch } from "../sandbox/index.ts";
 import { existsSync, readFileSync } from "node:fs";
-import { wrote } from "./file-state.ts";
+import { hashOf } from "./file-state.ts";
 import { printedFiles } from "./shell-reads.ts";
 import { localBackend } from "../backend.ts";
 import { shellFor } from "../platform.ts";
@@ -108,7 +108,7 @@ async function runOne(a: Record<string, unknown>, ctx: ToolContext): Promise<str
     const cleaned = cleanOutput(r.output);
     const full = cleaned.trimEnd();
     if (r.code === 0 && !r.adopted && !r.interrupted && !r.timedOut && full.length <= budget && !r.file && (!ctx.backend || ctx.backend.id === "local")) {
-      for (const f of printedFiles(command, where.cwd)) { try { place(ctx, f); wrote(ctx, f, readFileSync(f)); } catch {} }
+      for (const f of printedFiles(command, where.cwd)) { try { place(ctx, f); ctx.files?.saw(f, hashOf(readFileSync(f))); } catch {} }
     }
     ctx.report?.({ code: r.code, truncated: full.length > budget, timedOut: r.timedOut && !r.adopted, ...(r.adopted ? { background: true } : {}) });
     const saved = ctx.root ? undefined : r.file ?? (full.length > budget ? spill(full) : undefined);

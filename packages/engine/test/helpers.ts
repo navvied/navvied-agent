@@ -22,6 +22,7 @@ export interface Step {
   delayMs?: number;
   /** Fail the request. */
   fail?: string;
+  error?: Error;
   /** Says this, then the connection drops the way Bun reports it (code ECONNRESET). */
   cutAfter?: string;
   cache?: { read: number; write: number };
@@ -53,6 +54,7 @@ export class ScriptedProvider implements Provider {
       if (step.text) { on.text(step.text.split(" ")[0] ?? ""); }
       await sleep(step.delayMs, signal);
     }
+    if (step.error) throw step.error;
     if (step.fail) throw Object.assign(new Error(step.fail), step.status ? { status: step.status } : {});
     if (step.cutAfter !== undefined) { if (step.cutAfter) on.text(step.cutAfter); throw Object.assign(new Error("The socket connection was closed unexpectedly. For more information, pass `verbose: true` in the second argument to fetch()"), { code: "ECONNRESET" }); }
     if (step.thought) on.thought(step.thought);

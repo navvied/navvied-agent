@@ -19,6 +19,8 @@ export class ChainFailed extends ProviderError {
     this.name = "ChainFailed";
   }
 
+  override limitOverIn(now: number): number | undefined { return this.last instanceof ProviderError ? this.last.limitOverIn(now) : undefined; }
+
   override get fault(): ModelFault { return this.last instanceof ProviderError ? this.last.fault : netFault(this.last) ?? "answered"; }
 }
 

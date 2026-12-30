@@ -1,3 +1,5 @@
+import { isStray, refuseStray } from "./helpers.ts";
+
 /** A scripted model that asks the person one question and then repeats what it was told. It keeps what it received, so a script can check what the MODEL got, not only what a page shows. */
 export function startAskingModel() {
   /** The result of each question, as the model received it, in order. */
@@ -8,6 +10,7 @@ export function startAskingModel() {
     port: 0, hostname: "127.0.0.1",
     async fetch(req) {
       if (req.method !== "POST") return Response.json({ data: [{ id: "mock-model" }] });
+      if (isStray(req)) return refuseStray();
       const body = (await req.json()) as { messages: { role: string; content: unknown }[]; stream?: boolean; tools?: unknown[] };
       if (!body.stream || !body.tools?.length) return Response.json({ choices: [{ message: { content: "A port" } }] });
       // What the person asked last, past the engine's own bracketed reminders: a question is asked once for each of those.

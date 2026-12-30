@@ -43,6 +43,8 @@ export interface PromptCommand {
   effort?: Effort;
   mode?: PermMode;
   questions?: true;
+  note?: string;
+  continues?: true;
   paths?: string[];
 }
 export interface PromptFrom { agent: string; name: string; caps?: string[] }
@@ -50,7 +52,7 @@ export type PromptWriter = "person" | "model";
 export type PromptSender = Pick<PromptCommand, "from" | "writer">;
 export type StoppedBy = { name: string } | "person" | "closing";
 export interface CancelCommand { cmd: "cancel"; by?: StoppedBy }
-export interface UnsendCommand { cmd: "unsend"; qid: string }
+export interface UnsendCommand { cmd: "unsend"; qid: string; by?: "sender" }
 export interface QueueOrderCommand { cmd: "queue.order"; qids: string[] }
 export interface ApproveCommand { cmd: "approve"; id: string; optionId: string; input?: string; unasked?: boolean; pattern?: string }
 export interface AnswerCommand { cmd: "answer"; id: string; answers: string[][] }
@@ -185,14 +187,14 @@ export const AGENT_SKILLS_MOST = 40;
 export interface AgentPictureSetCommand { cmd: "agent.picture.set"; id: string; data: string }
 export interface AgentSaveCommand extends AgentFields { cmd: "agent.save"; id?: string }
 export interface AgentIdCommand { cmd: "agent.wake" | "agent.stop" | "agent.remove" | "agent.picture.clear" | "agent.picture.read"; id: string }
-export interface AgentMessageCommand { cmd: "agent.message"; to: string; text: string; from?: string; sender?: string; caps?: string[]; thread?: string; reply?: true; hop?: number; messageKind?: AgentMessageKind; approved?: boolean; team?: string; context?: TeamContextLine[] }
-export const AGENT_REMOTE_ACTIONS = ["wake", "stop", "join", "leave", "tasks", "take", "update", "state"] as const;
+export interface AgentMessageCommand { cmd: "agent.message"; to: string; text: string; from?: string; sender?: string; caps?: string[]; thread?: string; reply?: true; hop?: number; messageKind?: AgentMessageKind; approved?: boolean; team?: string; context?: TeamContextLine[]; path?: string[]; circle?: true; covers?: string[] }
+export const AGENT_REMOTE_ACTIONS = ["wake", "stop", "join", "leave", "tasks", "take", "update", "state", "note", "waits", "withdraw", "watch", "file"] as const;
 export const AGENT_STATES = ["on", "working", "off"] as const;
 export type AgentState = (typeof AGENT_STATES)[number];
-export interface AgentRemoteCommand { cmd: "agent.remote"; to: string; action: (typeof AGENT_REMOTE_ACTIONS)[number]; from: string; sender: string; caps?: string[]; team?: string; task?: number; status?: TeamTaskStatus; text?: string; state?: AgentState }
+export interface AgentRemoteCommand { cmd: "agent.remote"; to: string; action: (typeof AGENT_REMOTE_ACTIONS)[number]; from: string; sender: string; caps?: string[]; team?: string; task?: number; status?: TeamTaskStatus; text?: string; state?: AgentState; thread?: string; name?: string; data?: string }
 export interface TeamMemberCommand { cmd: "team.member.add" | "team.member.remove"; team: string; computer: string; agent: string }
 export interface AgentAnswerCommand { cmd: "agent.answer"; id: string; accept: boolean; text?: string }
-export interface AgentInfo extends AgentFields { id: string; soul: string; on: boolean; busy: boolean; reachable?: false; picture?: string }
+export interface AgentInfo extends AgentFields { id: string; soul: string; on: boolean; busy: boolean; reachable?: false; picture?: string; doing?: string }
 export interface TeamInfo { name: string; leader?: string; members: string[] }
 export interface AgentModelInfo { id: string; name: string; efforts?: Effort[] }
 export interface MemoryExportCommand { cmd: "memory.export" }

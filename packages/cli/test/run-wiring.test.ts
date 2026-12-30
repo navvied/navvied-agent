@@ -4,7 +4,7 @@ import { dirname } from "node:path";
 import { writeAccount } from "../src/account.ts";
 import { accountPath, configPath, hostedModelsPath, sessionsDir } from "../src/config.ts";
 import { main } from "../src/main.ts";
-import { fakeIO, remove, stopEngines, tempDir, withoutProgramNotes } from "./helpers.ts";
+import { fakeIO, remove, stopEngines, tempDir, withoutProgramNotes, isStray, refuseStray } from "./helpers.ts";
 
 type Reply = { text?: string; calls?: { name: string; args: unknown }[]; delayMs?: number };
 interface Seen { tools: string[]; last: string; role: string }
@@ -19,6 +19,7 @@ beforeAll(() => {
   server = Bun.serve({ port: 0, async fetch(req) {
     if (new URL(req.url).pathname === "/v1/models") { listings++; return Response.json(listing); }
     if (req.method !== "POST" || new URL(req.url).pathname.startsWith("/api/")) return new Response("", { status: 404 });
+    if (isStray(req)) return refuseStray();
     const body = (await req.json()) as { messages: { role: string; content: unknown }[]; tools?: { function: { name: string } }[] };
     const last = withoutProgramNotes(body.messages).at(-1)!;
     const reply = script({ tools: (body.tools ?? []).map((t) => t.function.name), last: String(last.content ?? ""), role: last.role });

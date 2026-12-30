@@ -1,6 +1,7 @@
 import { bunSpawn, lockedChange } from "@navvied/engine";
 import { chmodSync, existsSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { debuglog } from "node:util";
 import { VERSION } from "../help.ts";
 import { isOlder } from "../version-order.ts";
 import type { IO } from "../io.ts";
@@ -9,6 +10,7 @@ import { whyOf } from "../why.ts";
 import { EXIT } from "./run.ts";
 import { columnsOf } from "../tui/columns.ts";
 
+const debug = debuglog("navvied");
 const TAG_MARK = "v";
 export const DEFAULT_RELEASE_URL = "https://github.com/navvied/navvied-agent/releases/latest/download";
 
@@ -124,18 +126,16 @@ function putBack(aside: string, exe: string): void {
 
 function setRunningProgramAside(exe: string): string {
   const old = `${exe}.old`;
-  for (const name of readdirSync(dirname(exe))) if (name.startsWith(`${basename(exe)}.old.`)) removeIfFree(join(dirname(exe), name));
-  removeIfFree(old);
+  for (const name of readdirSync(dirname(exe))) if (name.startsWith(`${basename(exe)}.old.`)) removeUnlessInUse(join(dirname(exe), name));
+  removeUnlessInUse(old);
   const aside = existsSync(old) ? `${old}.${Date.now()}` : old;
   renameSync(exe, aside);
   return aside;
 }
 
-function removeIfFree(path: string): void {
-  try { rmSync(path, { force: true }); } catch (error) { if (!STILL_RUNNING.has((error as NodeJS.ErrnoException).code ?? "")) throw error; }
+function removeUnlessInUse(path: string): void {
+  try { rmSync(path, { force: true }); } catch (error) { debug(`${basename(path)} stays until a later update: ${whyOf(error)}`); }
 }
-
-const STILL_RUNNING: ReadonlySet<string> = new Set(["EBUSY", "EPERM", "EACCES", "EISDIR", "ENOTEMPTY", "ERR_FS_EISDIR"]);
 
 const megabytes = (n: number): string => `${(n / 1_048_576).toFixed(n >= 10_485_760 ? 0 : 1)} MB`;
 

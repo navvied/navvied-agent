@@ -395,6 +395,7 @@ export class StreamEngine implements AgentEngine {
     this.#emit({ ev: "approval", id, title: withOrigin(titleOf(name, args), judged.copied), options: judged.settings ? onceOptions(editable) : approvalOptions(scope.phrase, editable), ...(typeof call.tool_use_id === "string" ? { tool: call.tool_use_id } : {}), ...(change ? { change } : {}), ...(risk ? { risk: risk.reason } : {}), ...(judged.settings ? { settings: true as const } : {}) });
     const given = await answer;
     gone.removeEventListener("abort", stopped);
+    this.#emit({ ev: "settled", id });
     if (given.optionId === ALLOW_ALWAYS) { for (const k of scope.keys ?? [scope.key]) this.#gate.allowed.allow(k, given.by); return settled; }
     if (given.optionId === EDIT && editable !== undefined && given.input?.trim()) {
       const edited = { ...args, command: given.input.trim() };

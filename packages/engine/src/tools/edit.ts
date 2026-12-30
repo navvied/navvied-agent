@@ -25,7 +25,7 @@ export function changeFile(ctx: ToolContext, path: string, changes: Change[]): s
   for (const [i, c] of changes.entries()) {
     const r = applyChange(text, { ...c, from: model(c.from), to: model(c.to) }, guard === "stale");
     if ("error" in r) {
-      if (guard === "stale" && /not found|matches \d+ places/.test(r.error)) return changedSince(path);
+      if (guard === "stale" && /not found|matches \d+ places/.test(r.error)) return changedSince(ctx.files, path, bytes);
       return `Error: ${changes.length > 1 ? `change ${i + 1} of ${changes.length}: ` : ""}${r.error}${changes.length > 1 ? " Nothing was changed." : ""}`;
     }
     first ??= { line: r.line, added: model(c.to).split("\n").length - 1 };
@@ -34,12 +34,12 @@ export function changeFile(ctx: ToolContext, path: string, changes: Change[]): s
     done.push(`line ${r.line}`);
     if (r.note) notes.add(r.note);
   }
-  const out = encode(text, layout);
+  const by = guard === "stale" ? ctx.files?.changedBy(path, bytes) : undefined, out = encode(text, layout);
   writeAtomic(path, out);
   wrote(ctx, path, out);
   const { broke, said } = syntaxOf(path, before, text);
   if (!broke) ctx.textChanged?.(path, before, text);
-  const extra = [...notes].map((n) => `\nNote: ${n}.`).join("") + (guard === "stale" ? "\nNote: the file had changed since you read it; this edit matched its current text exactly. Read it again before a change that depends on the rest of it." : "");
+  const extra = [...notes].map((n) => `\nNote: ${n}.`).join("") + (guard === "stale" ? `\nNote: the file had changed since you read it${by ? ` (${by})` : ""}; this edit matched its current text exactly. Read it again before a change that depends on the rest of it.` : "");
   if (changes.length === 1) return `Edited ${path} at line ${first!.line} (${plural(replaced, "replacement")}).${extra}\n${around(text, first!.line, first!.added)}${said}`;
   return `Edited ${path}: ${plural(changes.length, "change")} (${done.join(", ")}), ${plural(replaced, "replacement")}.${extra}${said}`;
 }
